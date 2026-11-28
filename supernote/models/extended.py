@@ -685,3 +685,50 @@ class WebNoteMetadataVO(BaseResponse):
 
     class Config(BaseConfig):
         serialize_by_alias = True
+
+
+@dataclass
+class WebEpubTocRequestDTO(DataClassJSONMixin):
+    """Request DTO for an EPUB's spine/TOC map.
+
+    Used by: POST /api/extended/file/epub/toc
+    """
+
+    file_id: int = field(metadata=field_options(alias="fileId", serialize=str))
+    """The unique ID of the `.epub` file."""
+
+    class Config(BaseConfig):
+        serialize_by_alias = True
+
+
+@dataclass
+class EpubSpineItemVO(DataClassJSONMixin):
+    """One EPUB spine document, matching digest `document_location_data.chapter`."""
+
+    spine_index: int = field(metadata=field_options(alias="spineIndex"))
+    """0-based spine index (the device's digest `chapter`)."""
+
+    href: str
+    """Spine document path relative to the OPF."""
+
+    title: str | None = None
+    """Nearest TOC entry at or before this spine item, or `None` before the first one."""
+
+    text_length: int = field(metadata=field_options(alias="textLength"), default=0)
+    """Visible text length (whitespace collapsed), comparable to digest character offsets."""
+
+    class Config(BaseConfig):
+        serialize_by_alias = True
+
+
+@dataclass
+class WebEpubTocVO(BaseResponse):
+    """Response VO for an EPUB's spine/TOC map.
+
+    Used by: POST /api/extended/file/epub/toc
+    """
+
+    spine: list[EpubSpineItemVO] = field(default_factory=list)
+
+    class Config(BaseConfig):
+        serialize_by_alias = True

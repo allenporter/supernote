@@ -2,6 +2,7 @@
 
 Mounts:
 - `POST /api/extended/file/note/cover`
+- `POST /api/extended/file/epub/toc`
 - `POST /api/file/note/to/png`
 - `POST /api/file/note/to/pdf`
 - `GET /api/oss/png/{file_id}/{page_no}`
@@ -17,7 +18,13 @@ from http import HTTPStatus
 from aiohttp import web
 
 from supernote.models.base import create_error_response
-from supernote.models.extended import WebNoteCoverRequestDTO, WebNoteCoverVO
+from supernote.models.extended import (
+    EpubSpineItemVO,
+    WebEpubTocRequestDTO,
+    WebEpubTocVO,
+    WebNoteCoverRequestDTO,
+    WebNoteCoverVO,
+)
 from supernote.models.file_device import PdfDTO, PdfVO, PngDTO, PngPageVO, PngVO
 from supernote.server.components.http import HttpRegistrar, parse_json_dto
 from supernote.server.constants import CACHE_BUCKET
@@ -80,6 +87,39 @@ async def handle_extended_note_cover(request: web.Request) -> web.Response:
     except Exception as err:
         logger.exception("Error fetching note cover preview")
         return SupernoteError.uncaught(err).to_response()
+
+
+@routes.post("/api/extended/file/epub/toc")
+async def handle_extended_epub_toc(request: web.Request) -> web.Response:
+    """Return an EPUB's spine items with inherited TOC titles and text lengths."""
+    try:
+        req_dto = await parse_json_dto(request, WebEpubTocRequestDTO)
+    except InvalidInputError as err:
+        return err.to_response()
+
+    conversion_service: ConversionService = request.app[CONVERSION_SERVICE_KEY]
+    try:
+        spine = await conversion_service.get_epub_spine(
+            request[REQUEST_USER_KEY], req_dto.file_id
+        )
+    except SupernoteError as err:
+        return err.to_response()
+    except Exception as err:
+        logger.exception("Error reading EPUB TOC")
+        return SupernoteError.uncaught(err).to_response()
+    return web.json_response(
+        WebEpubTocVO(
+            spine=[
+                EpubSpineItemVO(
+                    spine_index=item.spine_index,
+                    href=item.href,
+                    title=item.title,
+                    text_length=item.text_length,
+                )
+                for item in spine
+            ]
+        ).to_dict()
+    )
 
 
 @routes.post("/api/file/note/to/png")
