@@ -3,6 +3,8 @@
 Exposes HTTP endpoints for cloud file management:
 - Web UI file browser, upload/download, and recycle bin routes (`/api/file/*`,
   from `file_web.py`).
+- Hardware device sync routes (`/api/file/2/*`, `/api/file/3/*`, from
+  `file_device.py`).
 - `UrlSigner`-verified single-use binary upload endpoint
   (`PUT /api/extended/uploads/{upload_id}`) so clients can stream raw binary
   files (such as PDFs) directly over HTTP without passing file bytes through
@@ -30,7 +32,7 @@ from supernote.server.exceptions import (
 from supernote.server.routes.decorators import public_route
 from supernote.server.routes.oss import verify_signed_user
 
-from . import file_web
+from . import file_device, file_web
 from .upload import (
     MAX_UPLOAD_BYTES,
     UPLOAD_TICKET_PREFIX,
@@ -164,4 +166,5 @@ async def async_setup_http(core: ServerCore, registrar: HttpRegistrar) -> None:
         return web.json_response({"success": True, "file": serialize_file(entity)})
 
     registrar.router.add_routes(file_web.routes)
+    registrar.router.add_routes(file_device.routes)
     registrar.router.add_routes(routes)
