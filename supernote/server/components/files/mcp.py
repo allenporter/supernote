@@ -308,7 +308,6 @@ async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
             overwrite=overwrite,
             cause_seq=cause_seq,
             reason=reason,
-            max_bytes=MAX_UPLOAD_BYTES,
         )
         await coordination.set_value(
             f"{UPLOAD_TICKET_PREFIX}{upload_id}",

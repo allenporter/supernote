@@ -12,6 +12,7 @@ import pytest
 from sqlalchemy import update
 
 from supernote.models.base import ErrorCode
+from supernote.server.components.files import http as files_http
 from supernote.server.components.files import mcp as files_mcp
 from supernote.server.components.files import upload as files_upload
 from supernote.server.db.models.user import UserDO
@@ -180,7 +181,10 @@ async def test_presigned_upload_rejects_oversized_body(
     file_service = client.app[FILE_SERVICE_KEY]
     await file_service.create_directory(test_users[0], "/INBOX")
 
-    with patch.object(files_mcp, "MAX_UPLOAD_BYTES", 8):
+    with (
+        patch.object(files_mcp, "MAX_UPLOAD_BYTES", 8),
+        patch.object(files_http, "MAX_UPLOAD_BYTES", 8),
+    ):
         async with mcp_session(mcp_url, auth_headers) as session:
             too_big_arg = await call_mcp_tool(
                 session,

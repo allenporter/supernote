@@ -29,6 +29,7 @@ from supernote.server.routes.decorators import public_route
 from supernote.server.routes.oss import verify_signed_user
 
 from .upload import (
+    MAX_UPLOAD_BYTES,
     UPLOAD_TICKET_PREFIX,
     PresignedUploadTicket,
     commit_bytes_upload,
@@ -77,11 +78,11 @@ async def async_setup_http(core: ServerCore, registrar: HttpRegistrar) -> None:
 
         if (
             request.content_length is not None
-            and request.content_length > ticket.max_bytes
+            and request.content_length > MAX_UPLOAD_BYTES
         ):
             return web.json_response(
                 create_error_response(
-                    f"Upload exceeds {ticket.max_bytes} bytes limit.",
+                    f"Upload exceeds {MAX_UPLOAD_BYTES} bytes limit.",
                     ErrorCode.BAD_REQUEST,
                 ).to_dict(),
                 status=HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
@@ -90,10 +91,10 @@ async def async_setup_http(core: ServerCore, registrar: HttpRegistrar) -> None:
         buf = bytearray()
         hasher = hashlib.md5()
         async for chunk in request.content.iter_chunked(_READ_CHUNK_BYTES):
-            if len(buf) + len(chunk) > ticket.max_bytes:
+            if len(buf) + len(chunk) > MAX_UPLOAD_BYTES:
                 return web.json_response(
                     create_error_response(
-                        f"Upload exceeds {ticket.max_bytes} bytes limit.",
+                        f"Upload exceeds {MAX_UPLOAD_BYTES} bytes limit.",
                         ErrorCode.BAD_REQUEST,
                     ).to_dict(),
                     status=HTTPStatus.REQUEST_ENTITY_TOO_LARGE,

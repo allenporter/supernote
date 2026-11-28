@@ -74,9 +74,6 @@ class PresignedUploadTicket(DataClassJSONMixin):
     reason: str | None = None
     """Optional human-readable reason for uploading the file."""
 
-    max_bytes: int = MAX_UPLOAD_BYTES
-    """Hard upload ceiling in bytes enforced while streaming the HTTP body."""
-
 
 def serialize_file(entity: FileEntity) -> dict[str, Any]:
     """Serialize a `FileEntity` for MCP and HTTP responses (stringifying 64-bit IDs)."""
