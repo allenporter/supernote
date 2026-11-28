@@ -7,11 +7,11 @@ tablets stay in sync automatically.
 
 Two upload tools are provided:
 
-- `upload_document`: single-call inline upload for UTF-8 text/Markdown (or small
-  base64 payloads) with optional `expected_md5` verification.
-- `create_upload_url`: mints a short-lived, single-use HTTP `PUT` URL so clients
-  with outbound HTTP access can upload raw binary PDFs without passing base64
-  through LLM tool-call arguments.
+- `upload_document`: single-call inline upload for UTF-8 text/Markdown with
+  optional `expected_md5` verification.
+- `create_upload_url`: mints a short-lived, single-use `UrlSigner`-signed HTTP
+  `PUT` URL for streaming binary files (such as PDFs or EPUBs) without passing
+  file bytes through LLM tool-call arguments.
 
 All mutations delegate to `FileService`, enforcing user isolation, storage
 quotas, system-directory protection, and publishing domain events for
@@ -20,8 +20,6 @@ real-time device sync.
 
 from __future__ import annotations
 
-import base64
-import binascii
 import datetime
 import hashlib
 import uuid
@@ -81,32 +79,6 @@ def _validate_folder_path(path: str) -> str | None:
     return None
 
 
-def _decode_content(content: str, encoding: str) -> tuple[bytes | None, str | None]:
-    """Decode inline upload content with pre-decode size bounds."""
-    normalized = encoding.strip().lower()
-    if normalized == "utf-8":
-        if len(content) > MAX_INLINE_UPLOAD_BYTES:
-            return None, f"Upload exceeds {MAX_INLINE_UPLOAD_BYTES} bytes limit."
-        raw_bytes = content.encode("utf-8")
-    elif normalized == "base64":
-        max_b64_len = (MAX_INLINE_UPLOAD_BYTES * 4 // 3) + 4
-        if len(content) > max_b64_len:
-            return None, f"Upload exceeds {MAX_INLINE_UPLOAD_BYTES} bytes limit."
-        try:
-            raw_bytes = base64.b64decode(content, validate=True)
-        except (binascii.Error, ValueError):
-            return None, "Invalid base64 content."
-    else:
-        return (
-            None,
-            f"Unsupported encoding {encoding!r}: expected 'utf-8' or 'base64'.",
-        )
-
-    if len(raw_bytes) > MAX_INLINE_UPLOAD_BYTES:
-        return None, f"Upload exceeds {MAX_INLINE_UPLOAD_BYTES} bytes limit."
-    return raw_bytes, None
-
-
 async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
     """Register VFS browsing, management, and document upload tools onto `registrar`."""
     file_service = core.file_service
@@ -138,7 +110,6 @@ async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
             recursive: Include all nested descendants when True (default: False).
         """
         _ = ctx
-        _ = ctx
         if (auth := await _resolve_authenticated_user()) is None:
             return create_error_response(
                 _AUTH_ERROR_MSG, ErrorCode.UNAUTHORIZED
@@ -165,34 +136,31 @@ async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
         directory_path: str,
         file_name: str,
         content: str,
-        encoding: str = "utf-8",
         overwrite: bool = False,
         expected_md5: str | None = None,
         cause_seq: str | None = None,
         reason: str | None = None,
     ) -> dict[str, Any]:
-        """Upload a document to Supernote cloud storage and trigger device sync.
+        """Upload a UTF-8 text or Markdown document to Supernote cloud storage and trigger device sync.
 
-        For binary files like PDFs from clients with outbound HTTP access, prefer
-        `create_upload_url` + raw HTTP `PUT` to avoid base64 corruption in tool arguments.
+        For binary files (such as PDFs or EPUBs), use `create_upload_url` and upload
+        the raw bytes via HTTP `PUT` instead.
 
         Args:
             directory_path: Existing target folder path (e.g. `"/INBOX"`, `"/DOCUMENT"`).
-            file_name: Target filename without path separators (e.g. `"brief.md"`, `"paper.pdf"`).
-            content: File content as UTF-8 text or base64-encoded bytes (up to 10 MiB).
-            encoding: Content encoding: `"utf-8"` (default) or `"base64"`.
+            file_name: Target filename without path separators (e.g. `"brief.md"`, `"notes.txt"`).
+            content: UTF-8 text content (up to 10 MiB).
             overwrite: Replace an existing file with the same name when True (default: False).
             expected_md5: Optional 32-char hex MD5 digest to verify payload integrity.
             cause_seq: Optional causal domain event sequence ID for provenance tracking.
             reason: Optional human-readable reason for uploading the file.
         """
         _ = ctx
-        _ = ctx
         if (auth := await _resolve_authenticated_user()) is None:
             return create_error_response(
                 _AUTH_ERROR_MSG, ErrorCode.UNAUTHORIZED
             ).to_dict()
-        user_id, email = auth
+        _, email = auth
 
         if err_msg := validate_file_name(file_name):
             return create_error_response(err_msg, ErrorCode.BAD_REQUEST).to_dict()
@@ -201,10 +169,16 @@ async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
         if md5_err is not None:
             return create_error_response(md5_err, ErrorCode.BAD_REQUEST).to_dict()
 
-        raw_bytes, decode_err = _decode_content(content, encoding)
-        if decode_err is not None or raw_bytes is None:
+        if len(content) > MAX_INLINE_UPLOAD_BYTES:
             return create_error_response(
-                decode_err or "Invalid content.", ErrorCode.BAD_REQUEST
+                f"Upload exceeds {MAX_INLINE_UPLOAD_BYTES} bytes limit.",
+                ErrorCode.BAD_REQUEST,
+            ).to_dict()
+        raw_bytes = content.encode("utf-8")
+        if len(raw_bytes) > MAX_INLINE_UPLOAD_BYTES:
+            return create_error_response(
+                f"Upload exceeds {MAX_INLINE_UPLOAD_BYTES} bytes limit.",
+                ErrorCode.BAD_REQUEST,
             ).to_dict()
 
         if normalized_md5 is not None:
@@ -371,7 +345,6 @@ async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
             reason: Optional human-readable reason for creating the folder.
         """
         _ = ctx
-        _ = ctx
         if (auth := await _resolve_authenticated_user()) is None:
             return create_error_response(
                 _AUTH_ERROR_MSG, ErrorCode.UNAUTHORIZED
@@ -410,7 +383,6 @@ async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
             cause_seq: Optional causal domain event sequence ID for provenance tracking.
             reason: Optional human-readable reason for deleting the item.
         """
-        _ = ctx
         _ = ctx
         if (auth := await _resolve_authenticated_user()) is None:
             return create_error_response(
