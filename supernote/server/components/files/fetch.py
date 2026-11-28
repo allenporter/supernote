@@ -17,6 +17,7 @@ Security invariants:
 
 from __future__ import annotations
 
+import mimetypes
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -50,28 +51,6 @@ _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _CONTROL_OR_WHITESPACE_RE = re.compile(r"[\x00-\x20\x7f]")
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
 _USER_AGENT = "supernote-server/upload-from-url"
-
-_CONTENT_TYPE_EXTENSIONS: dict[str, str] = {
-    "application/pdf": ".pdf",
-    "application/epub+zip": ".epub",
-    "text/markdown": ".md",
-    "text/plain": ".txt",
-}
-_KNOWN_DOC_EXTENSIONS = frozenset(
-    {
-        ".pdf",
-        ".epub",
-        ".md",
-        ".txt",
-        ".docx",
-        ".doc",
-        ".png",
-        ".jpg",
-        ".jpeg",
-        ".webp",
-        ".note",
-    }
-)
 
 
 class _UrlFetchError(Exception):
@@ -252,10 +231,12 @@ def infer_file_name(document: FetchedDocument) -> str:
     name = candidate or "document"
 
     content_type = (document.content_type or "").lower()
-    expected_ext = _CONTENT_TYPE_EXTENSIONS.get(content_type)
-    lower_name = name.lower()
-    if expected_ext and not any(
-        lower_name.endswith(ext) for ext in _KNOWN_DOC_EXTENSIONS
+    if (
+        content_type
+        and content_type != "application/octet-stream"
+        and mimetypes.guess_type(name)[0] is None
+        and not name.lower().endswith(".note")
     ):
-        name = f"{name}{expected_ext}"
+        if ext := mimetypes.guess_extension(content_type):
+            name = f"{name}{ext}"
     return name
