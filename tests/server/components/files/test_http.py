@@ -1,4 +1,4 @@
-"""Integration tests for presigned binary uploads (`create_upload_url` -> `PUT /api/extended/uploads/{token}`)."""
+"""Integration tests for presigned binary uploads (`create_upload_url` -> `PUT /api/extended/uploads/{upload_id}`)."""
 
 from __future__ import annotations
 
@@ -9,10 +9,13 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+from sqlalchemy import update
 
 from supernote.models.base import ErrorCode
 from supernote.server.components.files import mcp as files_mcp
 from supernote.server.components.files import upload as files_upload
+from supernote.server.db.models.user import UserDO
+from supernote.server.db.session import DatabaseSessionManager
 from supernote.server.events import VfsItemCreatedEvent
 from supernote.server.keys import CONFIG_KEY, EVENT_BUS_KEY, FILE_SERVICE_KEY
 from tests.server.components.conftest import call_mcp_tool, mcp_session
@@ -67,9 +70,10 @@ async def test_presigned_upload_happy_path_and_single_use_replay(
         assert minted["method"] == "PUT"
         assert minted["max_bytes"] == files_upload.MAX_UPLOAD_BYTES
         assert minted["expires_at"].endswith("Z")
+        assert "signature=" in minted["upload_url"]
 
         target = _relative_path(minted["upload_url"])
-        # No Authorization header needed — token is the single-use capability
+        # No Authorization header needed — UrlSigner signature is the single-use capability
         resp = await client.put(target, data=pdf_bytes)
         assert resp.status == 200, await resp.text()
         body = await resp.json()
@@ -85,9 +89,35 @@ async def test_presigned_upload_happy_path_and_single_use_replay(
         assert created_events[0].user_id == test_user_id
         assert created_events[0].name == "paper.pdf"
 
-        # Single-use replay is rejected with 404
+        # Single-use replay is rejected by UrlSigner (403)
         replay = await client.put(target, data=pdf_bytes)
-        assert replay.status == 404
+        assert replay.status == 403
+
+
+async def test_presigned_upload_rejects_unsigned_and_tampered_urls(
+    client: Any,
+    mcp_url: str,
+    auth_headers: dict[str, str],
+    test_users: list[str],
+) -> None:
+    """Unsigned and tampered URLs are rejected by `UrlSigner` with 403."""
+    file_service = client.app[FILE_SERVICE_KEY]
+    await file_service.create_directory(test_users[0], "/INBOX")
+
+    unsigned = await client.put("/api/extended/uploads/unsigned-id", data=b"hi")
+    assert unsigned.status == 403
+
+    async with mcp_session(mcp_url, auth_headers) as session:
+        minted = await call_mcp_tool(
+            session,
+            "create_upload_url",
+            {"directory_path": "/INBOX", "file_name": "tamper.pdf"},
+        )
+        assert minted["success"] is True
+
+    tampered = _relative_path(minted["upload_url"]) + "x"
+    resp = await client.put(tampered, data=b"hi")
+    assert resp.status == 403
 
 
 async def test_presigned_upload_rejects_md5_and_size_mismatch_without_writing(
@@ -103,7 +133,6 @@ async def test_presigned_upload_rejects_md5_and_size_mismatch_without_writing(
     payload = b"%PDF-1.4 actual bytes"
 
     async with mcp_session(mcp_url, auth_headers) as session:
-        # MD5 mismatch
         minted_md5 = await call_mcp_tool(
             session,
             "create_upload_url",
@@ -121,7 +150,6 @@ async def test_presigned_upload_rejects_md5_and_size_mismatch_without_writing(
         assert md5_body["success"] is False
         assert "MD5 mismatch" in md5_body["errorMsg"]
 
-        # Size mismatch
         minted_size = await call_mcp_tool(
             session,
             "create_upload_url",
@@ -142,22 +170,18 @@ async def test_presigned_upload_rejects_md5_and_size_mismatch_without_writing(
     assert await file_service.list_folder(test_users[0], "/INBOX") == []
 
 
-async def test_presigned_upload_rejects_oversized_body_and_unknown_token(
+async def test_presigned_upload_rejects_oversized_body(
     client: Any,
     mcp_url: str,
     auth_headers: dict[str, str],
     test_users: list[str],
 ) -> None:
-    """Payloads exceeding max_bytes return 413 and unknown/expired tokens return 404."""
+    """Payloads exceeding max_bytes return 413."""
     file_service = client.app[FILE_SERVICE_KEY]
     await file_service.create_directory(test_users[0], "/INBOX")
 
-    unknown = await client.put("/api/extended/uploads/does-not-exist", data=b"hi")
-    assert unknown.status == 404
-
     with patch.object(files_mcp, "MAX_UPLOAD_BYTES", 8):
         async with mcp_session(mcp_url, auth_headers) as session:
-            # expected_size above limit rejected up front
             too_big_arg = await call_mcp_tool(
                 session,
                 "create_upload_url",
@@ -194,7 +218,6 @@ async def test_presigned_upload_overwrite_conflict(
     await file_service.create_directory(test_users[0], "/INBOX")
 
     async with mcp_session(mcp_url, auth_headers) as session:
-        # Mint two concurrent tokens before either commits
         first = await call_mcp_tool(
             session,
             "create_upload_url",
@@ -211,11 +234,9 @@ async def test_presigned_upload_overwrite_conflict(
         resp1 = await client.put(_relative_path(first["upload_url"]), data=b"v1")
         assert resp1.status == 200
 
-        # Second concurrent PUT hits 409 Conflict
         resp2 = await client.put(_relative_path(second["upload_url"]), data=b"v2")
         assert resp2.status == 409
 
-        # Subsequent mint with overwrite=False fails up front with CONFLICT
         third = await call_mcp_tool(
             session,
             "create_upload_url",
@@ -225,18 +246,59 @@ async def test_presigned_upload_overwrite_conflict(
         assert third["errorCode"] == ErrorCode.CONFLICT
 
 
-async def test_presigned_upload_respects_public_base_url_and_forwarded_headers(
+async def test_presigned_upload_toctou_deleted_folder_and_inactive_user(
+    client: Any,
+    mcp_url: str,
+    auth_headers: dict[str, str],
+    session_manager: DatabaseSessionManager,
+    test_user_id: int,
+    test_users: list[str],
+) -> None:
+    """Rejects PUT if the target folder was deleted or the user was deactivated after minting."""
+    file_service = client.app[FILE_SERVICE_KEY]
+    sub = await file_service.create_directory(test_users[0], "/TempFolder")
+
+    async with mcp_session(mcp_url, auth_headers) as session:
+        minted_deleted_dir = await call_mcp_tool(
+            session,
+            "create_upload_url",
+            {"directory_path": "/TempFolder", "file_name": "orphan.pdf"},
+        )
+        minted_inactive_user = await call_mcp_tool(
+            session,
+            "create_upload_url",
+            {"directory_path": "/", "file_name": "disabled.pdf"},
+        )
+
+    await file_service.delete_item(test_users[0], sub.id)
+    resp_deleted_dir = await client.put(
+        _relative_path(minted_deleted_dir["upload_url"]), data=b"pdf"
+    )
+    assert resp_deleted_dir.status == 404
+
+    async with session_manager.session() as db_session:
+        await db_session.execute(
+            update(UserDO).where(UserDO.id == test_user_id).values(is_active=False)
+        )
+        await db_session.commit()
+
+    resp_inactive = await client.put(
+        _relative_path(minted_inactive_user["upload_url"]), data=b"pdf"
+    )
+    assert resp_inactive.status == 403
+
+
+async def test_presigned_upload_uses_configured_base_url(
     client: Any,
     mcp_url: str,
     auth_headers: dict[str, str],
     test_users: list[str],
 ) -> None:
-    """`create_upload_url` uses configured public base_url or X-Forwarded-* headers behind a proxy."""
+    """`create_upload_url` uses `core.config.base_url` for externally reachable upload URLs."""
     file_service = client.app[FILE_SERVICE_KEY]
     config = client.app[CONFIG_KEY]
     await file_service.create_directory(test_users[0], "/INBOX")
 
-    # 1. Explicit configured_base_url takes priority
     orig_base = config._base_url
     config._base_url = "https://notes.example.com/"
     try:
@@ -252,16 +314,3 @@ async def test_presigned_upload_respects_public_base_url_and_forwarded_headers(
             )
     finally:
         config._base_url = orig_base
-
-    # X-Forwarded-Proto / X-Forwarded-Host fallback when base_url is unset
-    assert (
-        files_mcp._resolve_public_base_url(
-            None,
-            "http://127.0.0.1:8080",
-            {
-                "x-forwarded-proto": "https",
-                "x-forwarded-host": "cloud.example.org",
-            },
-        )
-        == "https://cloud.example.org"
-    )

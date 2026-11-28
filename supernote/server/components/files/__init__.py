@@ -9,8 +9,8 @@ Core file storage and device sync live directly on `ServerCore.file_service`
 (`FileService`), which always runs regardless of whether MCP is enabled. This
 component is the thin adapter layer exposing those operations as MCP tools
 (`list_files`, `upload_document`, `create_upload_url`, `create_folder`, and
-`delete_item`) and the single-use binary upload endpoint
-(`PUT /api/extended/uploads/{token}`).
+`delete_item`) and the `UrlSigner`-verified binary upload endpoint
+(`PUT /api/extended/uploads/{upload_id}`).
 """
 
 from __future__ import annotations

@@ -25,8 +25,7 @@ import binascii
 import datetime
 import hashlib
 import json
-import secrets
-from collections.abc import Mapping
+import uuid
 from typing import Any
 
 from mcp.server.mcpserver import Context
@@ -47,6 +46,8 @@ from supernote.server.exceptions import (
     QuotaExceeded,
     SupernoteError,
 )
+from supernote.server.keys import URL_SIGNER_KEY
+from supernote.server.utils.url_signer import UrlSigner
 
 from .upload import (
     MAX_UPLOAD_BYTES,
@@ -106,40 +107,6 @@ def _decode_content(content: str, encoding: str) -> tuple[bytes | None, str | No
     return raw_bytes, None
 
 
-def _resolve_public_base_url(
-    configured_base_url: str | None,
-    default_base_url: str,
-    headers: Mapping[str, str] | None,
-) -> str:
-    """Resolve the externally reachable base URL for presigned HTTP upload links."""
-    if configured_base_url is not None:
-        return configured_base_url
-    if headers is not None:
-        fwd_host = headers.get("x-forwarded-host")
-        if fwd_host:
-            host = fwd_host.split(",")[0].strip()
-            raw_proto = headers.get("x-forwarded-proto", "https")
-            proto = raw_proto.split(",")[0].strip().lower()
-            if (
-                proto in ("http", "https")
-                and host
-                and "/" not in host
-                and not any(c.isspace() for c in host)
-            ):
-                return f"{proto}://{host}".rstrip("/")
-    return default_base_url
-
-
-def _extract_request_headers(ctx: Context) -> Mapping[str, str] | None:
-    """Safely extract HTTP headers from the active MCP request context, if available."""
-    try:
-        req = ctx.request_context.request
-    except ValueError:
-        return None
-    headers = getattr(req, "headers", None)
-    return headers if isinstance(headers, Mapping) else None
-
-
 async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
     """Register VFS browsing, management, and document upload tools onto `registrar`."""
     file_service = core.file_service
@@ -147,11 +114,17 @@ async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
     blob_storage = core.blob_storage
     coordination = core.coordination
 
-    async def _resolve_authenticated_email() -> str | None:
+    async def _resolve_authenticated_user() -> tuple[int, str] | None:
         if (user_id := get_authenticated_user_id()) is None:
             return None
         user_do = await user_service.get_user_by_id(user_id)
-        return user_do.email if user_do is not None else None
+        if user_do is None or not user_do.is_active:
+            return None
+        return user_id, user_do.email
+
+    async def _resolve_authenticated_email() -> str | None:
+        auth = await _resolve_authenticated_user()
+        return auth[1] if auth is not None else None
 
     async def list_files(
         ctx: Context,
@@ -165,10 +138,12 @@ async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
             recursive: Include all nested descendants when True (default: False).
         """
         _ = ctx
-        if (email := await _resolve_authenticated_email()) is None:
+        _ = ctx
+        if (auth := await _resolve_authenticated_user()) is None:
             return create_error_response(
                 _AUTH_ERROR_MSG, ErrorCode.UNAUTHORIZED
             ).to_dict()
+        user_id, email = auth
 
         try:
             entities = await file_service.list_folder(email, path, recursive=recursive)
@@ -212,10 +187,12 @@ async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
             reason: Optional human-readable reason for uploading the file.
         """
         _ = ctx
-        if (email := await _resolve_authenticated_email()) is None:
+        _ = ctx
+        if (auth := await _resolve_authenticated_user()) is None:
             return create_error_response(
                 _AUTH_ERROR_MSG, ErrorCode.UNAUTHORIZED
             ).to_dict()
+        user_id, email = auth
 
         if err_msg := validate_file_name(file_name):
             return create_error_response(err_msg, ErrorCode.BAD_REQUEST).to_dict()
@@ -295,10 +272,12 @@ async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
             cause_seq: Optional causal domain event sequence ID for provenance tracking.
             reason: Optional human-readable reason for uploading the file.
         """
-        if (email := await _resolve_authenticated_email()) is None:
+        _ = ctx
+        if (auth := await _resolve_authenticated_user()) is None:
             return create_error_response(
                 _AUTH_ERROR_MSG, ErrorCode.UNAUTHORIZED
             ).to_dict()
+        user_id, email = auth
 
         if err_msg := validate_file_name(file_name):
             return create_error_response(err_msg, ErrorCode.BAD_REQUEST).to_dict()
@@ -338,7 +317,7 @@ async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
         except SupernoteError as err:
             return create_error_response(str(err), ErrorCode.INTERNAL_ERROR).to_dict()
 
-        token = secrets.token_urlsafe(32)
+        upload_id = uuid.uuid4().hex
         expires_at = (
             datetime.datetime.now(datetime.UTC)
             + datetime.timedelta(seconds=UPLOAD_TOKEN_TTL_SECONDS)
@@ -346,6 +325,7 @@ async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
 
         ticket = json.dumps(
             {
+                "user_id": user_id,
                 "email": email,
                 "actor": get_authenticated_actor(),
                 "directory_id": dir_entity.id,
@@ -359,19 +339,21 @@ async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
             }
         )
         await coordination.set_value(
-            f"{UPLOAD_TICKET_PREFIX}{token}",
+            f"{UPLOAD_TICKET_PREFIX}{upload_id}",
             ticket,
             ttl=UPLOAD_TOKEN_TTL_SECONDS,
         )
 
-        base_url = _resolve_public_base_url(
-            core.config.configured_base_url,
-            core.config.base_url,
-            _extract_request_headers(ctx),
+        url_signer: UrlSigner = core.app[URL_SIGNER_KEY]
+        signed_path = await url_signer.sign(
+            f"/api/extended/uploads/{upload_id}",
+            user=email,
+            expiration=datetime.timedelta(seconds=UPLOAD_TOKEN_TTL_SECONDS),
+            single_use=True,
         )
         return {
             "success": True,
-            "upload_url": f"{base_url}/api/extended/uploads/{token}",
+            "upload_url": f"{core.config.base_url}{signed_path}",
             "method": "PUT",
             "expires_at": expires_at,
             "max_bytes": MAX_UPLOAD_BYTES,
@@ -391,10 +373,12 @@ async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
             reason: Optional human-readable reason for creating the folder.
         """
         _ = ctx
-        if (email := await _resolve_authenticated_email()) is None:
+        _ = ctx
+        if (auth := await _resolve_authenticated_user()) is None:
             return create_error_response(
                 _AUTH_ERROR_MSG, ErrorCode.UNAUTHORIZED
             ).to_dict()
+        user_id, email = auth
 
         if err_msg := _validate_folder_path(path):
             return create_error_response(err_msg, ErrorCode.BAD_REQUEST).to_dict()
@@ -429,10 +413,12 @@ async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
             reason: Optional human-readable reason for deleting the item.
         """
         _ = ctx
-        if (email := await _resolve_authenticated_email()) is None:
+        _ = ctx
+        if (auth := await _resolve_authenticated_user()) is None:
             return create_error_response(
                 _AUTH_ERROR_MSG, ErrorCode.UNAUTHORIZED
             ).to_dict()
+        user_id, email = auth
 
         try:
             parsed_id = int(file_id)
