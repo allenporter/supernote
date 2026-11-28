@@ -1,11 +1,10 @@
-"""HTTP signed endpoint for single-use presigned binary uploads.
+"""HTTP platform routes for the `files` component.
 
-Handles `PUT /api/extended/uploads/{upload_id}` for URLs signed by the MCP
-`create_upload_url` tool using `UrlSigner` (HMAC-SHA256 + atomic single-use
-nonce + expiry + user binding). Streams the raw binary request body with a hard
-10 MiB ceiling, enforces optional size/MD5 verification and active user/folder
-checks, and commits through the same `FileService` + provenance path as
-`upload_document`.
+Exposes HTTP endpoints for cloud file management that complement the `files`
+MCP tools. Currently provides the `UrlSigner`-verified binary upload endpoint
+(`PUT /api/extended/uploads/{upload_id}`) so clients can stream raw binary files
+(such as PDFs) directly over HTTP without passing base64 payloads through MCP
+tool arguments.
 """
 
 from __future__ import annotations
@@ -22,6 +21,8 @@ from supernote.server.core import ServerCore
 from supernote.server.events import bind_event_actor
 from supernote.server.exceptions import (
     FileAlreadyExists,
+    FileNotFound,
+    InvalidPath,
     QuotaExceeded,
     SupernoteError,
 )
@@ -151,7 +152,6 @@ async def async_setup_http(core: ServerCore, registrar: HttpRegistrar) -> None:
                 status=HTTPStatus.BAD_REQUEST,
             )
 
-        # Re-verify active user, active target directory, and folder collisions at commit time.
         user_do = await user_service.get_user_by_id(ticket["user_id"])
         if user_do is None or not user_do.is_active:
             return web.json_response(
@@ -162,49 +162,29 @@ async def async_setup_http(core: ServerCore, registrar: HttpRegistrar) -> None:
                 status=HTTPStatus.FORBIDDEN,
             )
 
-        email = user_do.email
-        directory_id = int(ticket["directory_id"])
-        file_name = str(ticket["file_name"])
-        if directory_id != 0:
-            dir_entity = await file_service.get_file_info_by_id(email, directory_id)
-            if dir_entity is None or not dir_entity.is_folder:
-                return web.json_response(
-                    create_error_response(
-                        "Target directory no longer exists.", ErrorCode.NOT_FOUND
-                    ).to_dict(),
-                    status=HTTPStatus.NOT_FOUND,
-                )
-            target_path = (
-                f"/{dir_entity.full_path}/{file_name}"
-                if dir_entity.full_path
-                else f"/{file_name}"
-            )
-        else:
-            target_path = f"/{file_name}"
-
-        existing = await file_service.get_file_info(email, target_path)
-        if existing is not None and existing.is_folder:
-            return web.json_response(
-                create_error_response(
-                    f"Target path is an existing directory: {target_path}",
-                    ErrorCode.BAD_REQUEST,
-                ).to_dict(),
-                status=HTTPStatus.BAD_REQUEST,
-            )
-
         try:
             with bind_event_actor(ticket.get("actor")):
                 entity = await commit_bytes_upload(
                     file_service,
                     blob_storage,
-                    email=email,
-                    directory_id=directory_id,
-                    file_name=file_name,
+                    email=user_do.email,
+                    directory_id=int(ticket["directory_id"]),
+                    file_name=str(ticket["file_name"]),
                     raw_bytes=raw_bytes,
                     overwrite=bool(ticket.get("overwrite", False)),
                     cause_seq=ticket.get("cause_seq"),
                     reason=ticket.get("reason"),
                 )
+        except FileNotFound as err:
+            return web.json_response(
+                create_error_response(str(err), ErrorCode.NOT_FOUND).to_dict(),
+                status=HTTPStatus.NOT_FOUND,
+            )
+        except InvalidPath as err:
+            return web.json_response(
+                create_error_response(str(err), ErrorCode.BAD_REQUEST).to_dict(),
+                status=HTTPStatus.BAD_REQUEST,
+            )
         except FileAlreadyExists as err:
             return web.json_response(
                 create_error_response(str(err), ErrorCode.CONFLICT).to_dict(),
