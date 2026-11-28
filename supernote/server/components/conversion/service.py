@@ -13,11 +13,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import zipfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
 from typing import TYPE_CHECKING
+from xml.etree import ElementTree
 
 from aiohttp import web
 from sqlalchemy import select
@@ -25,7 +27,12 @@ from sqlalchemy.exc import OperationalError
 
 from supernote.models.base import TaskType
 from supernote.models.summary import SummaryItem
-from supernote.notebook import PdfConverter, PdfOutlineEntry, PngConverter
+from supernote.notebook import (
+    PdfConverter,
+    PdfOutlineEntry,
+    PngConverter,
+    parse_metadata,
+)
 from supernote.notebook import load as load_notebook
 from supernote.server.constants import CACHE_BUCKET, USER_DATA_BUCKET
 from supernote.server.db.models.file import UserFileDO
@@ -40,10 +47,11 @@ from supernote.server.events import (
     SummaryDeletedEvent,
     SummaryUpdatedEvent,
 )
-from supernote.server.exceptions import FileError, FileNotFound
+from supernote.server.exceptions import FileError, FileNotFound, InvalidInputError
 from supernote.server.services.blob import BlobStorage
 from supernote.server.services.user import UserService
 from supernote.server.services.vfs import VirtualFileSystem
+from supernote.server.utils.epub import EpubSpineItem, read_epub_spine
 from supernote.server.utils.image import (
     DEFAULT_MAX_IMAGE_DIMENSION,
     MAX_ALLOWED_IMAGE_DIMENSION,
@@ -172,6 +180,18 @@ def _convert_note_to_pdf_sync(
     )
 
 
+_PAGE_KEY_RE = re.compile(r"^PAGE(\d+)$")
+
+
+def _document_pages_sync(blob_content: bytes) -> list[int | None]:
+    """Return the footer `PAGE<N>` number for each page, in parsed page order."""
+    footer = parse_metadata(BytesIO(blob_content), policy="loose").footer
+    return [
+        int(m.group(1)) if (m := _PAGE_KEY_RE.match(key)) else None
+        for key in footer.page_addresses
+    ]
+
+
 def _convert_note_to_png_pages_sync(blob_content: bytes) -> list[bytes]:
     """Helper to parse a note file and render every page to PNG in a synchronous context."""
     note = load_notebook(BytesIO(blob_content), policy="loose")
@@ -266,6 +286,40 @@ class ConversionService:
             if page_indices is not None:
                 stmt = stmt.where(NotePageContentDO.page_index.in_(page_indices))
             return list((await session.execute(stmt)).scalars().all())
+
+    async def get_document_pages(self, user: str, file_id: int) -> list[int | None]:
+        """Return each page's annotated document page for `.mark` files (empty for notes).
+
+        `.mark` footers key pages by the annotated document page (`PAGE72`, `PAGE73`, ...),
+        while `page_index` is positional, so index `i` maps to the `i`-th entry.
+        """
+        _, node = await self._get_required_note_node(user, file_id)
+        assert node.storage_key is not None
+        if not node.file_name.lower().endswith(".mark"):
+            return []
+        blob_content = await self.blob_storage.get_bytes(
+            USER_DATA_BUCKET, node.storage_key
+        )
+        return await asyncio.to_thread(_document_pages_sync, blob_content)
+
+    async def get_epub_spine(self, user: str, file_id: int) -> list[EpubSpineItem]:
+        """Return the spine/TOC map of an `.epub` file owned by user."""
+        _, node = await self._get_required_note_node(user, file_id)
+        assert node.storage_key is not None
+        if not node.file_name.lower().endswith(".epub"):
+            raise InvalidInputError(f"File {file_id} is not an EPUB")
+        blob_content = await self.blob_storage.get_bytes(
+            USER_DATA_BUCKET, node.storage_key
+        )
+        try:
+            return await asyncio.to_thread(read_epub_spine, blob_content)
+        except (
+            ValueError,
+            KeyError,
+            zipfile.BadZipFile,
+            ElementTree.ParseError,
+        ) as err:
+            raise FileError(f"Failed to read EPUB {file_id}: {err}") from err
 
     async def get_note_png_page(
         self, user: str, file_id: int, page_no: int

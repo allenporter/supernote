@@ -2,6 +2,7 @@
 
 Mounts:
 - `POST /api/extended/file/note/cover`
+- `POST /api/extended/file/epub/toc`
 - `POST /api/file/note/to/png`
 - `POST /api/file/note/to/pdf`
 - `GET /api/oss/png/{file_id}/{page_no}`
@@ -17,7 +18,13 @@ from http import HTTPStatus
 from aiohttp import web
 
 from supernote.models.base import create_error_response
-from supernote.models.extended import WebNoteCoverRequestDTO, WebNoteCoverVO
+from supernote.models.extended import (
+    EpubSpineItemVO,
+    WebEpubTocRequestDTO,
+    WebEpubTocVO,
+    WebNoteCoverRequestDTO,
+    WebNoteCoverVO,
+)
 from supernote.models.file_device import PdfDTO, PdfVO, PngDTO, PngPageVO, PngVO
 from supernote.server.components.http import HttpRegistrar, parse_json_dto
 from supernote.server.constants import CACHE_BUCKET
@@ -82,6 +89,39 @@ async def handle_extended_note_cover(request: web.Request) -> web.Response:
         return SupernoteError.uncaught(err).to_response()
 
 
+@routes.post("/api/extended/file/epub/toc")
+async def handle_extended_epub_toc(request: web.Request) -> web.Response:
+    """Return an EPUB's spine items with inherited TOC titles and text lengths."""
+    try:
+        req_dto = await parse_json_dto(request, WebEpubTocRequestDTO)
+    except InvalidInputError as err:
+        return err.to_response()
+
+    conversion_service: ConversionService = request.app[CONVERSION_SERVICE_KEY]
+    try:
+        spine = await conversion_service.get_epub_spine(
+            request[REQUEST_USER_KEY], req_dto.file_id
+        )
+    except SupernoteError as err:
+        return err.to_response()
+    except Exception as err:
+        logger.exception("Error reading EPUB TOC")
+        return SupernoteError.uncaught(err).to_response()
+    return web.json_response(
+        WebEpubTocVO(
+            spine=[
+                EpubSpineItemVO(
+                    spine_index=item.spine_index,
+                    href=item.href,
+                    title=item.title,
+                    text_length=item.text_length,
+                )
+                for item in spine
+            ]
+        ).to_dict()
+    )
+
+
 @routes.post("/api/file/note/to/png")
 async def handle_note_to_png(request: web.Request) -> web.Response:
     """Convert a note to PNG pages and return signed `/api/oss/png/*` URLs."""
@@ -103,6 +143,9 @@ async def handle_note_to_png(request: web.Request) -> web.Response:
         page_numbers = await conversion_service.convert_note_to_png(
             user_email, req_data.id
         )
+        document_pages = await conversion_service.get_document_pages(
+            user_email, req_data.id
+        )
         base_url = get_request_base_url(request)
         png_pages = []
         for page_no in page_numbers:
@@ -111,7 +154,14 @@ async def handle_note_to_png(request: web.Request) -> web.Response:
                 path_to_sign, user=user_email, single_use=False
             )
             download_url = f"{base_url}{signed_path}"
-            png_pages.append(PngPageVO(page_no=page_no, url=download_url))
+            document_page = (
+                document_pages[page_no] if page_no < len(document_pages) else None
+            )
+            png_pages.append(
+                PngPageVO(
+                    page_no=page_no, url=download_url, document_page=document_page
+                )
+            )
 
         return web.json_response(PngVO(png_page_vo_list=png_pages).to_dict())
     except SupernoteError as err:

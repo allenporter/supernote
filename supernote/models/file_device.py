@@ -592,6 +592,10 @@ class PngPageVO(DataClassJSONMixin):
 
     page_no: int = field(metadata=field_options(alias="pageNo"))
     url: str
+    document_page: int | None = field(
+        metadata=field_options(alias="documentPage"), default=None
+    )
+    """Annotated document page from the `.mark` footer `PAGE<N>` key, else `None`."""
 
     class Config(BaseConfig):
         serialize_by_alias = True

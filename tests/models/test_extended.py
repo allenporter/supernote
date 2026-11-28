@@ -24,6 +24,8 @@ from supernote.models.extended import (
     SystemTaskListVO,
     SystemTaskVO,
     WebAiStatusVO,
+    WebEpubTocRequestDTO,
+    WebEpubTocVO,
     WebNoteCoverRequestDTO,
     WebNoteCoverVO,
     WebNoteMetadataRequestDTO,
@@ -510,3 +512,17 @@ def test_web_note_metadata_models() -> None:
         ],
     }
     assert WebNoteMetadataVO.from_dict(data) == vo
+
+
+def test_web_epub_toc_models() -> None:
+    req = WebEpubTocRequestDTO(file_id=9301)
+    assert req.to_dict() == {"fileId": "9301"}
+    assert WebEpubTocRequestDTO.from_dict({"fileId": 9301}) == req
+
+    data = {
+        "success": True,
+        "errorCode": None,
+        "errorMsg": None,
+        "spine": [{"spineIndex": 0, "href": "a.html", "title": None, "textLength": 4}],
+    }
+    assert WebEpubTocVO.from_dict(data).to_dict() == data

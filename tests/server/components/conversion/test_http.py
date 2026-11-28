@@ -14,6 +14,7 @@ from supernote.server.constants import USER_DATA_BUCKET
 from supernote.server.db.models.file import UserFileDO
 from supernote.server.db.session import DatabaseSessionManager
 from supernote.server.keys import BLOB_STORAGE_KEY, COMPONENT_LOADER_KEY, URL_SIGNER_KEY
+from tests.server.utils.test_epub import make_epub
 
 
 async def _seed_note_file(
@@ -188,6 +189,7 @@ async def test_extended_note_cover_returns_none_when_preview_disabled(
     "endpoint",
     [
         "/api/extended/file/note/cover",
+        "/api/extended/file/epub/toc",
         "/api/file/note/to/png",
         "/api/file/note/to/pdf",
     ],
@@ -259,4 +261,52 @@ async def test_oss_render_downloads_return_404_when_not_cached(
     url_signer = client.app[URL_SIGNER_KEY]
     signed_path = await url_signer.sign(path, user="test@example.com", single_use=False)
     resp = await client.get(signed_path)
+    assert resp.status == 404
+
+
+async def test_extended_epub_toc(
+    client: TestClient,
+    session_manager: DatabaseSessionManager,
+    test_user_id: int,
+    auth_headers: dict[str, str],
+    tmp_path: Path,
+) -> None:
+    """Verify POST /api/extended/file/epub/toc returns spine rows and rejects bad input."""
+    book = tmp_path / "book.epub"
+    book.write_bytes(make_epub(nav=False))
+    await _seed_note_file(
+        client, session_manager, test_user_id, 9301, "Book.epub", book
+    )
+    await _seed_note_file(
+        client, session_manager, test_user_id, 9302, "Book.note", book
+    )
+    bad = tmp_path / "bad.epub"
+    bad.write_bytes(b"not a zip")
+    await _seed_note_file(client, session_manager, test_user_id, 9303, "Bad.epub", bad)
+
+    resp = await client.post(
+        "/api/extended/file/epub/toc", json={"fileId": "9301"}, headers=auth_headers
+    )
+    assert resp.status == 200
+    body = await resp.json()
+    assert body["spine"][2] == {
+        "spineIndex": 2,
+        "href": "text/c.html",
+        "title": "1. Chapter",
+        "textLength": 10,
+    }
+
+    resp = await client.post(
+        "/api/extended/file/epub/toc", json={"fileId": 9302}, headers=auth_headers
+    )
+    assert resp.status == 400
+
+    resp = await client.post(
+        "/api/extended/file/epub/toc", json={"fileId": 9303}, headers=auth_headers
+    )
+    assert resp.status == 400
+
+    resp = await client.post(
+        "/api/extended/file/epub/toc", json={"fileId": 9399}, headers=auth_headers
+    )
     assert resp.status == 404
