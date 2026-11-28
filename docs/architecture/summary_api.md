@@ -138,12 +138,8 @@ Handwritten Digests store two separate artifacts with different durability rules
 
 The summary must belong to the caller and have `handwriteInnerName` set, otherwise the endpoint returns `404`. Renders are cached in `CACHE_BUCKET` keyed by summary ID and `handwriteMD5`, so an edited comment re-renders and downloads never serve stale ink from a previous version. Static `sn_...` API keys are accepted, so automation clients (for example n8n) can fetch the ink without shell access. Python clients can use `SummaryClient.summary_to_pdf` / `SummaryClient.summary_to_png`.
 
-### EPUB Locations & Chapters (Extended)
-Device EPUB digests store `document_location_data` as `[{"chapter", "page", "startPosition", "endPosition"}]`, where `chapter` is the **0-based spine index**, `page` is the page within that spine item, and positions are character offsets within it. To name chapters, call `POST /api/extended/file/epub/toc` with `{"fileId": <epubFileId>}`:
-*   -> `{"spine": [{"spineIndex": 20, "href": "text/part0015.html", "title": "6. Value Offer: The Value Equation", "textLength": 23978}, ...]}`
-*   `title` is the nearest TOC entry (EPUB3 nav, else NCX) at or before that spine item, so split files inherit their section title. `textLength` is the visible text length (whitespace collapsed); it runs a little higher than device offsets but is close enough to estimate chapter boundaries.
-
-Book margin ink lives in `<book>.epub.mark`, whose footer keys pages by the annotated book page (`PAGE72`, `PAGE73`, ...). `POST /api/file/note/to/png` returns that number as `documentPage` on each `pngPageVOList` entry for `.mark` files (`pageNo` stays the 0-based render index). The device records no chapter for margin ink.
+### Book Margin Ink Pages
+Book margin ink lives in `<book>.epub.mark`, whose footer keys pages by the annotated book page (`PAGE72`, `PAGE73`, ...). `POST /api/file/note/to/png` returns that number as `documentPage` on each `pngPageVOList` entry for `.mark` files (`pageNo` stays the 0-based render index).
 
 ### Timestamp Precision
 All `Time` fields (`creationTime`, `lastModifiedTime`, `createTime`, `updateTime`) follow the standard Supernote convention of using **Unix timestamps in milliseconds**.

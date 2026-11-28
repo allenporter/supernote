@@ -108,17 +108,6 @@ async def test_extended_client_methods(aiohttp_client: AiohttpClient) -> None:
             }
         )
 
-    async def handle_epub_toc(request: web.Request) -> web.Response:
-        recorded.append((request.method, request.path, await request.json()))
-        return web.json_response(
-            {
-                "success": True,
-                "spine": [
-                    {"spineIndex": 0, "href": "a.html", "title": "One", "textLength": 3}
-                ],
-            }
-        )
-
     async def handle_note_metadata(request: web.Request) -> web.Response:
         recorded.append((request.method, request.path, await request.json()))
         return web.json_response(
@@ -156,7 +145,6 @@ async def test_extended_client_methods(aiohttp_client: AiohttpClient) -> None:
     app.router.add_get("/api/extended/ai/status", handle_ai_status)
     app.router.add_post("/api/extended/file/note/cover", handle_note_cover)
     app.router.add_post("/api/extended/file/note/metadata", handle_note_metadata)
-    app.router.add_post("/api/extended/file/epub/toc", handle_epub_toc)
 
     test_client = await aiohttp_client(app)
     base_client = Client(
@@ -204,9 +192,6 @@ async def test_extended_client_methods(aiohttp_client: AiohttpClient) -> None:
     assert len(meta_vo.pages) == 1
     assert meta_vo.pages[0].is_blank is False
 
-    toc_vo = await ext.get_epub_toc(file_id=10)
-    assert toc_vo.spine[0].title == "One"
-
     assert recorded == [
         ("POST", "/api/extended/file/summary/list", {"fileId": "10"}),
         (
@@ -230,7 +215,6 @@ async def test_extended_client_methods(aiohttp_client: AiohttpClient) -> None:
         ("GET", "/api/extended/ai/status", None),
         ("POST", "/api/extended/file/note/cover", {"fileId": "10"}),
         ("POST", "/api/extended/file/note/metadata", {"fileId": "10"}),
-        ("POST", "/api/extended/file/epub/toc", {"fileId": "10"}),
     ]
 
 
