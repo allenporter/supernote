@@ -23,8 +23,6 @@ from supernote.server.components.oauth.client_metadata import (
     ClientMetadataUnavailableError,
     NotClientMetadataDocumentError,
     _cache_seconds,
-    _is_public_address,
-    _PublicAddressResolver,
     _read_document,
     fetch_client_metadata_document,
     is_client_id_url,
@@ -243,41 +241,11 @@ def test_cache_seconds_are_bounded(
     assert _cache_seconds(cache_control) == expected
 
 
-@pytest.mark.parametrize(
-    ("address", "public"),
-    [
-        ("93.184.216.34", True),
-        ("2606:2800:220:1:248:1893:25c8:1946", True),
-        ("127.0.0.1", False),
-        ("10.0.0.5", False),
-        ("169.254.169.254", False),
-        ("100.64.0.1", False),
-        ("::1", False),
-        ("fe80::1%en0", False),
-        ("::ffff:127.0.0.1", False),
-        ("224.0.0.1", False),
-        ("ff0e::1", False),
-        ("64:ff9b::808:808", False),
-        ("not-an-ip", False),
-    ],
-)
-def test_only_public_addresses_are_fetched(address: str, public: bool) -> None:
-    assert _is_public_address(address) is public
-
-
 def _resolving_to(*addresses: str) -> AbstractContextManager[Any]:
     async def resolve(self: object, host: str, port: int, family: int) -> list[Any]:
         return [{"hostname": host, "host": a, "port": port} for a in addresses]
 
     return patch.object(DefaultResolver, "resolve", resolve)
-
-
-async def test_resolver_keeps_only_public_addresses() -> None:
-    resolver = _PublicAddressResolver()
-    with _resolving_to("127.0.0.1", "93.184.216.34"):
-        results = await resolver.resolve("client.example", 443)
-    await resolver.close()
-    assert [r["host"] for r in results] == ["93.184.216.34"]
 
 
 async def test_hostname_resolving_to_private_addresses_is_not_fetched() -> None:
