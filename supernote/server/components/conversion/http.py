@@ -103,9 +103,6 @@ async def handle_note_to_png(request: web.Request) -> web.Response:
         page_numbers = await conversion_service.convert_note_to_png(
             user_email, req_data.id
         )
-        document_pages = await conversion_service.get_document_pages(
-            user_email, req_data.id
-        )
         base_url = get_request_base_url(request)
         png_pages = []
         for page_no in page_numbers:
@@ -114,14 +111,7 @@ async def handle_note_to_png(request: web.Request) -> web.Response:
                 path_to_sign, user=user_email, single_use=False
             )
             download_url = f"{base_url}{signed_path}"
-            document_page = (
-                document_pages[page_no] if page_no < len(document_pages) else None
-            )
-            png_pages.append(
-                PngPageVO(
-                    page_no=page_no, url=download_url, document_page=document_page
-                )
-            )
+            png_pages.append(PngPageVO(page_no=page_no, url=download_url))
 
         return web.json_response(PngVO(png_page_vo_list=png_pages).to_dict())
     except SupernoteError as err:
@@ -146,15 +136,6 @@ async def handle_note_to_pdf(request: web.Request) -> web.Response:
         await conversion_service.convert_note_to_pdf(
             user_email, req_data.id, req_data.page_no_list
         )
-        pages = await conversion_service.get_document_pages(user_email, req_data.id)
-        document_pages = (
-            [
-                pages[i] if i < len(pages) else None
-                for i in req_data.page_no_list or range(len(pages))
-            ]
-            if pages
-            else None
-        )
 
         path_to_sign = f"/api/oss/pdf/{req_data.id}"
         if req_data.page_no_list:
@@ -166,9 +147,7 @@ async def handle_note_to_pdf(request: web.Request) -> web.Response:
         base_url = get_request_base_url(request)
         download_url = f"{base_url}{signed_path}"
 
-        return web.json_response(
-            PdfVO(url=download_url, document_pages=document_pages).to_dict()
-        )
+        return web.json_response(PdfVO(url=download_url).to_dict())
     except SupernoteError as err:
         return err.to_response()
     except Exception as err:

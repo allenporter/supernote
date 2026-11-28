@@ -506,6 +506,7 @@ def test_web_note_metadata_models() -> None:
                 "isBlank": False,
                 "hasFiveStar": True,
                 "keywords": ["Sprint"],
+                "documentPage": None,
             }
         ],
     }

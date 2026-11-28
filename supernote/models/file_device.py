@@ -570,11 +570,6 @@ class PdfVO(BaseResponse):
     """
 
     url: str | None = None
-    document_pages: list[int | None] | None = field(
-        metadata=field_options(alias="documentPages"), default=None
-    )
-    """Per PDF page, the annotated document page for `.mark` files (see
-    `PngPageVO.document_page`), else `None`."""
 
 
 @dataclass
@@ -597,10 +592,6 @@ class PngPageVO(DataClassJSONMixin):
 
     page_no: int = field(metadata=field_options(alias="pageNo"))
     url: str
-    document_page: int | None = field(
-        metadata=field_options(alias="documentPage"), default=None
-    )
-    """Annotated document page from the `.mark` footer `PAGE<N>` key, else `None`."""
 
     class Config(BaseConfig):
         serialize_by_alias = True
