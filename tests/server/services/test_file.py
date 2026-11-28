@@ -28,7 +28,12 @@ from supernote.server.events import (
     VfsItemMovedEvent,
     VfsItemPurgedEvent,
 )
-from supernote.server.exceptions import HashMismatch, QuotaExceeded
+from supernote.server.exceptions import (
+    FileNotFound,
+    HashMismatch,
+    InvalidPath,
+    QuotaExceeded,
+)
 from supernote.server.metrics import NoteUploadSource
 from supernote.server.services.blob import BlobStorage
 from supernote.server.services.file import FileService
@@ -1374,3 +1379,79 @@ async def test_handle_blob_cleanup_event(
         USER_DATA_BUCKET, "referenced_by_recycled_file.bin"
     )
     assert await blob_storage.exists(USER_DATA_BUCKET, "referenced_by_provider.bin")
+
+
+async def test_upload_finish_web_rejects_deleted_parent_and_cleans_blob(
+    file_service: FileService,
+    blob_storage: BlobStorage,
+    create_test_user: None,
+    test_users: list[str],
+) -> None:
+    """`upload_finish_web` raises `FileNotFound` and removes the staged blob if the parent folder was deleted."""
+    user = test_users[0]
+    folder = await file_service.create_directory(user, "/TempDir")
+    await file_service.delete_item(user, folder.id)
+
+    payload = b"orphan payload"
+    md5 = hashlib.md5(payload).hexdigest()
+    await blob_storage.put(USER_DATA_BUCKET, "orphan_deleted_dir_blob", payload)
+
+    with pytest.raises(FileNotFound):
+        await file_service.upload_finish_web(
+            user=user,
+            directory_id=folder.id,
+            file_name="paper.pdf",
+            md5=md5,
+            inner_name="orphan_deleted_dir_blob",
+        )
+    assert not await blob_storage.exists(USER_DATA_BUCKET, "orphan_deleted_dir_blob")
+
+
+async def test_upload_finish_web_rejects_non_folder_parent_and_folder_collision(
+    file_service: FileService,
+    blob_storage: BlobStorage,
+    create_test_user: None,
+    test_users: list[str],
+) -> None:
+    """`upload_finish_web` raises `InvalidPath` and cleans up blobs on non-folder parents or folder collisions."""
+    user = test_users[0]
+    await file_service.create_directory(user, "/Docs")
+
+    # 1. Non-folder parent ID
+    seed = b"seed file"
+    seed_md5 = hashlib.md5(seed).hexdigest()
+    await blob_storage.put(USER_DATA_BUCKET, "seed_file_blob", seed)
+    seed_entity = await file_service.upload_finish_web(
+        user=user,
+        directory_id=0,
+        file_name="plain.txt",
+        md5=seed_md5,
+        inner_name="seed_file_blob",
+    )
+
+    child = b"child under file"
+    child_md5 = hashlib.md5(child).hexdigest()
+    await blob_storage.put(USER_DATA_BUCKET, "bad_parent_blob", child)
+    with pytest.raises(InvalidPath):
+        await file_service.upload_finish_web(
+            user=user,
+            directory_id=seed_entity.id,
+            file_name="child.pdf",
+            md5=child_md5,
+            inner_name="bad_parent_blob",
+        )
+    assert not await blob_storage.exists(USER_DATA_BUCKET, "bad_parent_blob")
+
+    # 2. Active folder with the same name in the target directory
+    colliding = b"colliding with folder"
+    colliding_md5 = hashlib.md5(colliding).hexdigest()
+    await blob_storage.put(USER_DATA_BUCKET, "folder_collision_blob", colliding)
+    with pytest.raises(InvalidPath):
+        await file_service.upload_finish_web(
+            user=user,
+            directory_id=0,
+            file_name="Docs",
+            md5=colliding_md5,
+            inner_name="folder_collision_blob",
+        )
+    assert not await blob_storage.exists(USER_DATA_BUCKET, "folder_collision_blob")
