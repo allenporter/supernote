@@ -7,8 +7,7 @@ tablets stay in sync automatically.
 
 Two upload tools are provided:
 
-- `upload_document`: single-call inline upload for UTF-8 text/Markdown with
-  optional `expected_md5` verification.
+- `upload_document`: single-call inline upload for UTF-8 text/Markdown.
 - `create_upload_url`: mints a short-lived, single-use `UrlSigner`-signed HTTP
   `PUT` URL for streaming binary files (such as PDFs or EPUBs) without passing
   file bytes through LLM tool-call arguments.
@@ -21,7 +20,6 @@ real-time device sync.
 from __future__ import annotations
 
 import datetime
-import hashlib
 import uuid
 from typing import Any
 
@@ -94,10 +92,6 @@ async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
             return None
         return user_id, user_do.email
 
-    async def _resolve_authenticated_email() -> str | None:
-        auth = await _resolve_authenticated_user()
-        return auth[1] if auth is not None else None
-
     async def list_files(
         ctx: Context,
         path: str = "/",
@@ -114,7 +108,7 @@ async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
             return create_error_response(
                 _AUTH_ERROR_MSG, ErrorCode.UNAUTHORIZED
             ).to_dict()
-        user_id, email = auth
+        _, email = auth
 
         try:
             entities = await file_service.list_folder(email, path, recursive=recursive)
@@ -137,7 +131,6 @@ async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
         file_name: str,
         content: str,
         overwrite: bool = False,
-        expected_md5: str | None = None,
         cause_seq: str | None = None,
         reason: str | None = None,
     ) -> dict[str, Any]:
@@ -151,7 +144,6 @@ async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
             file_name: Target filename without path separators (e.g. `"brief.md"`, `"notes.txt"`).
             content: UTF-8 text content (up to 10 MiB).
             overwrite: Replace an existing file with the same name when True (default: False).
-            expected_md5: Optional 32-char hex MD5 digest to verify payload integrity.
             cause_seq: Optional causal domain event sequence ID for provenance tracking.
             reason: Optional human-readable reason for uploading the file.
         """
@@ -165,10 +157,6 @@ async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
         if err_msg := validate_file_name(file_name):
             return create_error_response(err_msg, ErrorCode.BAD_REQUEST).to_dict()
 
-        normalized_md5, md5_err = validate_md5_hex(expected_md5)
-        if md5_err is not None:
-            return create_error_response(md5_err, ErrorCode.BAD_REQUEST).to_dict()
-
         if len(content) > MAX_INLINE_UPLOAD_BYTES:
             return create_error_response(
                 f"Upload exceeds {MAX_INLINE_UPLOAD_BYTES} bytes limit.",
@@ -180,14 +168,6 @@ async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
                 f"Upload exceeds {MAX_INLINE_UPLOAD_BYTES} bytes limit.",
                 ErrorCode.BAD_REQUEST,
             ).to_dict()
-
-        if normalized_md5 is not None:
-            actual_md5 = hashlib.md5(raw_bytes).hexdigest()
-            if actual_md5 != normalized_md5:
-                return create_error_response(
-                    f"Upload MD5 mismatch: expected {normalized_md5}, got {actual_md5}.",
-                    ErrorCode.BAD_REQUEST,
-                ).to_dict()
 
         try:
             dir_entity = await validate_upload_target(
@@ -348,7 +328,7 @@ async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
             return create_error_response(
                 _AUTH_ERROR_MSG, ErrorCode.UNAUTHORIZED
             ).to_dict()
-        user_id, email = auth
+        _, email = auth
 
         if err_msg := _validate_folder_path(path):
             return create_error_response(err_msg, ErrorCode.BAD_REQUEST).to_dict()
@@ -387,7 +367,7 @@ async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
             return create_error_response(
                 _AUTH_ERROR_MSG, ErrorCode.UNAUTHORIZED
             ).to_dict()
-        user_id, email = auth
+        _, email = auth
 
         try:
             parsed_id = int(file_id)

@@ -3,8 +3,8 @@
 Exposes HTTP endpoints for cloud file management that complement the `files`
 MCP tools. Currently provides the `UrlSigner`-verified binary upload endpoint
 (`PUT /api/extended/uploads/{upload_id}`) so clients can stream raw binary files
-(such as PDFs) directly over HTTP without passing base64 payloads through MCP
-tool arguments.
+(such as PDFs) directly over HTTP without passing file bytes through MCP tool
+arguments.
 """
 
 from __future__ import annotations
@@ -41,6 +41,13 @@ __all__ = ["async_setup_http"]
 _READ_CHUNK_BYTES = 64 * 1024  # 64 KiB
 
 
+def _error_response(message: str, code: ErrorCode, status: HTTPStatus) -> web.Response:
+    """Build a JSON error response with the given `ErrorCode` and HTTP status."""
+    return web.json_response(
+        create_error_response(message, code).to_dict(), status=status
+    )
+
+
 async def async_setup_http(core: ServerCore, registrar: HttpRegistrar) -> None:
     """Register the signed single-use binary upload endpoint onto `registrar`."""
     routes = web.RouteTableDef()
@@ -60,44 +67,38 @@ async def async_setup_http(core: ServerCore, registrar: HttpRegistrar) -> None:
         upload_id = request.match_info["upload_id"]
         raw_ticket = await coordination.pop_value(f"{UPLOAD_TICKET_PREFIX}{upload_id}")
         if raw_ticket is None:
-            return web.json_response(
-                create_error_response(
-                    "Upload ticket not found or expired.", ErrorCode.NOT_FOUND
-                ).to_dict(),
-                status=HTTPStatus.NOT_FOUND,
+            return _error_response(
+                "Upload ticket not found or expired.",
+                ErrorCode.NOT_FOUND,
+                HTTPStatus.NOT_FOUND,
             )
 
         ticket = PresignedUploadTicket.from_json(raw_ticket)
         if ticket.email != signed_email:
-            return web.json_response(
-                create_error_response(
-                    "Upload ticket does not match signed user.", ErrorCode.FORBIDDEN
-                ).to_dict(),
-                status=HTTPStatus.FORBIDDEN,
+            return _error_response(
+                "Upload ticket does not match signed user.",
+                ErrorCode.FORBIDDEN,
+                HTTPStatus.FORBIDDEN,
             )
 
         if (
             request.content_length is not None
             and request.content_length > MAX_UPLOAD_BYTES
         ):
-            return web.json_response(
-                create_error_response(
-                    f"Upload exceeds {MAX_UPLOAD_BYTES} bytes limit.",
-                    ErrorCode.BAD_REQUEST,
-                ).to_dict(),
-                status=HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+            return _error_response(
+                f"Upload exceeds {MAX_UPLOAD_BYTES} bytes limit.",
+                ErrorCode.BAD_REQUEST,
+                HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
             )
 
         buf = bytearray()
         hasher = hashlib.md5()
         async for chunk in request.content.iter_chunked(_READ_CHUNK_BYTES):
             if len(buf) + len(chunk) > MAX_UPLOAD_BYTES:
-                return web.json_response(
-                    create_error_response(
-                        f"Upload exceeds {MAX_UPLOAD_BYTES} bytes limit.",
-                        ErrorCode.BAD_REQUEST,
-                    ).to_dict(),
-                    status=HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                return _error_response(
+                    f"Upload exceeds {MAX_UPLOAD_BYTES} bytes limit.",
+                    ErrorCode.BAD_REQUEST,
+                    HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
                 )
             buf.extend(chunk)
             hasher.update(chunk)
@@ -107,31 +108,25 @@ async def async_setup_http(core: ServerCore, registrar: HttpRegistrar) -> None:
         actual_md5 = hasher.hexdigest()
 
         if ticket.expected_size is not None and actual_size != ticket.expected_size:
-            return web.json_response(
-                create_error_response(
-                    f"Upload size mismatch: expected {ticket.expected_size} bytes, got {actual_size} bytes.",
-                    ErrorCode.BAD_REQUEST,
-                ).to_dict(),
-                status=HTTPStatus.BAD_REQUEST,
+            return _error_response(
+                f"Upload size mismatch: expected {ticket.expected_size} bytes, got {actual_size} bytes.",
+                ErrorCode.BAD_REQUEST,
+                HTTPStatus.BAD_REQUEST,
             )
 
         if ticket.expected_md5 is not None and actual_md5 != ticket.expected_md5:
-            return web.json_response(
-                create_error_response(
-                    f"Upload MD5 mismatch: expected {ticket.expected_md5}, got {actual_md5}.",
-                    ErrorCode.BAD_REQUEST,
-                ).to_dict(),
-                status=HTTPStatus.BAD_REQUEST,
+            return _error_response(
+                f"Upload MD5 mismatch: expected {ticket.expected_md5}, got {actual_md5}.",
+                ErrorCode.BAD_REQUEST,
+                HTTPStatus.BAD_REQUEST,
             )
 
         user_do = await user_service.get_user_by_id(ticket.user_id)
         if user_do is None or not user_do.is_active:
-            return web.json_response(
-                create_error_response(
-                    "User account is inactive or no longer exists.",
-                    ErrorCode.FORBIDDEN,
-                ).to_dict(),
-                status=HTTPStatus.FORBIDDEN,
+            return _error_response(
+                "User account is inactive or no longer exists.",
+                ErrorCode.FORBIDDEN,
+                HTTPStatus.FORBIDDEN,
             )
 
         try:
@@ -144,37 +139,25 @@ async def async_setup_http(core: ServerCore, registrar: HttpRegistrar) -> None:
                     file_name=ticket.file_name,
                     raw_bytes=raw_bytes,
                     overwrite=ticket.overwrite,
+                    md5=actual_md5,
                     cause_seq=ticket.cause_seq,
                     reason=ticket.reason,
                 )
         except FileNotFound as err:
-            return web.json_response(
-                create_error_response(str(err), ErrorCode.NOT_FOUND).to_dict(),
-                status=HTTPStatus.NOT_FOUND,
-            )
+            return _error_response(str(err), ErrorCode.NOT_FOUND, HTTPStatus.NOT_FOUND)
         except InvalidPath as err:
-            return web.json_response(
-                create_error_response(str(err), ErrorCode.BAD_REQUEST).to_dict(),
-                status=HTTPStatus.BAD_REQUEST,
+            return _error_response(
+                str(err), ErrorCode.BAD_REQUEST, HTTPStatus.BAD_REQUEST
             )
         except FileAlreadyExists as err:
-            return web.json_response(
-                create_error_response(str(err), ErrorCode.CONFLICT).to_dict(),
-                status=HTTPStatus.CONFLICT,
-            )
+            return _error_response(str(err), ErrorCode.CONFLICT, HTTPStatus.CONFLICT)
         except QuotaExceeded as err:
-            return web.json_response(
-                create_error_response(str(err), ErrorCode.QUOTA_EXCEEDED).to_dict(),
-                status=HTTPStatus.INSUFFICIENT_STORAGE,
+            return _error_response(
+                str(err), ErrorCode.QUOTA_EXCEEDED, HTTPStatus.INSUFFICIENT_STORAGE
             )
         except SupernoteError as err:
             return err.to_response()
 
-        return web.json_response(
-            {
-                "success": True,
-                "file": serialize_file(entity),
-            }
-        )
+        return web.json_response({"success": True, "file": serialize_file(entity)})
 
     registrar.router.add_routes(routes)

@@ -160,6 +160,7 @@ async def commit_bytes_upload(
     file_name: str,
     raw_bytes: bytes,
     overwrite: bool,
+    md5: str | None = None,
     cause_seq: str | None = None,
     reason: str | None = None,
 ) -> FileEntity:
@@ -170,14 +171,14 @@ async def commit_bytes_upload(
             email, directory_id, file_name, len(raw_bytes)
         )
         inner_name = generate_inner_name(file_name, None)
-        md5 = hashlib.md5(raw_bytes).hexdigest()
+        content_md5 = md5 if md5 is not None else hashlib.md5(raw_bytes).hexdigest()
         await blob_storage.put(USER_DATA_BUCKET, inner_name, raw_bytes)
         with bind_event_provenance(cause_seq=cause_seq, reason=reason):
             return await file_service.upload_finish_web(
                 user=email,
                 directory_id=directory_id,
                 file_name=file_name,
-                md5=md5,
+                md5=content_md5,
                 inner_name=inner_name,
                 overwrite=overwrite,
             )
