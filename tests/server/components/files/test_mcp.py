@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import hashlib
 from typing import Any
 from unittest.mock import patch
@@ -53,6 +52,7 @@ async def test_files_mcp_upload_utf8_and_list_files(
         assert {
             "list_files",
             "upload_document",
+            "create_upload_url",
             "create_folder",
             "delete_item",
         }.issubset({t.name for t in tools.tools})
@@ -91,46 +91,9 @@ async def test_files_mcp_upload_utf8_and_list_files(
         assert any(i["path"] == "/INBOX/brief.md" for i in recursive["items"])
 
 
-async def test_files_mcp_upload_base64_pdf(
-    client: Any,
-    mcp_url: str,
-    auth_headers: dict[str, str],
-    test_users: list[str],
-) -> None:
-    """`upload_document` decodes base64 binary payloads accurately."""
-    file_service = client.app[FILE_SERVICE_KEY]
-    await file_service.create_directory(test_users[0], "/INBOX")
-
-    pdf_bytes = b"%PDF-1.4\x00binary-body\xff"
-    async with mcp_session(mcp_url, auth_headers) as session:
-        res = await call_mcp_tool(
-            session,
-            "upload_document",
-            {
-                "directory_path": "/INBOX",
-                "file_name": "paper.pdf",
-                "content": base64.b64encode(pdf_bytes).decode("ascii"),
-                "encoding": "base64",
-            },
-        )
-
-    assert res["success"] is True
-    assert res["file"]["path"] == "/INBOX/paper.pdf"
-    assert res["file"]["size"] == len(pdf_bytes)
-    assert res["file"]["md5"] == hashlib.md5(pdf_bytes).hexdigest()
-
-
 @pytest.mark.parametrize(
-    ("file_name", "content", "encoding"),
-    [
-        ("", "hello", "utf-8"),
-        ("   ", "hello", "utf-8"),
-        (" brief.md", "hello", "utf-8"),
-        ("sub/brief.md", "hello", "utf-8"),
-        ("..", "hello", "utf-8"),
-        ("bad.pdf", "not-valid-base64!!!", "base64"),
-        ("bad.txt", "hello", "latin-1"),
-    ],
+    "file_name",
+    ["", "   ", " brief.md", "sub/brief.md", ".."],
 )
 async def test_files_mcp_upload_rejects_invalid_inputs(
     client: Any,
@@ -138,10 +101,8 @@ async def test_files_mcp_upload_rejects_invalid_inputs(
     auth_headers: dict[str, str],
     test_users: list[str],
     file_name: str,
-    content: str,
-    encoding: str,
 ) -> None:
-    """Invalid filenames, malformed base64, and unsupported encodings return BAD_REQUEST."""
+    """Invalid filenames return BAD_REQUEST."""
     file_service = client.app[FILE_SERVICE_KEY]
     await file_service.create_directory(test_users[0], "/INBOX")
 
@@ -152,8 +113,7 @@ async def test_files_mcp_upload_rejects_invalid_inputs(
             {
                 "directory_path": "/INBOX",
                 "file_name": file_name,
-                "content": content,
-                "encoding": encoding,
+                "content": "hello",
             },
         )
 
@@ -173,7 +133,7 @@ async def test_files_mcp_upload_enforces_size_limit(
 
     with patch.object(files_mcp, "MAX_INLINE_UPLOAD_BYTES", 8):
         async with mcp_session(mcp_url, auth_headers) as session:
-            too_big_utf8 = await call_mcp_tool(
+            too_big = await call_mcp_tool(
                 session,
                 "upload_document",
                 {
@@ -182,21 +142,9 @@ async def test_files_mcp_upload_enforces_size_limit(
                     "content": "0123456789",
                 },
             )
-            too_big_b64 = await call_mcp_tool(
-                session,
-                "upload_document",
-                {
-                    "directory_path": "/INBOX",
-                    "file_name": "too_big.pdf",
-                    "content": base64.b64encode(b"0123456789").decode("ascii"),
-                    "encoding": "base64",
-                },
-            )
 
-    assert too_big_utf8["success"] is False
-    assert too_big_utf8["errorCode"] == ErrorCode.BAD_REQUEST
-    assert too_big_b64["success"] is False
-    assert too_big_b64["errorCode"] == ErrorCode.BAD_REQUEST
+    assert too_big["success"] is False
+    assert too_big["errorCode"] == ErrorCode.BAD_REQUEST
 
 
 async def test_files_mcp_rejects_missing_dir_and_folder_collision(
