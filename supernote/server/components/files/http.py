@@ -26,9 +26,8 @@ from supernote.server.exceptions import (
     QuotaExceeded,
     SupernoteError,
 )
-from supernote.server.keys import URL_SIGNER_KEY
 from supernote.server.routes.decorators import public_route
-from supernote.server.utils.url_signer import UrlSigner
+from supernote.server.routes.oss import verify_signed_user
 
 from .upload import (
     MAX_UPLOAD_BYTES,
@@ -53,20 +52,10 @@ async def async_setup_http(core: ServerCore, registrar: HttpRegistrar) -> None:
     @routes.put("/api/extended/uploads/{upload_id}")
     @public_route
     async def handle_presigned_upload(request: web.Request) -> web.Response:
-        url_signer: UrlSigner = request.app[URL_SIGNER_KEY]
         try:
-            payload = await url_signer.verify(request.path_qs)
+            signed_email = await verify_signed_user(request, consume=True)
         except SupernoteError as err:
             return err.to_response()
-
-        signed_email = payload.get("user")
-        if not signed_email:
-            return web.json_response(
-                create_error_response(
-                    "Missing user identity in signature.", ErrorCode.FORBIDDEN
-                ).to_dict(),
-                status=HTTPStatus.FORBIDDEN,
-            )
 
         upload_id = request.match_info["upload_id"]
         raw_ticket = await coordination.pop_value(f"{UPLOAD_TICKET_PREFIX}{upload_id}")
