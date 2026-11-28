@@ -77,31 +77,14 @@ async def async_setup_http(core: ServerCore, registrar: HttpRegistrar) -> None:
             )
 
         max_bytes = int(ticket.get("max_bytes", MAX_UPLOAD_BYTES))
-        if (raw_cl := request.headers.get("Content-Length")) is not None:
-            try:
-                content_length = int(raw_cl)
-            except ValueError:
-                return web.json_response(
-                    create_error_response(
-                        "Invalid Content-Length header.", ErrorCode.BAD_REQUEST
-                    ).to_dict(),
-                    status=HTTPStatus.BAD_REQUEST,
-                )
-            if content_length < 0:
-                return web.json_response(
-                    create_error_response(
-                        "Invalid negative Content-Length header.", ErrorCode.BAD_REQUEST
-                    ).to_dict(),
-                    status=HTTPStatus.BAD_REQUEST,
-                )
-            if content_length > max_bytes:
-                return web.json_response(
-                    create_error_response(
-                        f"Upload exceeds {max_bytes} bytes limit.",
-                        ErrorCode.BAD_REQUEST,
-                    ).to_dict(),
-                    status=HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
-                )
+        if request.content_length is not None and request.content_length > max_bytes:
+            return web.json_response(
+                create_error_response(
+                    f"Upload exceeds {max_bytes} bytes limit.",
+                    ErrorCode.BAD_REQUEST,
+                ).to_dict(),
+                status=HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+            )
 
         buf = bytearray()
         hasher = hashlib.md5()
