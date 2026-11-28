@@ -146,6 +146,15 @@ async def handle_note_to_pdf(request: web.Request) -> web.Response:
         await conversion_service.convert_note_to_pdf(
             user_email, req_data.id, req_data.page_no_list
         )
+        pages = await conversion_service.get_document_pages(user_email, req_data.id)
+        document_pages = (
+            [
+                pages[i] if i < len(pages) else None
+                for i in req_data.page_no_list or range(len(pages))
+            ]
+            if pages
+            else None
+        )
 
         path_to_sign = f"/api/oss/pdf/{req_data.id}"
         if req_data.page_no_list:
@@ -157,7 +166,9 @@ async def handle_note_to_pdf(request: web.Request) -> web.Response:
         base_url = get_request_base_url(request)
         download_url = f"{base_url}{signed_path}"
 
-        return web.json_response(PdfVO(url=download_url).to_dict())
+        return web.json_response(
+            PdfVO(url=download_url, document_pages=document_pages).to_dict()
+        )
     except SupernoteError as err:
         return err.to_response()
     except Exception as err:

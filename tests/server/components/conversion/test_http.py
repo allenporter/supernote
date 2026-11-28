@@ -260,3 +260,36 @@ async def test_oss_render_downloads_return_404_when_not_cached(
     signed_path = await url_signer.sign(path, user="test@example.com", single_use=False)
     resp = await client.get(signed_path)
     assert resp.status == 404
+
+
+async def test_note_to_pdf_document_pages(
+    client: TestClient,
+    session_manager: DatabaseSessionManager,
+    test_user_id: int,
+    auth_headers: dict[str, str],
+    test_note_path: Path,
+    tmp_path: Path,
+) -> None:
+    """Verify POST /api/file/note/to/pdf returns `.mark` document pages per PDF page."""
+    mark = Path("tests/testdata/nelinory/A5X_TestNote.pdf.mark").read_bytes()
+    sparse = tmp_path / "Book.pdf.mark"
+    # Same-length footer rewrite to a sparse key, like ink on pages 1 and 7 only.
+    sparse.write_bytes(mark.replace(b"<PAGE2:", b"<PAGE7:", 1))
+    await _seed_note_file(
+        client, session_manager, test_user_id, 9311, "Book.pdf.mark", sparse
+    )
+    await _seed_note_file(
+        client, session_manager, test_user_id, 9312, "Plain.note", test_note_path
+    )
+
+    for body, expected in [
+        ({"id": 9311}, [1, 7]),
+        ({"id": 9311, "pageNoList": [1]}, [7]),
+        ({"id": 9312}, None),
+    ]:
+        resp = await client.post(
+            "/api/file/note/to/pdf", json=body, headers=auth_headers
+        )
+        assert resp.status == 200
+        # `None` is omitted from BaseResponse JSON, so `.note` exports have no key.
+        assert (await resp.json()).get("documentPages") == expected

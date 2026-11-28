@@ -570,6 +570,11 @@ class PdfVO(BaseResponse):
     """
 
     url: str | None = None
+    document_pages: list[int | None] | None = field(
+        metadata=field_options(alias="documentPages"), default=None
+    )
+    """Per PDF page, the annotated document page for `.mark` files (see
+    `PngPageVO.document_page`), else `None`."""
 
 
 @dataclass
