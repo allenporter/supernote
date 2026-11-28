@@ -46,7 +46,6 @@ from .events import LocalEventBus
 from .routes import (
     admin,
     auth,
-    file_device,
     oss,
     system,
 )
@@ -137,7 +136,6 @@ def create_app(config: ServerConfig) -> web.Application:
     app.add_routes(system.routes)
     app.add_routes(admin.routes)
     app.add_routes(auth.routes)
-    app.add_routes(file_device.routes)
     app.add_routes(oss.routes)
 
     async def on_startup_handler(app: web.Application) -> None:
