@@ -138,10 +138,11 @@ Handwritten Digests store two separate artifacts with different durability rules
 
 The summary must belong to the caller and have `handwriteInnerName` set, otherwise the endpoint returns `404`. Renders are cached in `CACHE_BUCKET` keyed by summary ID and `handwriteMD5`, so an edited comment re-renders and downloads never serve stale ink from a previous version. Static `sn_...` API keys are accepted, so automation clients (for example n8n) can fetch the ink without shell access. Python clients can use `SummaryClient.summary_to_pdf` / `SummaryClient.summary_to_png`.
 
-### EPUB Locations & Chapters (Extended)
-Device EPUB digests store `document_location_data` as `[{"chapter", "page", "startPosition", "endPosition"}]`, where `chapter` is the **0-based spine index**, `page` is the page within that spine item, and positions are character offsets within it. To name chapters, call `POST /api/extended/file/epub/toc` with `{"fileId": <epubFileId>}`:
-*   -> `{"spine": [{"spineIndex": 20, "href": "text/part0015.html", "title": "6. Value Offer: The Value Equation", "textLength": 23978}, ...]}`
-*   `title` is the nearest TOC entry (EPUB3 nav, else NCX) at or before that spine item, so split files inherit their section title. `textLength` is the visible text length (whitespace collapsed); it runs a little higher than device offsets but is close enough to estimate chapter boundaries.
+### EPUB Metadata
+EPUB digests store `document_location_data` as `[{"chapter", "page", "startPosition", "endPosition"}]`, where `chapter` is the **0-based spine index**. To resolve it to a chapter title, call the server's extended endpoint with `{"fileId": <epubFileId>}`:
+*   `POST /api/extended/file/epub/metadata` -> `{"title": "...", "creators": [...], "spine": [{"spineIndex": 0, "href": "...", "title": "...", "textLength": 0}], "toc": [...], "pageList": [...], "landmarks": [...]}`
+
+Each `spine` entry inherits the nearest TOC title at or before it, so split chapter files share their chapter's title. `textLength` approximates the device's character offsets. The response also includes the book's package metadata (title, creators, identifiers, publisher, dates, series, cover). Python clients can use `ExtendedClient.get_epub_metadata`.
 
 ### Timestamp Precision
 All `Time` fields (`creationTime`, `lastModifiedTime`, `createTime`, `updateTime`) follow the standard Supernote convention of using **Unix timestamps in milliseconds**.

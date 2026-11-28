@@ -2,7 +2,9 @@
 
 Owns the read surface for device-authored `.note` structure—notebook headers,
 per-page metadata (styles, stars, keywords, blank flags), outgoing links,
-native titles, and signed title handwriting crop previews (`GET /api/oss/title/*`).
+native titles, signed title handwriting crop previews (`GET /api/oss/title/*`),
+and `.epub` package metadata, spine and navigation
+(`POST /api/extended/file/epub/metadata`).
 
 Provides `NoteMetadataComponent`, `NoteMetadataService`, and
 `NOTE_METADATA_SERVICE_KEY` (for sibling components declaring

@@ -20,8 +20,8 @@ from supernote.models.extended import (
     OAuthGrantListResponseVO,
     SystemTaskListVO,
     WebAiStatusVO,
-    WebEpubTocRequestDTO,
-    WebEpubTocVO,
+    WebEpubMetadataRequestDTO,
+    WebEpubMetadataVO,
     WebNoteCoverRequestDTO,
     WebNoteCoverVO,
     WebNoteMetadataRequestDTO,
@@ -167,11 +167,11 @@ class ExtendedClient:
             "/api/extended/file/note/cover", WebNoteCoverVO, json=dto.to_dict()
         )
 
-    async def get_epub_toc(self, file_id: int) -> WebEpubTocVO:
-        """Retrieve an EPUB's spine items with TOC titles and text lengths (Extension)."""
-        dto = WebEpubTocRequestDTO(file_id=file_id)
+    async def get_epub_metadata(self, file_id: int) -> WebEpubMetadataVO:
+        """Retrieve an EPUB's package metadata, spine and navigation (Extension)."""
+        dto = WebEpubMetadataRequestDTO(file_id=file_id)
         return await self._client.post_json(
-            "/api/extended/file/epub/toc", WebEpubTocVO, json=dto.to_dict()
+            "/api/extended/file/epub/metadata", WebEpubMetadataVO, json=dto.to_dict()
         )
 
     async def get_note_metadata(self, file_id: int) -> WebNoteMetadataVO:

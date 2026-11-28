@@ -1,12 +1,16 @@
-"""Read service for persisted `.note` structural metadata and title crop PNGs."""
+"""Read service for persisted `.note` structural metadata, title crop PNGs, and EPUB metadata."""
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import hashlib
 import io
 import json
 import logging
+import zipfile
+from collections import OrderedDict
+from xml.etree import ElementTree
 
 from aiohttp import web
 from sqlalchemy import and_, select
@@ -15,6 +19,7 @@ from supernote.models.extended import (
     NoteLinkVO,
     NotePageMetadataVO,
     NoteTitleVO,
+    WebEpubMetadataVO,
     WebNoteMetadataVO,
 )
 from supernote.notebook import exceptions as notebook_exceptions
@@ -35,6 +40,7 @@ from supernote.server.db.models.note_processing import (
     NoteTitleDO,
 )
 from supernote.server.db.session import DatabaseSessionManager
+from supernote.server.exceptions import FileError, FileNotFound, InvalidInputError
 from supernote.server.services.blob import BlobStorage
 from supernote.server.utils.note_content import (
     infer_page_date,
@@ -42,12 +48,17 @@ from supernote.server.utils.note_content import (
 )
 from supernote.server.utils.paths import get_title_png_path
 
+from .epub import read_epub_metadata
+
 __all__ = [
     "NOTE_METADATA_SERVICE_KEY",
     "NoteMetadataService",
 ]
 
 logger = logging.getLogger(__name__)
+
+# LRU size of parsed EPUB metadata, keyed by storage_key.
+EPUB_METADATA_CACHE_SIZE = 32
 
 
 def _render_title_pngs(path: str) -> dict[str, bytes]:
@@ -87,6 +98,43 @@ class NoteMetadataService:
     ) -> None:
         self.session_manager = session_manager
         self.blob_storage = blob_storage
+        self._epub_metadata_cache: OrderedDict[str, WebEpubMetadataVO] = OrderedDict()
+
+    async def get_epub_metadata(self, user_id: int, file_id: int) -> WebEpubMetadataVO:
+        """Return package metadata, spine and navigation of an active `.epub` file owned by `user_id`."""
+        async with self.session_manager.session() as session:
+            node = (
+                await session.execute(
+                    select(UserFileDO).where(
+                        UserFileDO.id == file_id,
+                        UserFileDO.user_id == user_id,
+                        UserFileDO.is_active == "Y",
+                        UserFileDO.is_folder == "N",
+                    )
+                )
+            ).scalar_one_or_none()
+        if node is None or node.storage_key is None:
+            raise FileNotFound(f"File {file_id} not found")
+        if not node.file_name.lower().endswith(".epub"):
+            raise InvalidInputError(f"File {file_id} is not an EPUB")
+        storage_key = node.storage_key
+        if (cached := self._epub_metadata_cache.get(storage_key)) is not None:
+            self._epub_metadata_cache.move_to_end(storage_key)
+            return dataclasses.replace(cached, file_id=file_id)
+        blob_content = await self.blob_storage.get_bytes(USER_DATA_BUCKET, storage_key)
+        try:
+            metadata = await asyncio.to_thread(read_epub_metadata, blob_content)
+        except (
+            ValueError,
+            KeyError,
+            zipfile.BadZipFile,
+            ElementTree.ParseError,
+        ) as err:
+            raise FileError(f"Failed to read EPUB {file_id}: {err}") from err
+        self._epub_metadata_cache[storage_key] = metadata
+        if len(self._epub_metadata_cache) > EPUB_METADATA_CACHE_SIZE:
+            self._epub_metadata_cache.popitem(last=False)
+        return dataclasses.replace(metadata, file_id=file_id)
 
     async def get_note_metadata(
         self,

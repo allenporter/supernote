@@ -10,6 +10,10 @@ from supernote.models.extended import (
     DigestListRequestDTO,
     DigestListVO,
     DigestVO,
+    EpubCreatorVO,
+    EpubIdentifierVO,
+    EpubNavItemVO,
+    EpubSpineItemVO,
     FileProcessingStatusDTO,
     FileProcessingStatusVO,
     NoteLinkVO,
@@ -24,8 +28,8 @@ from supernote.models.extended import (
     SystemTaskListVO,
     SystemTaskVO,
     WebAiStatusVO,
-    WebEpubTocRequestDTO,
-    WebEpubTocVO,
+    WebEpubMetadataRequestDTO,
+    WebEpubMetadataVO,
     WebNoteCoverRequestDTO,
     WebNoteCoverVO,
     WebNoteMetadataRequestDTO,
@@ -514,15 +518,33 @@ def test_web_note_metadata_models() -> None:
     assert WebNoteMetadataVO.from_dict(data) == vo
 
 
-def test_web_epub_toc_models() -> None:
-    req = WebEpubTocRequestDTO(file_id=9301)
+def test_web_epub_metadata_models() -> None:
+    req = WebEpubMetadataRequestDTO(file_id=9301)
     assert req.to_dict() == {"fileId": "9301"}
-    assert WebEpubTocRequestDTO.from_dict({"fileId": 9301}) == req
+    assert WebEpubMetadataRequestDTO.from_dict({"fileId": 9301}) == req
 
-    data = {
-        "success": True,
-        "errorCode": None,
-        "errorMsg": None,
-        "spine": [{"spineIndex": 0, "href": "a.html", "title": None, "textLength": 4}],
-    }
-    assert WebEpubTocVO.from_dict(data).to_dict() == data
+    vo = WebEpubMetadataVO(
+        file_id=9301,
+        title="Book",
+        creators=[EpubCreatorVO(name="Ann Author", role="aut", file_as="Author, Ann")],
+        identifiers=[EpubIdentifierVO(value="9780000000000", scheme="ISBN")],
+        unique_identifier="9780000000000",
+        series="Saga",
+        series_index=2.0,
+        cover_href="images/cover.jpg",
+        page_progression_direction="ltr",
+        spine=[EpubSpineItemVO(spine_index=0, href="a.html", text_length=4)],
+        page_list=[EpubNavItemVO(title="1", href="a.html#p1", spine_index=0)],
+        landmarks=[EpubNavItemVO(title="Start", href="a.html", type="bodymatter")],
+    )
+    data = vo.to_dict()
+    assert data["fileId"] == "9301"
+    assert data["creators"] == [
+        {"name": "Ann Author", "role": "aut", "fileAs": "Author, Ann"}
+    ]
+    assert data["pageList"] == [
+        {"title": "1", "href": "a.html#p1", "spineIndex": 0, "level": 0, "type": None}
+    ]
+    assert {"uniqueIdentifier", "seriesIndex", "coverHref"} <= data.keys()
+    assert data["pageProgressionDirection"] == "ltr"
+    assert WebEpubMetadataVO.from_dict(data) == vo
