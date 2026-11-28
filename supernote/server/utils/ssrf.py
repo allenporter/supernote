@@ -2,10 +2,13 @@
 
 Provides `is_public_address`, `validate_public_host`, `PrivateAddressError`,
 and `PublicAddressResolver` (an `aiohttp` `AbstractResolver`) so outbound
-server-side fetches (such as OAuth Client ID Metadata Documents and
-`upload_from_url`) pin DNS resolution to globally routable, non-multicast,
-non-reserved IP addresses and never connect to loopback, LAN, link-local, or
-cloud metadata endpoints.
+server-side fetches (such as OAuth Client ID Metadata Documents or server-side
+URL fetches) reject loopback, LAN, link-local, multicast, reserved, and cloud
+metadata targets.
+
+Note: `aiohttp.TCPConnector` bypasses its `resolver` for IP literals. Callers
+must pair `PublicAddressResolver` with `validate_public_host` on the initial
+URL host and on every redirect target (using `allow_redirects=False`).
 """
 
 from __future__ import annotations
@@ -28,30 +31,41 @@ class PrivateAddressError(OSError):
     """A host resolved only to special-use or non-public addresses."""
 
 
-def is_public_address(address: str) -> bool:
-    """Return True iff `address` is a globally routable, non-multicast, non-reserved IP."""
-    try:
-        ip = ipaddress.ip_address(address.split("%", 1)[0])
-    except ValueError:
-        return False
+def _is_public_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
         ip = ip.ipv4_mapped
     return ip.is_global and not ip.is_multicast and not ip.is_reserved
 
 
-def validate_public_host(host: str) -> None:
-    """Reject a literal IP host if it is not a public address (hostnames pass through to DNS)."""
-    cleaned = host.strip("[]")
+def is_public_address(address: str) -> bool:
+    """Return True iff `address` is a globally routable, non-multicast, non-reserved IP."""
     try:
-        ipaddress.ip_address(cleaned.split("%", 1)[0])
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return False
+    return _is_public_ip(ip)
+
+
+def validate_public_host(host: str) -> None:
+    """Reject an empty host or non-public literal IP; hostnames pass through to DNS."""
+    cleaned = host.strip("[]")
+    if not cleaned:
+        raise PrivateAddressError("host is empty")
+    try:
+        ip = ipaddress.ip_address(cleaned)
     except ValueError:
         return
-    if not is_public_address(cleaned):
+    if not _is_public_ip(ip):
         raise PrivateAddressError(f"{cleaned} is not a public address")
 
 
 class PublicAddressResolver(AbstractResolver):
-    """Resolves hosts to public addresses only, so the address checked is the one used."""
+    """Resolves hostnames to public addresses only, so the address checked is the one used.
+
+    Because `aiohttp.TCPConnector` skips resolver lookups for IP literals, pair
+    this resolver with `validate_public_host` on the initial URL and on every
+    redirect target (with `allow_redirects=False`).
+    """
 
     def __init__(self) -> None:
         self._resolver = DefaultResolver()
