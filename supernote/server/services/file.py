@@ -622,32 +622,53 @@ class FileService:
             # Create VFS node
             async with self.session_manager.session() as session:
                 vfs = VirtualFileSystem(session)
-                current_used = await vfs.get_total_usage(user_id)
-                existing = await vfs.get_active_file(user_id, directory_id, file_name)
-                old_size = existing.size if existing else 0
-                net_change = blob_size - old_size
+                if directory_id != 0:
+                    parent = await vfs.get_node_by_id(user_id, directory_id)
+                    if parent is None:
+                        reject_error = FileNotFound(
+                            f"Directory {directory_id} not found"
+                        )
+                    elif parent.is_folder != "Y":
+                        reject_error = InvalidPath(
+                            f"Target {directory_id} is not a directory"
+                        )
 
-                if existing is not None and not overwrite:
-                    reject_error = FileAlreadyExists(
-                        f"File already exists: {file_name}"
-                    )
-                elif self._is_commit_over_quota(
-                    configured_limit, current_used, net_change
+                if reject_error is None and await vfs._check_exists(
+                    user_id, directory_id, file_name, "Y"
                 ):
-                    reject_error = QuotaExceeded(
-                        "Storage quota exceeded", ErrorCode.QUOTA_EXCEEDED
+                    reject_error = InvalidPath(
+                        f"Target path is an existing directory: {file_name}"
                     )
-                else:
-                    upsert_result = await self._upsert_vfs_file(
-                        vfs=vfs,
-                        user_id=user_id,
-                        parent_id=directory_id,
-                        name=file_name,
-                        size=blob_size,
-                        md5=md5,
-                        storage_key=inner_name,
+
+                if reject_error is None:
+                    current_used = await vfs.get_total_usage(user_id)
+                    existing = await vfs.get_active_file(
+                        user_id, directory_id, file_name
                     )
-                    new_file = upsert_result.node
+                    old_size = existing.size if existing else 0
+                    net_change = blob_size - old_size
+
+                    if existing is not None and not overwrite:
+                        reject_error = FileAlreadyExists(
+                            f"File already exists: {file_name}"
+                        )
+                    elif self._is_commit_over_quota(
+                        configured_limit, current_used, net_change
+                    ):
+                        reject_error = QuotaExceeded(
+                            "Storage quota exceeded", ErrorCode.QUOTA_EXCEEDED
+                        )
+                    else:
+                        upsert_result = await self._upsert_vfs_file(
+                            vfs=vfs,
+                            user_id=user_id,
+                            parent_id=directory_id,
+                            name=file_name,
+                            size=blob_size,
+                            md5=md5,
+                            storage_key=inner_name,
+                        )
+                        new_file = upsert_result.node
 
             if reject_error is not None:
                 await self.cleanup_unreferenced_blobs({inner_name})
