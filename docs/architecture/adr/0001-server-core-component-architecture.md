@@ -37,7 +37,7 @@ This architecture introduces a Home Assistant-inspired **core host + vertical co
 
 Core device synchronization and authentication modules remain **part of the concrete core** rather than optional plugins:
 
-- **Device & Auth Routes**: [`auth`](../../../supernote/server/routes/auth.py), [`file_device`](../../../supernote/server/routes/file_device.py) (`/api/file/2/*`, `/api/file/3/*`), [`file_web`](../../../supernote/server/routes/file_web.py), [`oss`](../../../supernote/server/routes/oss.py) (`/api/oss/*`), [`system`](../../../supernote/server/routes/system.py), and [`admin`](../../../supernote/server/routes/admin.py) / `routes/events.py` (since moved to `components/events/http.py`).
+- **Core Auth & System Routes**: [`auth`](../../../supernote/server/routes/auth.py), [`system`](../../../supernote/server/routes/system.py), and [`admin`](../../../supernote/server/routes/admin.py) (file HTTP routes—`file_device`, `file_web`, and `oss`—have since moved into the default-enabled [`files`](../../../supernote/server/components/files/__init__.py) component, and `routes/events.py` moved into `components/events/http.py`).
 - **Auth & Security Pipeline**: [`jwt_auth_middleware`](../../../supernote/server/app.py), [`static_cache_control_middleware`](../../../supernote/server/app.py), [`trace_middleware`](../../../supernote/server/trace.py), `aiohttp_remotes` proxy setup, [`@public_route` and `@interactive_session_only`](../../../supernote/server/routes/decorators.py), [`get_token_from_request`](../../../supernote/server/utils/auth_utils.py), [`RateLimiter`](../../../supernote/server/utils/rate_limit.py), and [`UrlSigner`](../../../supernote/server/utils/url_signer.py) (initialized in startup after `run_migrations` and `await user_service.get_secret_key()`).
 
 Keeping these hardware-sync primitives concrete and statically typed on `ServerCore` ensures:
@@ -146,7 +146,7 @@ The Web UI ([`supernote/server/static/index.html`](../../../supernote/server/sta
    - **Same-Origin `module_url`, XSS, CSRF, and CSP**:
      - `UiExtensionRegistry` validates `module_url` as a normalized same-origin path under `/components/<domain>/static/` or `/static/` (rejecting `..`, `//`, `http:`, `https:`, `data:`, `javascript:`).
      - Slot labels render via Vue text interpolation (`{{ slot.label }}`, never `v-html`); any rich text must sanitize with `dompurify` from the import map.
-     - `/api/ext/<domain>/*` routes use header-based `x-access-token` / `Authorization: Bearer` auth via `jwt_auth_middleware` (CSRF-safe; any cookie-authenticated route must enforce `GET /api/csrf` / `X-XSRF-TOKEN`), and [`oss.py`](../../../supernote/server/routes/oss.py) retains its strict sandbox CSP (`default-src 'none'; ... sandbox`) on user-uploaded blobs.
+     - `/api/ext/<domain>/*` routes use header-based `x-access-token` / `Authorization: Bearer` auth via `jwt_auth_middleware` (CSRF-safe; any cookie-authenticated route must enforce `GET /api/csrf` / `X-XSRF-TOKEN`), and [`components/http/blob.py`](../../../supernote/server/components/http/blob.py) retains its strict sandbox CSP (`default-src 'none'; ... sandbox`) on user-uploaded blobs.
 
 ---
 

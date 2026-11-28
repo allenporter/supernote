@@ -13,7 +13,7 @@ from supernote.models.socket import (
     SocketIoMessageType,
     SocketMessageData,
 )
-from supernote.server.components.files.file_device import (
+from supernote.server.components.files.http.file_device import (
     SYNC_LOCK_KEY_PREFIX,
     SYNC_LOCK_TIMEOUT,
 )

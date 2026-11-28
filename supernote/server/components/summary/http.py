@@ -63,6 +63,7 @@ from supernote.server.components.http import (
     HttpRegistrar,
     parse_json_dto,
     parse_query_dto,
+    stream_blob_response,
 )
 from supernote.server.components.transcript import (
     TRANSCRIPT_SERVICE_KEY,
@@ -83,7 +84,6 @@ from supernote.server.keys import (
 )
 from supernote.server.metrics import OSSTransferKind
 from supernote.server.routes.decorators import public_route
-from supernote.server.routes.oss import stream_blob_response
 from supernote.server.services.blob import BlobStorage
 from supernote.server.services.user import UserService
 from supernote.server.utils.paths import generate_inner_name
