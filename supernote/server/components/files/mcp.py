@@ -24,7 +24,6 @@ import base64
 import binascii
 import datetime
 import hashlib
-import json
 import uuid
 from typing import Any
 
@@ -53,6 +52,7 @@ from .upload import (
     MAX_UPLOAD_BYTES,
     UPLOAD_TICKET_PREFIX,
     UPLOAD_TOKEN_TTL_SECONDS,
+    PresignedUploadTicket,
     commit_bytes_upload,
     serialize_file,
     validate_file_name,
@@ -323,24 +323,22 @@ async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
             + datetime.timedelta(seconds=UPLOAD_TOKEN_TTL_SECONDS)
         ).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-        ticket = json.dumps(
-            {
-                "user_id": user_id,
-                "email": email,
-                "actor": get_authenticated_actor(),
-                "directory_id": dir_entity.id,
-                "file_name": file_name,
-                "expected_md5": normalized_md5,
-                "expected_size": expected_size,
-                "overwrite": overwrite,
-                "cause_seq": cause_seq,
-                "reason": reason,
-                "max_bytes": MAX_UPLOAD_BYTES,
-            }
+        ticket = PresignedUploadTicket(
+            user_id=user_id,
+            email=email,
+            directory_id=dir_entity.id,
+            file_name=file_name,
+            actor=get_authenticated_actor(),
+            expected_md5=normalized_md5,
+            expected_size=expected_size,
+            overwrite=overwrite,
+            cause_seq=cause_seq,
+            reason=reason,
+            max_bytes=MAX_UPLOAD_BYTES,
         )
         await coordination.set_value(
             f"{UPLOAD_TICKET_PREFIX}{upload_id}",
-            ticket,
+            str(ticket.to_json()),
             ttl=UPLOAD_TOKEN_TTL_SECONDS,
         )
 

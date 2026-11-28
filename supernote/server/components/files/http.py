@@ -10,7 +10,6 @@ tool arguments.
 from __future__ import annotations
 
 import hashlib
-import json
 from http import HTTPStatus
 
 from aiohttp import web
@@ -30,8 +29,8 @@ from supernote.server.routes.decorators import public_route
 from supernote.server.routes.oss import verify_signed_user
 
 from .upload import (
-    MAX_UPLOAD_BYTES,
     UPLOAD_TICKET_PREFIX,
+    PresignedUploadTicket,
     commit_bytes_upload,
     serialize_file,
 )
@@ -67,8 +66,8 @@ async def async_setup_http(core: ServerCore, registrar: HttpRegistrar) -> None:
                 status=HTTPStatus.NOT_FOUND,
             )
 
-        ticket = json.loads(raw_ticket)
-        if ticket.get("email") != signed_email:
+        ticket = PresignedUploadTicket.from_json(raw_ticket)
+        if ticket.email != signed_email:
             return web.json_response(
                 create_error_response(
                     "Upload ticket does not match signed user.", ErrorCode.FORBIDDEN
@@ -76,11 +75,13 @@ async def async_setup_http(core: ServerCore, registrar: HttpRegistrar) -> None:
                 status=HTTPStatus.FORBIDDEN,
             )
 
-        max_bytes = int(ticket.get("max_bytes", MAX_UPLOAD_BYTES))
-        if request.content_length is not None and request.content_length > max_bytes:
+        if (
+            request.content_length is not None
+            and request.content_length > ticket.max_bytes
+        ):
             return web.json_response(
                 create_error_response(
-                    f"Upload exceeds {max_bytes} bytes limit.",
+                    f"Upload exceeds {ticket.max_bytes} bytes limit.",
                     ErrorCode.BAD_REQUEST,
                 ).to_dict(),
                 status=HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
@@ -89,10 +90,10 @@ async def async_setup_http(core: ServerCore, registrar: HttpRegistrar) -> None:
         buf = bytearray()
         hasher = hashlib.md5()
         async for chunk in request.content.iter_chunked(_READ_CHUNK_BYTES):
-            if len(buf) + len(chunk) > max_bytes:
+            if len(buf) + len(chunk) > ticket.max_bytes:
                 return web.json_response(
                     create_error_response(
-                        f"Upload exceeds {max_bytes} bytes limit.",
+                        f"Upload exceeds {ticket.max_bytes} bytes limit.",
                         ErrorCode.BAD_REQUEST,
                     ).to_dict(),
                     status=HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
@@ -104,27 +105,25 @@ async def async_setup_http(core: ServerCore, registrar: HttpRegistrar) -> None:
         actual_size = len(raw_bytes)
         actual_md5 = hasher.hexdigest()
 
-        expected_size = ticket.get("expected_size")
-        if expected_size is not None and actual_size != expected_size:
+        if ticket.expected_size is not None and actual_size != ticket.expected_size:
             return web.json_response(
                 create_error_response(
-                    f"Upload size mismatch: expected {expected_size} bytes, got {actual_size} bytes.",
+                    f"Upload size mismatch: expected {ticket.expected_size} bytes, got {actual_size} bytes.",
                     ErrorCode.BAD_REQUEST,
                 ).to_dict(),
                 status=HTTPStatus.BAD_REQUEST,
             )
 
-        expected_md5 = ticket.get("expected_md5")
-        if expected_md5 is not None and actual_md5 != expected_md5:
+        if ticket.expected_md5 is not None and actual_md5 != ticket.expected_md5:
             return web.json_response(
                 create_error_response(
-                    f"Upload MD5 mismatch: expected {expected_md5}, got {actual_md5}.",
+                    f"Upload MD5 mismatch: expected {ticket.expected_md5}, got {actual_md5}.",
                     ErrorCode.BAD_REQUEST,
                 ).to_dict(),
                 status=HTTPStatus.BAD_REQUEST,
             )
 
-        user_do = await user_service.get_user_by_id(ticket["user_id"])
+        user_do = await user_service.get_user_by_id(ticket.user_id)
         if user_do is None or not user_do.is_active:
             return web.json_response(
                 create_error_response(
@@ -135,17 +134,17 @@ async def async_setup_http(core: ServerCore, registrar: HttpRegistrar) -> None:
             )
 
         try:
-            with bind_event_actor(ticket.get("actor")):
+            with bind_event_actor(ticket.actor):
                 entity = await commit_bytes_upload(
                     file_service,
                     blob_storage,
                     email=user_do.email,
-                    directory_id=int(ticket["directory_id"]),
-                    file_name=str(ticket["file_name"]),
+                    directory_id=ticket.directory_id,
+                    file_name=ticket.file_name,
                     raw_bytes=raw_bytes,
-                    overwrite=bool(ticket.get("overwrite", False)),
-                    cause_seq=ticket.get("cause_seq"),
-                    reason=ticket.get("reason"),
+                    overwrite=ticket.overwrite,
+                    cause_seq=ticket.cause_seq,
+                    reason=ticket.reason,
                 )
         except FileNotFound as err:
             return web.json_response(

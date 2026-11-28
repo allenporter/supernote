@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import re
+from dataclasses import dataclass
 from typing import Any
+
+from mashumaro.mixins.json import DataClassJSONMixin
 
 from supernote.server.constants import USER_DATA_BUCKET
 from supernote.server.events import bind_event_provenance
@@ -22,6 +25,7 @@ __all__ = [
     "MAX_UPLOAD_BYTES",
     "UPLOAD_TICKET_PREFIX",
     "UPLOAD_TOKEN_TTL_SECONDS",
+    "PresignedUploadTicket",
     "commit_bytes_upload",
     "serialize_file",
     "validate_file_name",
@@ -34,6 +38,44 @@ UPLOAD_TOKEN_TTL_SECONDS = 300  # 5 minutes
 UPLOAD_TICKET_PREFIX = "files:upload:"
 
 _MD5_HEX_RE = re.compile(r"^[0-9a-fA-F]{32}$")
+
+
+@dataclass
+class PresignedUploadTicket(DataClassJSONMixin):
+    """Short-lived upload metadata persisted in `CoordinationService` for `PUT /api/extended/uploads/{upload_id}`."""
+
+    user_id: int
+    """Authenticated Supernote user ID."""
+
+    email: str
+    """Account email bound to the signed upload URL."""
+
+    directory_id: int
+    """Target VFS parent folder ID (`0` for root)."""
+
+    file_name: str
+    """Validated target filename without path separators."""
+
+    actor: str | None = None
+    """Canonical domain event actor from the originating MCP session."""
+
+    expected_md5: str | None = None
+    """Optional lowercase 32-char hex MD5 digest enforced before commit."""
+
+    expected_size: int | None = None
+    """Optional exact byte length enforced before commit."""
+
+    overwrite: bool = False
+    """Whether to replace an existing file with the same name."""
+
+    cause_seq: str | None = None
+    """Optional causal domain event sequence ID for provenance tracking."""
+
+    reason: str | None = None
+    """Optional human-readable reason for uploading the file."""
+
+    max_bytes: int = MAX_UPLOAD_BYTES
+    """Hard upload ceiling in bytes enforced while streaming the HTTP body."""
 
 
 def serialize_file(entity: FileEntity) -> dict[str, Any]:
