@@ -5,6 +5,7 @@ Exposes HTTP endpoints for cloud file management:
   from `file_web.py`).
 - Hardware device sync routes (`/api/file/2/*`, `/api/file/3/*`, from
   `file_device.py`).
+- Signed local OSS binary transfer routes (`/api/oss/*`, from `oss.py`).
 - `UrlSigner`-verified single-use binary upload endpoint
   (`PUT /api/extended/uploads/{upload_id}`) so clients can stream raw binary
   files (such as PDFs) directly over HTTP without passing file bytes through
@@ -19,7 +20,7 @@ from http import HTTPStatus
 from aiohttp import web
 
 from supernote.models.base import ErrorCode, create_error_response
-from supernote.server.components.http import HttpRegistrar
+from supernote.server.components.http import HttpRegistrar, verify_signed_user
 from supernote.server.core import ServerCore
 from supernote.server.events import bind_event_actor
 from supernote.server.exceptions import (
@@ -30,16 +31,15 @@ from supernote.server.exceptions import (
     SupernoteError,
 )
 from supernote.server.routes.decorators import public_route
-from supernote.server.routes.oss import verify_signed_user
 
-from . import file_device, file_web
-from .upload import (
+from ..upload import (
     MAX_UPLOAD_BYTES,
     UPLOAD_TICKET_PREFIX,
     PresignedUploadTicket,
     commit_bytes_upload,
     serialize_file,
 )
+from . import file_device, file_web, oss
 
 __all__ = ["async_setup_http"]
 
@@ -167,4 +167,5 @@ async def async_setup_http(core: ServerCore, registrar: HttpRegistrar) -> None:
 
     registrar.router.add_routes(file_web.routes)
     registrar.router.add_routes(file_device.routes)
+    registrar.router.add_routes(oss.routes)
     registrar.router.add_routes(routes)

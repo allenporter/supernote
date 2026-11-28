@@ -46,7 +46,6 @@ from .events import LocalEventBus
 from .routes import (
     admin,
     auth,
-    oss,
     system,
 )
 from .services.blob import LocalBlobStorage
@@ -136,7 +135,6 @@ def create_app(config: ServerConfig) -> web.Application:
     app.add_routes(system.routes)
     app.add_routes(admin.routes)
     app.add_routes(auth.routes)
-    app.add_routes(oss.routes)
 
     async def on_startup_handler(app: web.Application) -> None:
         logger.info("Running database migrations...")

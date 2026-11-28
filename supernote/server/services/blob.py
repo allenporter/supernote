@@ -6,7 +6,7 @@ under `<storage_dir>/<bucket>/<key[:2]>/<key>`. Writes are staged to `<storage_d
 and atomically renamed on completion, while expired `.tmp` staging files and abandoned
 `.part.N` multipart upload chunks are periodically reclaimed.
 
-Used by `supernote.server.services.file.FileService`, `supernote.server.routes.oss`,
+Used by `supernote.server.services.file.FileService`, `supernote.server.components.files.http.oss`,
 and `supernote.server.components.integrity.service.IntegrityService`.
 """
 
