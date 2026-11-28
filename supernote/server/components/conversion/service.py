@@ -222,6 +222,10 @@ class ConversionService:
         self.user_service = user_service
         self.processor_service = processor_service
         self.notebook_preview = notebook_preview
+        # Keyed by storage_key, which changes on every upload, so entries never go
+        # stale. Unbounded, but entries are a few ints or spine rows per file version.
+        self._document_pages_cache: dict[str, list[int | None]] = {}
+        self._epub_spine_cache: dict[str, list[EpubSpineItem]] = {}
         if event_bus is not None:
             event_bus.subscribe(SummaryUpdatedEvent, self._handle_summary_updated)
             event_bus.subscribe(SummaryDeletedEvent, self._handle_summary_deleted)
@@ -297,10 +301,14 @@ class ConversionService:
         assert node.storage_key is not None
         if not node.file_name.lower().endswith(".mark"):
             return []
+        if (cached := self._document_pages_cache.get(node.storage_key)) is not None:
+            return cached
         blob_content = await self.blob_storage.get_bytes(
             USER_DATA_BUCKET, node.storage_key
         )
-        return await asyncio.to_thread(_document_pages_sync, blob_content)
+        pages = await asyncio.to_thread(_document_pages_sync, blob_content)
+        self._document_pages_cache[node.storage_key] = pages
+        return pages
 
     async def get_epub_spine(self, user: str, file_id: int) -> list[EpubSpineItem]:
         """Return the spine/TOC map of an `.epub` file owned by user."""
@@ -308,11 +316,13 @@ class ConversionService:
         assert node.storage_key is not None
         if not node.file_name.lower().endswith(".epub"):
             raise InvalidInputError(f"File {file_id} is not an EPUB")
+        if (cached := self._epub_spine_cache.get(node.storage_key)) is not None:
+            return cached
         blob_content = await self.blob_storage.get_bytes(
             USER_DATA_BUCKET, node.storage_key
         )
         try:
-            return await asyncio.to_thread(read_epub_spine, blob_content)
+            spine = await asyncio.to_thread(read_epub_spine, blob_content)
         except (
             ValueError,
             KeyError,
@@ -320,6 +330,8 @@ class ConversionService:
             ElementTree.ParseError,
         ) as err:
             raise FileError(f"Failed to read EPUB {file_id}: {err}") from err
+        self._epub_spine_cache[node.storage_key] = spine
+        return spine
 
     async def get_note_png_page(
         self, user: str, file_id: int, page_no: int

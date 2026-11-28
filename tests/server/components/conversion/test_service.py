@@ -877,3 +877,7 @@ async def test_get_document_pages_reads_mark_footer(
 
     assert await conversion_service.get_document_pages(user_email, 5101) == [1, 7]
     assert await conversion_service.get_document_pages(user_email, 5102) == []
+
+    # Cached by storage_key: repeated polls do not re-read the blob.
+    await blob_storage.delete(USER_DATA_BUCKET, "k_5101")
+    assert await conversion_service.get_document_pages(user_email, 5101) == [1, 7]
