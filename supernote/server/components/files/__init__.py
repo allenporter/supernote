@@ -1,16 +1,13 @@
-"""Cloud file management over MCP and presigned HTTP uploads (`FilesComponent`).
+"""Cloud file management over HTTP and MCP (`FilesComponent`).
 
-Lets AI assistants browse a user's Supernote cloud folders (such as `/INBOX`
-and `/DOCUMENT`), create folders, soft-delete items, and upload reading
-material like Markdown, text, or binary PDFs so they sync automatically to
-connected Supernote devices.
-
-Core file storage and device sync live directly on `ServerCore.file_service`
-(`FileService`), which always runs regardless of whether MCP is enabled. This
-component is the thin adapter layer exposing those operations as MCP tools
+Owns Web UI file browser, upload/download, and recycle bin routes
+(`/api/file/*`, `/api/file/recycle/*`), the `UrlSigner`-verified single-use
+binary upload endpoint (`PUT /api/extended/uploads/{upload_id}`), and MCP tools
 (`list_files`, `upload_document`, `create_upload_url`, `create_folder`, and
-`delete_item`) and the `UrlSigner`-verified binary upload endpoint
-(`PUT /api/extended/uploads/{upload_id}`).
+`delete_item`).
+
+Core file storage and VFS state live directly on `ServerCore.file_service`
+(`FileService`) and `ServerCore.blob_storage` (`BlobStorage`).
 """
 
 from __future__ import annotations
