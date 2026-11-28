@@ -5,9 +5,11 @@ create new folders, deliver reading material (Markdown, text, or binary PDFs
 up to 10 MiB), and soft-delete files or folders to the recycle bin so connected
 tablets stay in sync automatically.
 
-Two upload tools are provided:
+Three upload tools are provided:
 
 - `upload_document`: single-call inline upload for UTF-8 text/Markdown.
+- `upload_from_url`: server-side fetch of a public `https://` document URL
+  (such as an arXiv PDF) directly into `/INBOX` or another cloud folder.
 - `create_upload_url`: mints a short-lived, single-use `UrlSigner`-signed HTTP
   `PUT` URL for streaming binary files (such as PDFs or EPUBs) without passing
   file bytes through LLM tool-call arguments.
@@ -44,6 +46,14 @@ from supernote.server.exceptions import (
 from supernote.server.keys import URL_SIGNER_KEY
 from supernote.server.utils.url_signer import UrlSigner
 
+from .fetch import (
+    InvalidFetchUrlError,
+    RemoteFetchError,
+    RemoteResourceTooLargeError,
+    fetch_public_url,
+    infer_file_name,
+    validate_fetch_url,
+)
 from .upload import (
     MAX_UPLOAD_BYTES,
     UPLOAD_TICKET_PREFIX,
@@ -60,6 +70,23 @@ __all__ = ["MAX_INLINE_UPLOAD_BYTES", "async_setup_mcp"]
 
 _AUTH_ERROR_MSG = "Authentication failed. Please set a valid token in meta."
 MAX_INLINE_UPLOAD_BYTES = MAX_UPLOAD_BYTES
+
+
+def _supernote_error_response(err: SupernoteError) -> dict[str, Any]:
+    """Map a domain `SupernoteError` to a standardized MCP error response dictionary."""
+    if isinstance(err, FileNotFound):
+        code = ErrorCode.NOT_FOUND
+    elif isinstance(err, InvalidPath):
+        code = ErrorCode.BAD_REQUEST
+    elif isinstance(err, FileAlreadyExists):
+        code = ErrorCode.CONFLICT
+    elif isinstance(err, QuotaExceeded):
+        code = ErrorCode.QUOTA_EXCEEDED
+    elif isinstance(err, AccessDenied):
+        code = ErrorCode.FORBIDDEN
+    else:
+        code = ErrorCode.INTERNAL_ERROR
+    return create_error_response(str(err), code).to_dict()
 
 
 def _validate_folder_path(path: str) -> str | None:
@@ -184,16 +211,8 @@ async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
                 cause_seq=cause_seq,
                 reason=reason,
             )
-        except FileNotFound as err:
-            return create_error_response(str(err), ErrorCode.NOT_FOUND).to_dict()
-        except InvalidPath as err:
-            return create_error_response(str(err), ErrorCode.BAD_REQUEST).to_dict()
-        except FileAlreadyExists as err:
-            return create_error_response(str(err), ErrorCode.CONFLICT).to_dict()
-        except QuotaExceeded as err:
-            return create_error_response(str(err), ErrorCode.QUOTA_EXCEEDED).to_dict()
         except SupernoteError as err:
-            return create_error_response(str(err), ErrorCode.INTERNAL_ERROR).to_dict()
+            return _supernote_error_response(err)
 
         return {
             "success": True,
@@ -260,16 +279,8 @@ async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
                 await file_service.check_upload_apply_web(
                     email, dir_entity.id, file_name, expected_size
                 )
-        except FileNotFound as err:
-            return create_error_response(str(err), ErrorCode.NOT_FOUND).to_dict()
-        except InvalidPath as err:
-            return create_error_response(str(err), ErrorCode.BAD_REQUEST).to_dict()
-        except FileAlreadyExists as err:
-            return create_error_response(str(err), ErrorCode.CONFLICT).to_dict()
-        except QuotaExceeded as err:
-            return create_error_response(str(err), ErrorCode.QUOTA_EXCEEDED).to_dict()
         except SupernoteError as err:
-            return create_error_response(str(err), ErrorCode.INTERNAL_ERROR).to_dict()
+            return _supernote_error_response(err)
 
         upload_id = uuid.uuid4().hex
         expires_at = (
@@ -308,6 +319,93 @@ async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
             "method": "PUT",
             "expires_at": expires_at,
             "max_bytes": MAX_UPLOAD_BYTES,
+        }
+
+    async def upload_from_url(
+        ctx: Context,
+        url: str,
+        directory_path: str = "/INBOX",
+        file_name: str | None = None,
+        overwrite: bool = False,
+        cause_seq: str | None = None,
+        reason: str | None = None,
+    ) -> dict[str, Any]:
+        """Download a public HTTPS document URL directly into Supernote cloud storage and trigger device sync.
+
+        Ideal for sending research papers (such as arXiv PDFs) or public EPUBs
+        straight to `/INBOX` in a single tool call without passing file bytes
+        through the model.
+
+        Args:
+            url: Public `https://` URL to download (up to 25 MiB, max 5 redirects).
+            directory_path: Existing target folder path (default: `"/INBOX"`).
+            file_name: Optional target filename without path separators. When omitted,
+                inferred from `Content-Disposition`, the final URL path, and `Content-Type`.
+            overwrite: Replace an existing file with the same name when True (default: False).
+            cause_seq: Optional causal domain event sequence ID for provenance tracking.
+            reason: Optional human-readable reason for uploading the file.
+        """
+        _ = ctx
+        if (auth := await _resolve_authenticated_user()) is None:
+            return create_error_response(
+                _AUTH_ERROR_MSG, ErrorCode.UNAUTHORIZED
+            ).to_dict()
+        _, email = auth
+
+        try:
+            validate_fetch_url(url)
+        except InvalidFetchUrlError as err:
+            return create_error_response(str(err), ErrorCode.BAD_REQUEST).to_dict()
+
+        if file_name is not None and (err_msg := validate_file_name(file_name)):
+            return create_error_response(err_msg, ErrorCode.BAD_REQUEST).to_dict()
+
+        try:
+            dir_entity = await validate_upload_target(
+                file_service, email, directory_path, file_name, overwrite=overwrite
+            )
+        except SupernoteError as err:
+            return _supernote_error_response(err)
+
+        try:
+            fetched = await fetch_public_url(url)
+        except (InvalidFetchUrlError, RemoteResourceTooLargeError) as err:
+            return create_error_response(str(err), ErrorCode.BAD_REQUEST).to_dict()
+        except RemoteFetchError as err:
+            return create_error_response(str(err), ErrorCode.INTERNAL_ERROR).to_dict()
+
+        resolved_name = file_name if file_name is not None else infer_file_name(fetched)
+        if err_msg := validate_file_name(resolved_name):
+            return create_error_response(err_msg, ErrorCode.BAD_REQUEST).to_dict()
+
+        try:
+            if file_name is None:
+                dir_entity = await validate_upload_target(
+                    file_service,
+                    email,
+                    directory_path,
+                    resolved_name,
+                    overwrite=overwrite,
+                )
+            entity = await commit_bytes_upload(
+                file_service,
+                blob_storage,
+                email=email,
+                directory_id=dir_entity.id,
+                file_name=resolved_name,
+                raw_bytes=fetched.data,
+                overwrite=overwrite,
+                cause_seq=cause_seq,
+                reason=reason,
+            )
+        except SupernoteError as err:
+            return _supernote_error_response(err)
+
+        return {
+            "success": True,
+            "file": serialize_file(entity),
+            "source_url": fetched.final_url,
+            "content_type": fetched.content_type,
         }
 
     async def create_folder(
@@ -399,6 +497,7 @@ async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
 
     registrar.add_tool(list_files)
     registrar.add_tool(upload_document)
+    registrar.add_tool(upload_from_url)
     registrar.add_tool(create_upload_url)
     registrar.add_tool(create_folder)
     registrar.add_tool(delete_item)

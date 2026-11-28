@@ -5,13 +5,18 @@ from __future__ import annotations
 import asyncio
 import hashlib
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from sqlalchemy import update
 
 from supernote.models.base import ErrorCode
 from supernote.server.components.files import mcp as files_mcp
+from supernote.server.components.files.fetch import (
+    FetchedDocument,
+    RemoteFetchError,
+    RemoteResourceTooLargeError,
+)
 from supernote.server.db.models.user import UserDO
 from supernote.server.db.session import DatabaseSessionManager
 from supernote.server.events import VfsItemCreatedEvent, VfsItemDeletedEvent
@@ -52,6 +57,7 @@ async def test_files_mcp_upload_utf8_and_list_files(
         assert {
             "list_files",
             "upload_document",
+            "upload_from_url",
             "create_upload_url",
             "create_folder",
             "delete_item",
@@ -420,3 +426,194 @@ async def test_files_mcp_delete_item_user_isolation(
     # Owner's file is untouched
     items = await file_service.list_folder(test_users[0], "/INBOX")
     assert [i.name for i in items] == ["owned.md"]
+
+
+async def test_files_mcp_upload_from_url_defaults_to_inbox_and_infers_pdf_name(
+    client: Any,
+    mcp_url: str,
+    auth_headers: dict[str, str],
+    test_user_id: int,
+    test_users: list[str],
+) -> None:
+    """`upload_from_url` defaults to `/INBOX`, infers `.pdf` from arXiv URLs, and emits sync events."""
+    file_service = client.app[FILE_SERVICE_KEY]
+    event_bus = client.app[EVENT_BUS_KEY]
+    await file_service.create_directory(test_users[0], "/INBOX")
+
+    created_events: list[VfsItemCreatedEvent] = []
+
+    async def _on_created(ev: VfsItemCreatedEvent) -> None:
+        created_events.append(ev)
+
+    event_bus.subscribe(VfsItemCreatedEvent, _on_created)
+
+    pdf_bytes = b"%PDF-1.7\n%mock research paper\n"
+    expected_md5 = hashlib.md5(pdf_bytes).hexdigest()
+    fetched = FetchedDocument(
+        data=pdf_bytes,
+        final_url="https://arxiv.org/pdf/2307.09288",
+        content_type="application/pdf",
+    )
+
+    with patch.object(
+        files_mcp, "fetch_public_url", new=AsyncMock(return_value=fetched)
+    ):
+        async with mcp_session(mcp_url, auth_headers) as session:
+            res = await call_mcp_tool(
+                session,
+                "upload_from_url",
+                {
+                    "url": "https://arxiv.org/pdf/2307.09288",
+                    "reason": "save paper to inbox",
+                },
+            )
+            await asyncio.sleep(0)
+
+    assert res["success"] is True
+    assert res["source_url"] == "https://arxiv.org/pdf/2307.09288"
+    assert res["content_type"] == "application/pdf"
+    assert res["file"]["name"] == "2307.09288.pdf"
+    assert res["file"]["path"] == "/INBOX/2307.09288.pdf"
+    assert res["file"]["size"] == len(pdf_bytes)
+    assert res["file"]["md5"] == expected_md5
+
+    assert len(created_events) == 1
+    assert created_events[0].user_id == test_user_id
+    assert created_events[0].name == "2307.09288.pdf"
+
+
+async def test_files_mcp_upload_from_url_respects_overwrite_flag(
+    client: Any,
+    mcp_url: str,
+    auth_headers: dict[str, str],
+    test_users: list[str],
+) -> None:
+    """`upload_from_url` rejects collisions by default and replaces when `overwrite=True`."""
+    file_service = client.app[FILE_SERVICE_KEY]
+    await file_service.create_directory(test_users[0], "/INBOX")
+
+    v1 = FetchedDocument(
+        data=b"%PDF-v1",
+        final_url="https://arxiv.org/pdf/2307.09288",
+        content_type="application/pdf",
+    )
+    v2 = FetchedDocument(
+        data=b"%PDF-v2-updated",
+        final_url="https://arxiv.org/pdf/2307.09288",
+        content_type="application/pdf",
+    )
+
+    with patch.object(
+        files_mcp,
+        "fetch_public_url",
+        new=AsyncMock(side_effect=[v1, v2, v2]),
+    ):
+        async with mcp_session(mcp_url, auth_headers) as session:
+            first = await call_mcp_tool(
+                session,
+                "upload_from_url",
+                {"url": "https://arxiv.org/pdf/2307.09288"},
+            )
+            assert first["success"] is True
+
+            conflict = await call_mcp_tool(
+                session,
+                "upload_from_url",
+                {"url": "https://arxiv.org/pdf/2307.09288"},
+            )
+            assert conflict["success"] is False
+            assert conflict["errorCode"] == ErrorCode.CONFLICT
+
+            replaced = await call_mcp_tool(
+                session,
+                "upload_from_url",
+                {"url": "https://arxiv.org/pdf/2307.09288", "overwrite": True},
+            )
+            assert replaced["success"] is True
+            assert replaced["file"]["size"] == len(v2.data)
+
+
+async def test_files_mcp_upload_from_url_rejects_unsafe_url_without_fetching(
+    client: Any,
+    mcp_url: str,
+    auth_headers: dict[str, str],
+    test_users: list[str],
+) -> None:
+    """Non-HTTPS and private IP URLs fail fast with `BAD_REQUEST` before any fetch."""
+    file_service = client.app[FILE_SERVICE_KEY]
+    await file_service.create_directory(test_users[0], "/INBOX")
+
+    fetch_mock = AsyncMock()
+    with patch.object(files_mcp, "fetch_public_url", new=fetch_mock):
+        async with mcp_session(mcp_url, auth_headers) as session:
+            res = await call_mcp_tool(
+                session,
+                "upload_from_url",
+                {"url": "https://169.254.169.254/latest/meta-data/"},
+            )
+
+    assert res["success"] is False
+    assert res["errorCode"] == ErrorCode.BAD_REQUEST
+    fetch_mock.assert_not_awaited()
+
+
+async def test_files_mcp_upload_from_url_rejects_missing_directory_without_fetching(
+    client: Any,
+    mcp_url: str,
+    auth_headers: dict[str, str],
+) -> None:
+    """Missing target directories fail with `NOT_FOUND` before fetching the remote URL."""
+    fetch_mock = AsyncMock()
+    with patch.object(files_mcp, "fetch_public_url", new=fetch_mock):
+        async with mcp_session(mcp_url, auth_headers) as session:
+            res = await call_mcp_tool(
+                session,
+                "upload_from_url",
+                {
+                    "url": "https://arxiv.org/pdf/2307.09288",
+                    "directory_path": "/DOES_NOT_EXIST",
+                },
+            )
+
+    assert res["success"] is False
+    assert res["errorCode"] == ErrorCode.NOT_FOUND
+    fetch_mock.assert_not_awaited()
+
+
+async def test_files_mcp_upload_from_url_maps_oversized_and_remote_errors(
+    client: Any,
+    mcp_url: str,
+    auth_headers: dict[str, str],
+    test_users: list[str],
+) -> None:
+    """Oversized responses return `BAD_REQUEST` and upstream failures return `INTERNAL_ERROR`."""
+    file_service = client.app[FILE_SERVICE_KEY]
+    await file_service.create_directory(test_users[0], "/INBOX")
+
+    with patch.object(
+        files_mcp,
+        "fetch_public_url",
+        new=AsyncMock(side_effect=RemoteResourceTooLargeError("too large")),
+    ):
+        async with mcp_session(mcp_url, auth_headers) as session:
+            too_large = await call_mcp_tool(
+                session,
+                "upload_from_url",
+                {"url": "https://arxiv.org/pdf/2307.09288"},
+            )
+    assert too_large["success"] is False
+    assert too_large["errorCode"] == ErrorCode.BAD_REQUEST
+
+    with patch.object(
+        files_mcp,
+        "fetch_public_url",
+        new=AsyncMock(side_effect=RemoteFetchError("Remote server returned HTTP 502.")),
+    ):
+        async with mcp_session(mcp_url, auth_headers) as session:
+            upstream_err = await call_mcp_tool(
+                session,
+                "upload_from_url",
+                {"url": "https://arxiv.org/pdf/2307.09288"},
+            )
+    assert upstream_err["success"] is False
+    assert upstream_err["errorCode"] == ErrorCode.INTERNAL_ERROR

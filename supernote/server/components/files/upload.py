@@ -126,16 +126,19 @@ async def validate_upload_target(
     file_service: FileService,
     email: str,
     directory_path: str,
-    file_name: str,
+    file_name: str | None,
     *,
     overwrite: bool,
 ) -> FileEntity:
-    """Resolve `directory_path` and verify no folder collision or overwrite conflict exists."""
+    """Resolve `directory_path` and, when `file_name` is set, verify no folder or overwrite conflict exists."""
     dir_entity = await file_service.get_file_info(email, directory_path)
     if dir_entity is None:
         raise FileNotFound(f"Directory not found: {directory_path}")
     if not dir_entity.is_folder:
         raise InvalidPath(f"Target path is not a directory: {directory_path}")
+
+    if file_name is None:
+        return dir_entity
 
     target_path = (
         f"/{dir_entity.full_path}/{file_name}"
