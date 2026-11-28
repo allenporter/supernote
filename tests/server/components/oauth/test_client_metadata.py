@@ -23,8 +23,6 @@ from supernote.server.components.oauth.client_metadata import (
     ClientMetadataUnavailableError,
     NotClientMetadataDocumentError,
     _cache_seconds,
-    _is_public_address,
-    _PublicAddressResolver,
     _read_document,
     fetch_client_metadata_document,
     is_client_id_url,
@@ -32,6 +30,10 @@ from supernote.server.components.oauth.client_metadata import (
     validate_client_metadata,
 )
 from supernote.server.services.coordination import CoordinationService
+from supernote.server.utils.ssrf import (
+    PublicAddressResolver,
+    is_public_address,
+)
 from tests.fixtures.oauth import (
     TEST_CLIENT_ID,
     TEST_REDIRECT_URI,
@@ -262,7 +264,7 @@ def test_cache_seconds_are_bounded(
     ],
 )
 def test_only_public_addresses_are_fetched(address: str, public: bool) -> None:
-    assert _is_public_address(address) is public
+    assert is_public_address(address) is public
 
 
 def _resolving_to(*addresses: str) -> AbstractContextManager[Any]:
@@ -273,7 +275,7 @@ def _resolving_to(*addresses: str) -> AbstractContextManager[Any]:
 
 
 async def test_resolver_keeps_only_public_addresses() -> None:
-    resolver = _PublicAddressResolver()
+    resolver = PublicAddressResolver()
     with _resolving_to("127.0.0.1", "93.184.216.34"):
         results = await resolver.resolve("client.example", 443)
     await resolver.close()
