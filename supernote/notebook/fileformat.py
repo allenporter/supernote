@@ -24,6 +24,7 @@ See `supernote.notebook` and `supernote.guides.notebook_spec` for format specifi
 
 import base64
 import binascii
+import re
 import zlib
 from collections.abc import Mapping, Sequence
 from io import BytesIO
@@ -45,6 +46,7 @@ from .schema import (
     KEY_TITLES,
     KEY_TYPE,
     EquipmentType,
+    FileType,
     KeywordMetadata,
     LayerMetadata,
     LayerName,
@@ -74,6 +76,9 @@ ADDRESS_SIZE = 4
 LENGTH_FIELD_SIZE = 4
 
 
+_PAGE_KEY_RE = re.compile(r"^PAGE(\d+)$")
+
+
 class Notebook:
     """Loaded Supernote notebook combining typed `SupernoteMetadata` and binary payloads."""
 
@@ -99,10 +104,28 @@ class Notebook:
         """Notebook-wide hyperlink entries (`list[Link]`)."""
         self.pages: list[Page] = []
         """Ordered list of `Page` objects in the notebook."""
+        # `.mark` footers key pages by annotated document page (`PAGE72`, `PAGE73`, ...).
+        document_pages = (
+            [
+                int(m.group(1)) if (m := _PAGE_KEY_RE.match(key)) else None
+                for key in metadata.footer.page_addresses
+            ]
+            if metadata.header.file_type == FileType.MARK
+            else []
+        )
         for idx, page_info in enumerate(metadata.pages):
             if not isinstance(page_info, PageMetadata):
                 raise exceptions.ParserException("invalid page metadata entry")
-            self.pages.append(Page(page_info, page_number=idx, notebook=self))
+            self.pages.append(
+                Page(
+                    page_info,
+                    page_number=idx,
+                    notebook=self,
+                    document_page=(
+                        document_pages[idx] if idx < len(document_pages) else None
+                    ),
+                )
+            )
 
     @property
     def metadata(self) -> SupernoteMetadata:
@@ -618,6 +641,7 @@ class Page:
         keywords: Sequence[Keyword] | None = None,
         titles: Sequence[Title] | None = None,
         links: Sequence[Link] | None = None,
+        document_page: int | None = None,
     ) -> None:
         if isinstance(page_info, PageMetadata):
             self.metadata = page_info
@@ -630,6 +654,7 @@ class Page:
         self.recogn_file = recogn_file
         self.recogn_text = recogn_text
         self._page_index: int | None = page_number
+        self._document_page: int | None = document_page
         self._notebook: Notebook | None = notebook
         self._keywords: list[Keyword] = list(keywords) if keywords is not None else []
         self._titles: list[Title] = list(titles) if titles is not None else []
@@ -640,6 +665,11 @@ class Page:
     def page_number(self) -> int | None:
         """0-based index of this page within its owning `Notebook`, or `None` if standalone."""
         return self._page_index
+
+    @property
+    def document_page(self) -> int | None:
+        """Annotated document page from the `.mark` footer `PAGE<N>` key, else `None`."""
+        return self._document_page
 
     @property
     def page_id(self) -> str | None:

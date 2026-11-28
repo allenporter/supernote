@@ -28,6 +28,7 @@ from sqlalchemy.exc import OperationalError
 from supernote.models.base import TaskType
 from supernote.models.summary import SummaryItem
 from supernote.notebook import (
+    Notebook,
     PdfConverter,
     PdfOutlineEntry,
     PngConverter,
@@ -180,16 +181,10 @@ def _convert_note_to_pdf_sync(
     )
 
 
-_PAGE_KEY_RE = re.compile(r"^PAGE(\d+)$")
-
-
 def _document_pages_sync(blob_content: bytes) -> list[int | None]:
-    """Return the footer `PAGE<N>` number for each page, in parsed page order."""
-    footer = parse_metadata(BytesIO(blob_content), policy="loose").footer
-    return [
-        int(m.group(1)) if (m := _PAGE_KEY_RE.match(key)) else None
-        for key in footer.page_addresses
-    ]
+    """Return each page's `document_page`, parsing metadata only (no bitmaps)."""
+    metadata = parse_metadata(BytesIO(blob_content), policy="loose")
+    return [page.document_page for page in Notebook(metadata).pages]
 
 
 def _convert_note_to_png_pages_sync(blob_content: bytes) -> list[bytes]:
@@ -292,8 +287,7 @@ class ConversionService:
     async def get_document_pages(self, user: str, file_id: int) -> list[int | None]:
         """Return each page's annotated document page for `.mark` files (empty for notes).
 
-        `.mark` footers key pages by the annotated document page (`PAGE72`, `PAGE73`, ...),
-        while `page_index` is positional, so index `i` maps to the `i`-th entry.
+        Index `i` is `page_index` `i`; see `Page.document_page`.
         """
         _, node = await self._get_required_note_node(user, file_id)
         assert node.storage_key is not None

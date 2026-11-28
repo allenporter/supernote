@@ -108,6 +108,8 @@ Located via the final 4-byte offset at EOF. Indexes all top-level blocks using p
 
 ### Page Block (`PageMetadata`)
 
+In `.note` files `N` runs `1..n`. In `.mark` annotation sidecars it is the annotated document page and can be sparse (`PAGE72`, `PAGE73`, ...); the parser keeps pages positional (`Page.page_number` is 0-based) and exposes `N` as `Page.document_page`.
+
 Each `PAGE<N>` footer pointer addresses a `PageMetadata` block describing page identity (`PAGEID`), orientation (`ORIENTATION`), background template (`PAGESTYLE` / `PAGESTYLEMD5`), vector strokes (`TOTALPATH`), recognition status/streams (`RECOGNSTATUS`, `RECOGNTEXT`, `RECOGNFILE`), text-box exclusion regions (`PAGETEXTBOX`, `DISABLE`), star marks (`FIVESTAR`), external links (`EXTERNALLINKINFO`), object IDs (`IDTABLE`), and layer slots (`MAINLAYER`, `LAYER1`, `LAYER2`, `LAYER3`, `BGLAYER`):
 
 <!-- schema: PageMetadata -->
