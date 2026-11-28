@@ -222,8 +222,6 @@ class ConversionService:
         self.user_service = user_service
         self.processor_service = processor_service
         self.notebook_preview = notebook_preview
-        # Keyed by storage_key, which changes on every upload, so entries never go
-        # stale. Unbounded, but entries are a few ints or spine rows per file version.
         self._document_pages_cache: dict[str, list[int | None]] = {}
         self._epub_spine_cache: dict[str, list[EpubSpineItem]] = {}
         if event_bus is not None:
