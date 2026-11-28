@@ -296,6 +296,12 @@ async def test_extended_epub_toc(
         "textLength": 10,
     }
 
+    # A repeat lookup is served from the storage_key cache with the same body.
+    resp = await client.post(
+        "/api/extended/file/epub/toc", json={"fileId": 9301}, headers=auth_headers
+    )
+    assert await resp.json() == body
+
     resp = await client.post(
         "/api/extended/file/epub/toc", json={"fileId": 9302}, headers=auth_headers
     )
@@ -310,3 +316,20 @@ async def test_extended_epub_toc(
         "/api/extended/file/epub/toc", json={"fileId": 9399}, headers=auth_headers
     )
     assert resp.status == 404
+
+
+async def test_extended_epub_toc_unexpected_error_returns_500(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify unexpected TOC failures are reported as a 500 error response."""
+
+    async def boom(*_args: object) -> None:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(client.app[CONVERSION_SERVICE_KEY], "get_epub_spine", boom)
+    resp = await client.post(
+        "/api/extended/file/epub/toc", json={"fileId": 1}, headers=auth_headers
+    )
+    assert resp.status == 500
