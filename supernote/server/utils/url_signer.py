@@ -1,7 +1,7 @@
 """HMAC-SHA256 JWT URL signer and verifier (`UrlSigner`) for `/api/oss/*` transfers.
 
 Appends and validates time-limited, user-bound `&signature=<jwt>` query parameters on
-local object storage upload and download URLs (`supernote.server.routes.oss`). Supports
+local object storage upload and download URLs (`supernote.server.components.files.http.oss`). Supports
 single-use nonce consumption backed by `supernote.server.services.coordination.CoordinationService`
 as well as reusable URLs (`consume=False`) for multi-chunk uploads and byte-range downloads.
 

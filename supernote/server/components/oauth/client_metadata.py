@@ -11,7 +11,6 @@ to IndieAuth-style matching. A JSON document that breaks the rules is rejected.
 """
 
 import hashlib
-import ipaddress
 import json
 import logging
 import re
@@ -21,13 +20,16 @@ from dataclasses import dataclass
 
 import aiohttp
 import yarl
-from aiohttp.abc import AbstractResolver, ResolveResult
-from aiohttp.resolver import DefaultResolver
 from mashumaro.mixins.json import DataClassJSONMixin
 from mcp.shared.auth import OAuthClientMetadata
 from pydantic import ValidationError
 
 from supernote.server.services.coordination import CoordinationService
+from supernote.server.utils.ssrf import (
+    PrivateAddressError,
+    PublicAddressResolver,
+    validate_public_host,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -92,10 +94,6 @@ class ClientMetadataUnavailableError(ClientMetadataError):
     """The client's metadata document could not be fetched right now."""
 
 
-class _PrivateAddressError(OSError):
-    """A host resolved only to special-use addresses."""
-
-
 @dataclass(frozen=True)
 class ClientMetadata(DataClassJSONMixin):
     """The parts of a validated document that the server acts on."""
@@ -151,35 +149,6 @@ def _is_allowed_redirect_uri(uri: str) -> bool:
     )
 
 
-def _is_public_address(address: str) -> bool:
-    try:
-        ip = ipaddress.ip_address(address.split("%", 1)[0])
-    except ValueError:
-        return False
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
-        ip = ip.ipv4_mapped
-    return ip.is_global and not ip.is_multicast and not ip.is_reserved
-
-
-class _PublicAddressResolver(AbstractResolver):
-    """Resolves hosts to public addresses only, so the address checked is the one used."""
-
-    def __init__(self) -> None:
-        self._resolver = DefaultResolver()
-
-    async def resolve(
-        self, host: str, port: int = 0, family: socket.AddressFamily = socket.AF_INET
-    ) -> list[ResolveResult]:
-        results = await self._resolver.resolve(host, port, family)
-        public = [result for result in results if _is_public_address(result["host"])]
-        if not public:
-            raise _PrivateAddressError(f"{host} does not resolve to a public address")
-        return public
-
-    async def close(self) -> None:
-        await self._resolver.close()
-
-
 def _cache_seconds(cache_control: str | None) -> int | None:
     """How long to keep a document, or None when the server forbids storing it."""
     if cache_control is None:
@@ -224,7 +193,7 @@ async def _read_document(
             f"client metadata host is not trusted: {err}"
         ) from err
     except aiohttp.ClientConnectorError as err:
-        if isinstance(err.os_error, _PrivateAddressError) or (
+        if isinstance(err.os_error, PrivateAddressError) or (
             isinstance(err, aiohttp.ClientConnectorDNSError)
             and err.os_error.errno in _NO_SUCH_HOST
         ):
@@ -249,15 +218,12 @@ async def fetch_client_metadata_document(url: str) -> tuple[str, str | None]:
     cannot resolve (a LAN or container name), a non-200 answer
     other than 429/5xx, or a response that is not JSON.
     """
-    host = (yarl.URL(url, encoded=True).host or "").strip("[]")
+    host = yarl.URL(url, encoded=True).host or ""
     try:
-        ipaddress.ip_address(host.split("%", 1)[0])
-    except ValueError:
-        pass
-    else:
-        if not _is_public_address(host):
-            raise NotClientMetadataDocumentError(f"{host} is not a public address")
-    connector = aiohttp.TCPConnector(resolver=_PublicAddressResolver())
+        validate_public_host(host)
+    except PrivateAddressError as err:
+        raise NotClientMetadataDocumentError(str(err)) from err
+    connector = aiohttp.TCPConnector(resolver=PublicAddressResolver())
     async with aiohttp.ClientSession(
         connector=connector, timeout=FETCH_TIMEOUT, cookie_jar=aiohttp.DummyCookieJar()
     ) as session:

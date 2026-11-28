@@ -1,0 +1,320 @@
+"""Integration tests for presigned binary uploads (`create_upload_url` -> `PUT /api/extended/uploads/{upload_id}`)."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import urllib.parse
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+from sqlalchemy import update
+
+from supernote.models.base import ErrorCode
+from supernote.server.components.files import http as files_http
+from supernote.server.components.files import mcp as files_mcp
+from supernote.server.components.files import upload as files_upload
+from supernote.server.db.models.user import UserDO
+from supernote.server.db.session import DatabaseSessionManager
+from supernote.server.events import VfsItemCreatedEvent
+from supernote.server.keys import CONFIG_KEY, EVENT_BUS_KEY, FILE_SERVICE_KEY
+from tests.server.components.conftest import call_mcp_tool, mcp_session
+
+
+@pytest.fixture
+def mcp_enabled() -> bool:
+    """Enable the embedded MCP Streamable HTTP server for protocol tests."""
+    return True
+
+
+def _relative_path(upload_url: str) -> str:
+    parsed = urllib.parse.urlsplit(upload_url)
+    return f"{parsed.path}?{parsed.query}" if parsed.query else parsed.path
+
+
+async def test_presigned_upload_happy_path_and_single_use_replay(
+    client: Any,
+    mcp_url: str,
+    auth_headers: dict[str, str],
+    test_user_id: int,
+    test_users: list[str],
+) -> None:
+    """`create_upload_url` -> `PUT` raw binary PDF commits to VFS, emits event, and rejects replay."""
+    file_service = client.app[FILE_SERVICE_KEY]
+    event_bus = client.app[EVENT_BUS_KEY]
+    await file_service.create_directory(test_users[0], "/INBOX")
+
+    created_events: list[VfsItemCreatedEvent] = []
+
+    async def _on_created(ev: VfsItemCreatedEvent) -> None:
+        created_events.append(ev)
+
+    event_bus.subscribe(VfsItemCreatedEvent, _on_created)
+
+    pdf_bytes = b"%PDF-1.4\n" + bytes(range(256)) * 120  # ~30 KB binary PDF
+    expected_md5 = hashlib.md5(pdf_bytes).hexdigest()
+
+    async with mcp_session(mcp_url, auth_headers) as session:
+        minted = await call_mcp_tool(
+            session,
+            "create_upload_url",
+            {
+                "directory_path": "/INBOX",
+                "file_name": "paper.pdf",
+                "expected_md5": expected_md5,
+                "expected_size": len(pdf_bytes),
+                "reason": "deliver binary pdf to inbox",
+            },
+        )
+        assert minted["success"] is True
+        assert minted["method"] == "PUT"
+        assert minted["max_bytes"] == files_upload.MAX_UPLOAD_BYTES
+        assert minted["expires_at"].endswith("Z")
+        assert "signature=" in minted["upload_url"]
+
+        target = _relative_path(minted["upload_url"])
+        # No Authorization header needed — UrlSigner signature is the single-use capability
+        resp = await client.put(target, data=pdf_bytes)
+        assert resp.status == 200, await resp.text()
+        body = await resp.json()
+        await asyncio.sleep(0)
+
+        assert body["success"] is True
+        assert body["file"]["name"] == "paper.pdf"
+        assert body["file"]["path"] == "/INBOX/paper.pdf"
+        assert body["file"]["size"] == len(pdf_bytes)
+        assert body["file"]["md5"] == expected_md5
+
+        assert len(created_events) == 1
+        assert created_events[0].user_id == test_user_id
+        assert created_events[0].name == "paper.pdf"
+
+        # Single-use replay is rejected by UrlSigner (403)
+        replay = await client.put(target, data=pdf_bytes)
+        assert replay.status == 403
+
+
+async def test_presigned_upload_rejects_unsigned_and_tampered_urls(
+    client: Any,
+    mcp_url: str,
+    auth_headers: dict[str, str],
+    test_users: list[str],
+) -> None:
+    """Unsigned and tampered URLs are rejected by `UrlSigner` with 403."""
+    file_service = client.app[FILE_SERVICE_KEY]
+    await file_service.create_directory(test_users[0], "/INBOX")
+
+    unsigned = await client.put("/api/extended/uploads/unsigned-id", data=b"hi")
+    assert unsigned.status == 403
+
+    async with mcp_session(mcp_url, auth_headers) as session:
+        minted = await call_mcp_tool(
+            session,
+            "create_upload_url",
+            {"directory_path": "/INBOX", "file_name": "tamper.pdf"},
+        )
+        assert minted["success"] is True
+
+    tampered = _relative_path(minted["upload_url"]) + "x"
+    resp = await client.put(tampered, data=b"hi")
+    assert resp.status == 403
+
+
+async def test_presigned_upload_rejects_md5_and_size_mismatch_without_writing(
+    client: Any,
+    mcp_url: str,
+    auth_headers: dict[str, str],
+    test_users: list[str],
+) -> None:
+    """MD5 or size mismatch returns 400 and does not write any file to VFS."""
+    file_service = client.app[FILE_SERVICE_KEY]
+    await file_service.create_directory(test_users[0], "/INBOX")
+
+    payload = b"%PDF-1.4 actual bytes"
+
+    async with mcp_session(mcp_url, auth_headers) as session:
+        minted_md5 = await call_mcp_tool(
+            session,
+            "create_upload_url",
+            {
+                "directory_path": "/INBOX",
+                "file_name": "bad_md5.pdf",
+                "expected_md5": "a" * 32,
+            },
+        )
+        resp_md5 = await client.put(
+            _relative_path(minted_md5["upload_url"]), data=payload
+        )
+        assert resp_md5.status == 400
+        md5_body = await resp_md5.json()
+        assert md5_body["success"] is False
+        assert "MD5 mismatch" in md5_body["errorMsg"]
+
+        minted_size = await call_mcp_tool(
+            session,
+            "create_upload_url",
+            {
+                "directory_path": "/INBOX",
+                "file_name": "bad_size.pdf",
+                "expected_size": len(payload) + 5,
+            },
+        )
+        resp_size = await client.put(
+            _relative_path(minted_size["upload_url"]), data=payload
+        )
+        assert resp_size.status == 400
+        size_body = await resp_size.json()
+        assert size_body["success"] is False
+        assert "size mismatch" in size_body["errorMsg"]
+
+    assert await file_service.list_folder(test_users[0], "/INBOX") == []
+
+
+async def test_presigned_upload_rejects_oversized_body(
+    client: Any,
+    mcp_url: str,
+    auth_headers: dict[str, str],
+    test_users: list[str],
+) -> None:
+    """Payloads exceeding max_bytes return 413."""
+    file_service = client.app[FILE_SERVICE_KEY]
+    await file_service.create_directory(test_users[0], "/INBOX")
+
+    with (
+        patch.object(files_mcp, "MAX_UPLOAD_BYTES", 8),
+        patch.object(files_http, "MAX_UPLOAD_BYTES", 8),
+    ):
+        async with mcp_session(mcp_url, auth_headers) as session:
+            too_big_arg = await call_mcp_tool(
+                session,
+                "create_upload_url",
+                {
+                    "directory_path": "/INBOX",
+                    "file_name": "big.pdf",
+                    "expected_size": 100,
+                },
+            )
+            assert too_big_arg["success"] is False
+            assert too_big_arg["errorCode"] == ErrorCode.BAD_REQUEST
+
+            minted = await call_mcp_tool(
+                session,
+                "create_upload_url",
+                {"directory_path": "/INBOX", "file_name": "big.pdf"},
+            )
+            assert minted["success"] is True
+
+        resp = await client.put(
+            _relative_path(minted["upload_url"]), data=b"0123456789"
+        )
+        assert resp.status == 413
+
+
+async def test_presigned_upload_overwrite_conflict(
+    client: Any,
+    mcp_url: str,
+    auth_headers: dict[str, str],
+    test_users: list[str],
+) -> None:
+    """`overwrite=False` rejects existing files both at mint time and at PUT commit time."""
+    file_service = client.app[FILE_SERVICE_KEY]
+    await file_service.create_directory(test_users[0], "/INBOX")
+
+    async with mcp_session(mcp_url, auth_headers) as session:
+        first = await call_mcp_tool(
+            session,
+            "create_upload_url",
+            {"directory_path": "/INBOX", "file_name": "dup.pdf", "overwrite": False},
+        )
+        second = await call_mcp_tool(
+            session,
+            "create_upload_url",
+            {"directory_path": "/INBOX", "file_name": "dup.pdf", "overwrite": False},
+        )
+        assert first["success"] is True
+        assert second["success"] is True
+
+        resp1 = await client.put(_relative_path(first["upload_url"]), data=b"v1")
+        assert resp1.status == 200
+
+        resp2 = await client.put(_relative_path(second["upload_url"]), data=b"v2")
+        assert resp2.status == 409
+
+        third = await call_mcp_tool(
+            session,
+            "create_upload_url",
+            {"directory_path": "/INBOX", "file_name": "dup.pdf", "overwrite": False},
+        )
+        assert third["success"] is False
+        assert third["errorCode"] == ErrorCode.CONFLICT
+
+
+async def test_presigned_upload_toctou_deleted_folder_and_inactive_user(
+    client: Any,
+    mcp_url: str,
+    auth_headers: dict[str, str],
+    session_manager: DatabaseSessionManager,
+    test_user_id: int,
+    test_users: list[str],
+) -> None:
+    """Rejects PUT if the target folder was deleted or the user was deactivated after minting."""
+    file_service = client.app[FILE_SERVICE_KEY]
+    sub = await file_service.create_directory(test_users[0], "/TempFolder")
+
+    async with mcp_session(mcp_url, auth_headers) as session:
+        minted_deleted_dir = await call_mcp_tool(
+            session,
+            "create_upload_url",
+            {"directory_path": "/TempFolder", "file_name": "orphan.pdf"},
+        )
+        minted_inactive_user = await call_mcp_tool(
+            session,
+            "create_upload_url",
+            {"directory_path": "/", "file_name": "disabled.pdf"},
+        )
+
+    await file_service.delete_item(test_users[0], sub.id)
+    resp_deleted_dir = await client.put(
+        _relative_path(minted_deleted_dir["upload_url"]), data=b"pdf"
+    )
+    assert resp_deleted_dir.status == 404
+
+    async with session_manager.session() as db_session:
+        await db_session.execute(
+            update(UserDO).where(UserDO.id == test_user_id).values(is_active=False)
+        )
+        await db_session.commit()
+
+    resp_inactive = await client.put(
+        _relative_path(minted_inactive_user["upload_url"]), data=b"pdf"
+    )
+    assert resp_inactive.status == 403
+
+
+async def test_presigned_upload_uses_configured_base_url(
+    client: Any,
+    mcp_url: str,
+    auth_headers: dict[str, str],
+    test_users: list[str],
+) -> None:
+    """`create_upload_url` uses `core.config.base_url` for externally reachable upload URLs."""
+    file_service = client.app[FILE_SERVICE_KEY]
+    config = client.app[CONFIG_KEY]
+    await file_service.create_directory(test_users[0], "/INBOX")
+
+    orig_base = config._base_url
+    config._base_url = "https://notes.example.com/"
+    try:
+        async with mcp_session(mcp_url, auth_headers) as session:
+            minted = await call_mcp_tool(
+                session,
+                "create_upload_url",
+                {"directory_path": "/INBOX", "file_name": "proxy.pdf"},
+            )
+            assert minted["success"] is True
+            assert minted["upload_url"].startswith(
+                "https://notes.example.com/api/extended/uploads/"
+            )
+    finally:
+        config._base_url = orig_base

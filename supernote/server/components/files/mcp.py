@@ -1,9 +1,18 @@
 """MCP tools for browsing cloud folders, uploading documents, and managing files on a Supernote device.
 
 AI clients use these tools to inspect folders like `/INBOX` or `/DOCUMENT`,
-create new folders, deliver reading material (Markdown, text, or small
-PDFs/EPUBs up to 10 MiB), and soft-delete files or folders to the recycle bin
-so connected tablets stay in sync automatically.
+create new folders, deliver reading material (Markdown, text, or binary PDFs
+up to 10 MiB), and soft-delete files or folders to the recycle bin so connected
+tablets stay in sync automatically.
+
+Three upload tools are provided:
+
+- `upload_document`: single-call inline upload for UTF-8 text/Markdown.
+- `upload_from_url`: server-side fetch of a public `https://` document URL
+  (such as an arXiv PDF) directly into `/INBOX` or another cloud folder.
+- `create_upload_url`: mints a short-lived, single-use `UrlSigner`-signed HTTP
+  `PUT` URL for streaming binary files (such as PDFs or EPUBs) without passing
+  file bytes through LLM tool-call arguments.
 
 All mutations delegate to `FileService`, enforcing user isolation, storage
 quotas, system-directory protection, and publishing domain events for
@@ -12,16 +21,18 @@ real-time device sync.
 
 from __future__ import annotations
 
-import base64
-import binascii
-import hashlib
+import datetime
+import uuid
 from typing import Any
 
 from mcp.server.mcpserver import Context
 
 from supernote.models.base import ErrorCode, create_error_response
-from supernote.server.components.mcp import McpRegistrar, get_authenticated_user_id
-from supernote.server.constants import USER_DATA_BUCKET
+from supernote.server.components.mcp import (
+    McpRegistrar,
+    get_authenticated_actor,
+    get_authenticated_user_id,
+)
 from supernote.server.core import ServerCore
 from supernote.server.events import bind_event_provenance
 from supernote.server.exceptions import (
@@ -32,44 +43,50 @@ from supernote.server.exceptions import (
     QuotaExceeded,
     SupernoteError,
 )
-from supernote.server.services.file import FileEntity
-from supernote.server.utils.paths import generate_inner_name
+from supernote.server.keys import URL_SIGNER_KEY
+from supernote.server.utils.url_signer import UrlSigner
+
+from .fetch import (
+    InvalidFetchUrlError,
+    RemoteFetchError,
+    RemoteResourceTooLargeError,
+    fetch_public_url,
+    infer_file_name,
+    validate_fetch_url,
+)
+from .upload import (
+    MAX_UPLOAD_BYTES,
+    UPLOAD_TICKET_PREFIX,
+    UPLOAD_TOKEN_TTL_SECONDS,
+    PresignedUploadTicket,
+    commit_bytes_upload,
+    serialize_file,
+    validate_file_name,
+    validate_md5_hex,
+    validate_upload_target,
+)
 
 __all__ = ["MAX_INLINE_UPLOAD_BYTES", "async_setup_mcp"]
 
 _AUTH_ERROR_MSG = "Authentication failed. Please set a valid token in meta."
-MAX_INLINE_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MiB
+MAX_INLINE_UPLOAD_BYTES = MAX_UPLOAD_BYTES
 
 
-def _serialize_file(entity: FileEntity) -> dict[str, Any]:
-    """Serialize a `FileEntity` for MCP tool responses (stringifying 64-bit IDs)."""
-    return {
-        "file_id": str(entity.id),
-        "parent_id": str(entity.parent_id),
-        "name": entity.name,
-        "path": f"/{entity.full_path}" if entity.full_path else "/",
-        "is_folder": entity.is_folder,
-        "size": entity.size,
-        "md5": entity.md5,
-        "create_time": entity.create_time,
-        "update_time": entity.update_time,
-    }
-
-
-def _validate_file_name(file_name: str) -> str | None:
-    """Validate a single-segment filename, returning an error message if invalid."""
-    if not file_name or not file_name.strip():
-        return "file_name must be non-empty."
-    if file_name != file_name.strip():
-        return f"Invalid file_name {file_name!r}: must not have leading or trailing whitespace."
-    if "/" in file_name or "\\" in file_name or "\x00" in file_name:
-        return (
-            f"Invalid file_name {file_name!r}: "
-            "must be a single filename without path separators."
-        )
-    if file_name in (".", ".."):
-        return f"Invalid file_name {file_name!r}."
-    return None
+def _supernote_error_response(err: SupernoteError) -> dict[str, Any]:
+    """Map a domain `SupernoteError` to a standardized MCP error response dictionary."""
+    if isinstance(err, FileNotFound):
+        code = ErrorCode.NOT_FOUND
+    elif isinstance(err, InvalidPath):
+        code = ErrorCode.BAD_REQUEST
+    elif isinstance(err, FileAlreadyExists):
+        code = ErrorCode.CONFLICT
+    elif isinstance(err, QuotaExceeded):
+        code = ErrorCode.QUOTA_EXCEEDED
+    elif isinstance(err, AccessDenied):
+        code = ErrorCode.FORBIDDEN
+    else:
+        code = ErrorCode.INTERNAL_ERROR
+    return create_error_response(str(err), code).to_dict()
 
 
 def _validate_folder_path(path: str) -> str | None:
@@ -87,43 +104,20 @@ def _validate_folder_path(path: str) -> str | None:
     return None
 
 
-def _decode_content(content: str, encoding: str) -> tuple[bytes | None, str | None]:
-    """Decode inline upload content with pre-decode size bounds."""
-    normalized = encoding.strip().lower()
-    if normalized == "utf-8":
-        if len(content) > MAX_INLINE_UPLOAD_BYTES:
-            return None, f"Upload exceeds {MAX_INLINE_UPLOAD_BYTES} bytes limit."
-        raw_bytes = content.encode("utf-8")
-    elif normalized == "base64":
-        max_b64_len = (MAX_INLINE_UPLOAD_BYTES * 4 // 3) + 4
-        if len(content) > max_b64_len:
-            return None, f"Upload exceeds {MAX_INLINE_UPLOAD_BYTES} bytes limit."
-        try:
-            raw_bytes = base64.b64decode(content, validate=True)
-        except (binascii.Error, ValueError):
-            return None, "Invalid base64 content."
-    else:
-        return (
-            None,
-            f"Unsupported encoding {encoding!r}: expected 'utf-8' or 'base64'.",
-        )
-
-    if len(raw_bytes) > MAX_INLINE_UPLOAD_BYTES:
-        return None, f"Upload exceeds {MAX_INLINE_UPLOAD_BYTES} bytes limit."
-    return raw_bytes, None
-
-
 async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
-    """Register VFS browsing and document upload tools onto `registrar`."""
+    """Register VFS browsing, management, and document upload tools onto `registrar`."""
     file_service = core.file_service
     user_service = core.user_service
     blob_storage = core.blob_storage
+    coordination = core.coordination
 
-    async def _resolve_authenticated_email() -> str | None:
+    async def _resolve_authenticated_user() -> tuple[int, str] | None:
         if (user_id := get_authenticated_user_id()) is None:
             return None
         user_do = await user_service.get_user_by_id(user_id)
-        return user_do.email if user_do is not None else None
+        if user_do is None or not user_do.is_active:
+            return None
+        return user_id, user_do.email
 
     async def list_files(
         ctx: Context,
@@ -137,10 +131,11 @@ async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
             recursive: Include all nested descendants when True (default: False).
         """
         _ = ctx
-        if (email := await _resolve_authenticated_email()) is None:
+        if (auth := await _resolve_authenticated_user()) is None:
             return create_error_response(
                 _AUTH_ERROR_MSG, ErrorCode.UNAUTHORIZED
             ).to_dict()
+        _, email = auth
 
         try:
             entities = await file_service.list_folder(email, path, recursive=recursive)
@@ -154,7 +149,7 @@ async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
         return {
             "success": True,
             "path": path,
-            "items": [_serialize_file(e) for e in entities],
+            "items": [serialize_file(e) for e in entities],
         }
 
     async def upload_document(
@@ -162,95 +157,255 @@ async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
         directory_path: str,
         file_name: str,
         content: str,
-        encoding: str = "utf-8",
         overwrite: bool = False,
         cause_seq: str | None = None,
         reason: str | None = None,
     ) -> dict[str, Any]:
-        """Upload a document to Supernote cloud storage and trigger device sync.
+        """Upload a UTF-8 text or Markdown document to Supernote cloud storage and trigger device sync.
+
+        For binary files (such as PDFs or EPUBs), use `create_upload_url` and upload
+        the raw bytes via HTTP `PUT` instead.
 
         Args:
             directory_path: Existing target folder path (e.g. `"/INBOX"`, `"/DOCUMENT"`).
-            file_name: Target filename without path separators (e.g. `"brief.md"`, `"paper.pdf"`).
-            content: File content as UTF-8 text or base64-encoded bytes (up to 10 MiB).
-            encoding: Content encoding: `"utf-8"` (default) or `"base64"`.
+            file_name: Target filename without path separators (e.g. `"brief.md"`, `"notes.txt"`).
+            content: UTF-8 text content (up to 10 MiB).
             overwrite: Replace an existing file with the same name when True (default: False).
             cause_seq: Optional causal domain event sequence ID for provenance tracking.
             reason: Optional human-readable reason for uploading the file.
         """
         _ = ctx
-        if (email := await _resolve_authenticated_email()) is None:
+        if (auth := await _resolve_authenticated_user()) is None:
             return create_error_response(
                 _AUTH_ERROR_MSG, ErrorCode.UNAUTHORIZED
             ).to_dict()
+        _, email = auth
 
-        if err_msg := _validate_file_name(file_name):
+        if err_msg := validate_file_name(file_name):
             return create_error_response(err_msg, ErrorCode.BAD_REQUEST).to_dict()
 
-        raw_bytes, decode_err = _decode_content(content, encoding)
-        if decode_err is not None or raw_bytes is None:
+        if len(content) > MAX_INLINE_UPLOAD_BYTES:
             return create_error_response(
-                decode_err or "Invalid content.", ErrorCode.BAD_REQUEST
+                f"Upload exceeds {MAX_INLINE_UPLOAD_BYTES} bytes limit.",
+                ErrorCode.BAD_REQUEST,
             ).to_dict()
-
-        dir_entity = await file_service.get_file_info(email, directory_path)
-        if dir_entity is None:
+        raw_bytes = content.encode("utf-8")
+        if len(raw_bytes) > MAX_INLINE_UPLOAD_BYTES:
             return create_error_response(
-                f"Directory not found: {directory_path}", ErrorCode.NOT_FOUND
-            ).to_dict()
-        if not dir_entity.is_folder:
-            return create_error_response(
-                f"Target path is not a directory: {directory_path}",
+                f"Upload exceeds {MAX_INLINE_UPLOAD_BYTES} bytes limit.",
                 ErrorCode.BAD_REQUEST,
             ).to_dict()
 
-        target_path = (
-            f"/{dir_entity.full_path}/{file_name}"
-            if dir_entity.full_path
-            else f"/{file_name}"
-        )
-        existing = await file_service.get_file_info(email, target_path)
-        if existing is not None:
-            if existing.is_folder:
-                return create_error_response(
-                    f"Target path is an existing directory: {target_path}",
-                    ErrorCode.BAD_REQUEST,
-                ).to_dict()
-            if not overwrite:
-                return create_error_response(
-                    f"File already exists: {target_path}",
-                    ErrorCode.CONFLICT,
-                ).to_dict()
-
-        inner_name: str | None = None
         try:
-            await file_service.check_upload_apply_web(
-                email, dir_entity.id, file_name, len(raw_bytes)
+            dir_entity = await validate_upload_target(
+                file_service, email, directory_path, file_name, overwrite=overwrite
             )
-            inner_name = generate_inner_name(file_name, None)
-            md5 = hashlib.md5(raw_bytes).hexdigest()
-            await blob_storage.put(USER_DATA_BUCKET, inner_name, raw_bytes)
-            with bind_event_provenance(cause_seq=cause_seq, reason=reason):
-                entity = await file_service.upload_finish_web(
-                    user=email,
-                    directory_id=dir_entity.id,
-                    file_name=file_name,
-                    md5=md5,
-                    inner_name=inner_name,
-                    overwrite=overwrite,
-                )
-        except FileAlreadyExists as err:
-            return create_error_response(str(err), ErrorCode.CONFLICT).to_dict()
-        except QuotaExceeded as err:
-            return create_error_response(str(err), ErrorCode.QUOTA_EXCEEDED).to_dict()
+            entity = await commit_bytes_upload(
+                file_service,
+                blob_storage,
+                email=email,
+                directory_id=dir_entity.id,
+                file_name=file_name,
+                raw_bytes=raw_bytes,
+                overwrite=overwrite,
+                cause_seq=cause_seq,
+                reason=reason,
+            )
         except SupernoteError as err:
-            if inner_name is not None:
-                await file_service.cleanup_unreferenced_blobs({inner_name})
-            return create_error_response(str(err), ErrorCode.INTERNAL_ERROR).to_dict()
+            return _supernote_error_response(err)
 
         return {
             "success": True,
-            "file": _serialize_file(entity),
+            "file": serialize_file(entity),
+        }
+
+    async def create_upload_url(
+        ctx: Context,
+        directory_path: str,
+        file_name: str,
+        expected_md5: str | None = None,
+        expected_size: int | None = None,
+        overwrite: bool = False,
+        cause_seq: str | None = None,
+        reason: str | None = None,
+    ) -> dict[str, Any]:
+        """Mint a single-use presigned HTTP `PUT` URL for raw binary document uploads.
+
+        Send the raw file bytes directly with HTTP `PUT` (e.g.
+        `curl -X PUT --data-binary @paper.pdf "<upload_url>"`) without any extra
+        auth headers. On success, the HTTP `PUT` commits the file directly to VFS,
+        triggers device sync, and returns `{"success": true, "file": {...}}`.
+
+        Args:
+            directory_path: Existing target folder path (e.g. `"/INBOX"`, `"/DOCUMENT"`).
+            file_name: Target filename without path separators (e.g. `"paper.pdf"`).
+            expected_md5: Optional 32-char hex MD5 digest verified before committing.
+            expected_size: Optional exact byte length (`0..10485760`) verified before committing.
+            overwrite: Replace an existing file with the same name when True (default: False).
+            cause_seq: Optional causal domain event sequence ID for provenance tracking.
+            reason: Optional human-readable reason for uploading the file.
+        """
+        _ = ctx
+        if (auth := await _resolve_authenticated_user()) is None:
+            return create_error_response(
+                _AUTH_ERROR_MSG, ErrorCode.UNAUTHORIZED
+            ).to_dict()
+        user_id, email = auth
+
+        if err_msg := validate_file_name(file_name):
+            return create_error_response(err_msg, ErrorCode.BAD_REQUEST).to_dict()
+
+        normalized_md5, md5_err = validate_md5_hex(expected_md5)
+        if md5_err is not None:
+            return create_error_response(md5_err, ErrorCode.BAD_REQUEST).to_dict()
+
+        if expected_size is not None:
+            if isinstance(expected_size, bool) or expected_size < 0:
+                return create_error_response(
+                    "expected_size must be a non-negative integer.",
+                    ErrorCode.BAD_REQUEST,
+                ).to_dict()
+            if expected_size > MAX_UPLOAD_BYTES:
+                return create_error_response(
+                    f"expected_size exceeds {MAX_UPLOAD_BYTES} bytes limit.",
+                    ErrorCode.BAD_REQUEST,
+                ).to_dict()
+
+        try:
+            dir_entity = await validate_upload_target(
+                file_service, email, directory_path, file_name, overwrite=overwrite
+            )
+            if expected_size is not None and expected_size > 0:
+                await file_service.check_upload_apply_web(
+                    email, dir_entity.id, file_name, expected_size
+                )
+        except SupernoteError as err:
+            return _supernote_error_response(err)
+
+        upload_id = uuid.uuid4().hex
+        expires_at = (
+            datetime.datetime.now(datetime.UTC)
+            + datetime.timedelta(seconds=UPLOAD_TOKEN_TTL_SECONDS)
+        ).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        ticket = PresignedUploadTicket(
+            user_id=user_id,
+            email=email,
+            directory_id=dir_entity.id,
+            file_name=file_name,
+            actor=get_authenticated_actor(),
+            expected_md5=normalized_md5,
+            expected_size=expected_size,
+            overwrite=overwrite,
+            cause_seq=cause_seq,
+            reason=reason,
+        )
+        await coordination.set_value(
+            f"{UPLOAD_TICKET_PREFIX}{upload_id}",
+            str(ticket.to_json()),
+            ttl=UPLOAD_TOKEN_TTL_SECONDS,
+        )
+
+        url_signer: UrlSigner = core.app[URL_SIGNER_KEY]
+        signed_path = await url_signer.sign(
+            f"/api/extended/uploads/{upload_id}",
+            user=email,
+            expiration=datetime.timedelta(seconds=UPLOAD_TOKEN_TTL_SECONDS),
+            single_use=True,
+        )
+        return {
+            "success": True,
+            "upload_url": f"{core.config.base_url}{signed_path}",
+            "method": "PUT",
+            "expires_at": expires_at,
+            "max_bytes": MAX_UPLOAD_BYTES,
+        }
+
+    async def upload_from_url(
+        ctx: Context,
+        url: str,
+        directory_path: str = "/INBOX",
+        file_name: str | None = None,
+        overwrite: bool = False,
+        cause_seq: str | None = None,
+        reason: str | None = None,
+    ) -> dict[str, Any]:
+        """Download a public HTTPS document URL directly into Supernote cloud storage and trigger device sync.
+
+        Ideal for sending research papers (such as arXiv PDFs) or public EPUBs
+        straight to `/INBOX` in a single tool call without passing file bytes
+        through the model.
+
+        Args:
+            url: Public `https://` URL to download (up to 25 MiB, max 5 redirects).
+            directory_path: Existing target folder path (default: `"/INBOX"`).
+            file_name: Optional target filename without path separators. When omitted,
+                inferred from `Content-Disposition`, the final URL path, and `Content-Type`.
+            overwrite: Replace an existing file with the same name when True (default: False).
+            cause_seq: Optional causal domain event sequence ID for provenance tracking.
+            reason: Optional human-readable reason for uploading the file.
+        """
+        _ = ctx
+        if (auth := await _resolve_authenticated_user()) is None:
+            return create_error_response(
+                _AUTH_ERROR_MSG, ErrorCode.UNAUTHORIZED
+            ).to_dict()
+        _, email = auth
+
+        try:
+            validate_fetch_url(url)
+        except InvalidFetchUrlError as err:
+            return create_error_response(str(err), ErrorCode.BAD_REQUEST).to_dict()
+
+        if file_name is not None and (err_msg := validate_file_name(file_name)):
+            return create_error_response(err_msg, ErrorCode.BAD_REQUEST).to_dict()
+
+        try:
+            dir_entity = await validate_upload_target(
+                file_service, email, directory_path, file_name, overwrite=overwrite
+            )
+        except SupernoteError as err:
+            return _supernote_error_response(err)
+
+        try:
+            fetched = await fetch_public_url(url)
+        except (InvalidFetchUrlError, RemoteResourceTooLargeError) as err:
+            return create_error_response(str(err), ErrorCode.BAD_REQUEST).to_dict()
+        except RemoteFetchError as err:
+            return create_error_response(str(err), ErrorCode.INTERNAL_ERROR).to_dict()
+
+        resolved_name = file_name if file_name is not None else infer_file_name(fetched)
+        if err_msg := validate_file_name(resolved_name):
+            return create_error_response(err_msg, ErrorCode.BAD_REQUEST).to_dict()
+
+        try:
+            if file_name is None:
+                dir_entity = await validate_upload_target(
+                    file_service,
+                    email,
+                    directory_path,
+                    resolved_name,
+                    overwrite=overwrite,
+                )
+            entity = await commit_bytes_upload(
+                file_service,
+                blob_storage,
+                email=email,
+                directory_id=dir_entity.id,
+                file_name=resolved_name,
+                raw_bytes=fetched.data,
+                overwrite=overwrite,
+                cause_seq=cause_seq,
+                reason=reason,
+            )
+        except SupernoteError as err:
+            return _supernote_error_response(err)
+
+        return {
+            "success": True,
+            "file": serialize_file(entity),
+            "source_url": fetched.final_url,
+            "content_type": fetched.content_type,
         }
 
     async def create_folder(
@@ -267,10 +422,11 @@ async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
             reason: Optional human-readable reason for creating the folder.
         """
         _ = ctx
-        if (email := await _resolve_authenticated_email()) is None:
+        if (auth := await _resolve_authenticated_user()) is None:
             return create_error_response(
                 _AUTH_ERROR_MSG, ErrorCode.UNAUTHORIZED
             ).to_dict()
+        _, email = auth
 
         if err_msg := _validate_folder_path(path):
             return create_error_response(err_msg, ErrorCode.BAD_REQUEST).to_dict()
@@ -285,7 +441,7 @@ async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
 
         return {
             "success": True,
-            "folder": _serialize_file(entity),
+            "folder": serialize_file(entity),
         }
 
     async def delete_item(
@@ -305,10 +461,11 @@ async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
             reason: Optional human-readable reason for deleting the item.
         """
         _ = ctx
-        if (email := await _resolve_authenticated_email()) is None:
+        if (auth := await _resolve_authenticated_user()) is None:
             return create_error_response(
                 _AUTH_ERROR_MSG, ErrorCode.UNAUTHORIZED
             ).to_dict()
+        _, email = auth
 
         try:
             parsed_id = int(file_id)
@@ -335,10 +492,12 @@ async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
 
         return {
             "success": True,
-            "deleted": _serialize_file(entity),
+            "deleted": serialize_file(entity),
         }
 
     registrar.add_tool(list_files)
     registrar.add_tool(upload_document)
+    registrar.add_tool(upload_from_url)
+    registrar.add_tool(create_upload_url)
     registrar.add_tool(create_folder)
     registrar.add_tool(delete_item)
