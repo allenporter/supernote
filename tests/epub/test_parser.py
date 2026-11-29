@@ -6,6 +6,8 @@ from unittest.mock import patch
 
 import pytest
 
+from supernote.epub import parser as epub
+from supernote.epub.parser import read_epub_metadata
 from supernote.models.extended import (
     EpubCreatorVO,
     EpubIdentifierVO,
@@ -13,8 +15,6 @@ from supernote.models.extended import (
     EpubSpineItemVO,
     WebEpubMetadataVO,
 )
-from supernote.server.components.note_metadata import epub
-from supernote.server.components.note_metadata.epub import read_epub_metadata
 
 _NCX = """<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/"><navMap>
 <navPoint><navLabel><text>Part One</text></navLabel><content src="text/a.html"/>

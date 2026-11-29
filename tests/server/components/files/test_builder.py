@@ -8,6 +8,7 @@ import zipfile
 
 import pytest
 
+from supernote.epub import read_epub_metadata
 from supernote.notebook import load as load_notebook
 from supernote.server.components.files.builder import (
     MAX_NOTE_PAGES,
@@ -225,3 +226,15 @@ def test_build_epub_and_pdf_support_explicit_pagebreak_comment() -> None:
     assert pdf_bytes.startswith(b"%PDF-")
     # ReportLab writes `/Count 2` in the Pages dictionary for a 2-page PDF.
     assert b"/Count 2" in pdf_bytes
+
+
+def test_build_epub_round_trips_through_read_epub_metadata() -> None:
+    """EPUBs rendered from Markdown by `build_epub` parse cleanly via `read_epub_metadata`."""
+    epub_bytes = build_epub("My Brief & Notes", _SAMPLE_MARKDOWN, author="Ada")
+    metadata = read_epub_metadata(epub_bytes)
+    assert metadata.version == "3.0"
+    assert metadata.title == "My Brief & Notes"
+    assert [c.name for c in metadata.creators] == ["Ada"]
+    assert [t.title for t in metadata.toc] == ["Overview & Goals"]
+    assert len(metadata.spine) == 1
+    assert metadata.spine[0].text_length > 0

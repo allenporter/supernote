@@ -24,7 +24,7 @@ from supernote.server.db.models.note_processing import (
 from supernote.server.db.models.user import UserDO
 from supernote.server.db.session import DatabaseSessionManager
 from supernote.server.keys import BLOB_STORAGE_KEY, FILE_SERVICE_KEY, USER_SERVICE_KEY
-from tests.server.components.note_metadata.test_epub import make_epub
+from tests.epub.test_parser import make_epub
 
 HEADING_NOTE_PATH = (
     Path(__file__).parents[3]
