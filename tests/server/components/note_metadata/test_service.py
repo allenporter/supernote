@@ -21,7 +21,7 @@ from supernote.server.db.session import DatabaseSessionManager
 from supernote.server.services.blob import BlobStorage
 from supernote.server.services.file import FileService
 from supernote.server.utils.paths import get_title_png_path
-from tests.server.components.note_metadata.test_epub import make_epub
+from tests.epub.test_parser import make_epub
 
 HEADING_NOTE_PATH = (
     Path(__file__).parents[3]

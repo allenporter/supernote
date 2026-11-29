@@ -16,6 +16,7 @@ from xml.etree import ElementTree
 from aiohttp import web
 from sqlalchemy import and_, select
 
+from supernote.epub import read_epub_metadata
 from supernote.models.extended import (
     NoteLinkVO,
     NotePageMetadataVO,
@@ -48,8 +49,6 @@ from supernote.server.utils.note_content import (
     normalize_page_style_type,
 )
 from supernote.server.utils.paths import get_title_png_path
-
-from .epub import read_epub_metadata
 
 __all__ = [
     "NOTE_METADATA_SERVICE_KEY",

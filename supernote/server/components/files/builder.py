@@ -28,12 +28,9 @@ Markdown & Page Break Syntax
 
 from __future__ import annotations
 
-import datetime
 import io
 import re
-import uuid
 import xml.etree.ElementTree as ET
-import zipfile
 from dataclasses import dataclass
 from enum import StrEnum
 from html.parser import HTMLParser
@@ -56,6 +53,7 @@ from reportlab.platypus import (
     TableStyle,
 )
 
+from supernote.epub import EPUB_MEDIA_TYPE, build_epub_archive
 from supernote.notebook.author import create_notebook
 from supernote.notebook.renderer import BackgroundStyle, RenderStyle
 
@@ -71,7 +69,6 @@ __all__ = [
 ]
 
 MAX_NOTE_PAGES = 50
-_EPUB_MEDIA_TYPE = "application/epub+zip"
 _PDF_MEDIA_TYPE = "application/pdf"
 _NOTE_MEDIA_TYPE = "application/octet-stream"
 _LEADING_HEADING_RE = re.compile(r"^\s*#{1,6}[ \t]+\S")
@@ -336,109 +333,16 @@ def _assign_heading_ids(body: ET.Element) -> list[tuple[str, str]]:
 def build_epub(title: str, markdown: str, *, author: str | None = None) -> bytes:
     """Build a valid EPUB 3 archive from Markdown text."""
     doc_title, doc_author = _normalize_metadata(title, author)
-    book_id = f"urn:uuid:{uuid.uuid4()}"
-    modified = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-
     body_tree = _markdown_to_xhtml_tree(markdown)
     toc_entries = _assign_heading_ids(body_tree)
     body_xhtml = ET.tostring(body_tree, encoding="unicode", method="xml")
-
-    escaped_title = xml_escape(doc_title)
-    escaped_author = xml_escape(doc_author)
-
-    content_xhtml = (
-        '<?xml version="1.0" encoding="UTF-8"?>\n'
-        "<!DOCTYPE html>\n"
-        '<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="en">\n'
-        "<head>\n"
-        f"  <title>{escaped_title}</title>\n"
-        '  <link rel="stylesheet" type="text/css" href="style.css"/>\n'
-        "</head>\n"
-        "<body>\n"
-        f"  <h1>{escaped_title}</h1>\n"
-        f"  {body_xhtml}\n"
-        "</body>\n"
-        "</html>\n"
+    return build_epub_archive(
+        doc_title,
+        body_xhtml,
+        author=doc_author,
+        css=_EINK_CSS,
+        toc_entries=toc_entries,
     )
-
-    if toc_entries:
-        nav_items = "\n".join(
-            f'      <li><a href="content.xhtml#{anchor}">{xml_escape(text)}</a></li>'
-            for anchor, text in toc_entries
-        )
-    else:
-        nav_items = f'      <li><a href="content.xhtml">{escaped_title}</a></li>'
-
-    nav_xhtml = (
-        '<?xml version="1.0" encoding="UTF-8"?>\n'
-        "<!DOCTYPE html>\n"
-        '<html xmlns="http://www.w3.org/1999/xhtml" '
-        'xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="en">\n'
-        "<head>\n"
-        f"  <title>{escaped_title}</title>\n"
-        "</head>\n"
-        "<body>\n"
-        '  <nav epub:type="toc" id="toc">\n'
-        "    <h1>Contents</h1>\n"
-        "    <ol>\n"
-        f"{nav_items}\n"
-        "    </ol>\n"
-        "  </nav>\n"
-        "</body>\n"
-        "</html>\n"
-    )
-
-    container_xml = (
-        '<?xml version="1.0" encoding="UTF-8"?>\n'
-        '<container version="1.0" '
-        'xmlns="urn:oasis:names:tc:opendocument:xmlns:container">\n'
-        "  <rootfiles>\n"
-        '    <rootfile full-path="OEBPS/content.opf" '
-        'media-type="application/oebps-package+xml"/>\n'
-        "  </rootfiles>\n"
-        "</container>\n"
-    )
-
-    content_opf = (
-        '<?xml version="1.0" encoding="UTF-8"?>\n'
-        '<package xmlns="http://www.idpf.org/2007/opf" '
-        'unique-identifier="bookid" version="3.0">\n'
-        '  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">\n'
-        f'    <dc:identifier id="bookid">{book_id}</dc:identifier>\n'
-        f"    <dc:title>{escaped_title}</dc:title>\n"
-        f"    <dc:creator>{escaped_author}</dc:creator>\n"
-        "    <dc:language>en</dc:language>\n"
-        f'    <meta property="dcterms:modified">{modified}</meta>\n'
-        "  </metadata>\n"
-        "  <manifest>\n"
-        '    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" '
-        'properties="nav"/>\n'
-        '    <item id="content" href="content.xhtml" '
-        'media-type="application/xhtml+xml"/>\n'
-        '    <item id="css" href="style.css" media-type="text/css"/>\n'
-        "  </manifest>\n"
-        "  <spine>\n"
-        '    <itemref idref="content"/>\n'
-        "  </spine>\n"
-        "</package>\n"
-    )
-
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w") as zf:
-        # EPUB 3 requires `mimetype` as the first entry, stored uncompressed.
-        zf.writestr("mimetype", _EPUB_MEDIA_TYPE, compress_type=zipfile.ZIP_STORED)
-        zf.writestr(
-            "META-INF/container.xml", container_xml, compress_type=zipfile.ZIP_DEFLATED
-        )
-        zf.writestr(
-            "OEBPS/content.opf", content_opf, compress_type=zipfile.ZIP_DEFLATED
-        )
-        zf.writestr("OEBPS/nav.xhtml", nav_xhtml, compress_type=zipfile.ZIP_DEFLATED)
-        zf.writestr("OEBPS/style.css", _EINK_CSS, compress_type=zipfile.ZIP_DEFLATED)
-        zf.writestr(
-            "OEBPS/content.xhtml", content_xhtml, compress_type=zipfile.ZIP_DEFLATED
-        )
-    return buf.getvalue()
 
 
 def _inline_to_rml(elem: ET.Element) -> str:
@@ -741,7 +645,7 @@ def build_document(
         return BuiltDocument(
             content=build_epub(title, markdown, author=author),
             file_name=sanitize_filename(title, "epub"),
-            media_type=_EPUB_MEDIA_TYPE,
+            media_type=EPUB_MEDIA_TYPE,
         )
     if fmt == DocumentFormat.PDF:
         return BuiltDocument(
