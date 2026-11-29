@@ -834,10 +834,12 @@ class WikiCompilerWorker:
                                 await self._update_checkpoint(
                                     user_id, status="idle", last_error=None
                                 )
-                            except Exception:
+                            except Exception as err:
                                 logger.debug(
-                                    "Skipping final idle checkpoint update for user %s",
+                                    "Skipping final idle checkpoint update for user %s: %s",
                                     user_id,
+                                    err,
+                                    exc_info=True,
                                 )
                     finally:
                         if self._backfill_tasks.get(user_id) is current:
