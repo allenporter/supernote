@@ -207,6 +207,13 @@ class AiConfig(DataClassYAMLMixin):
         code_generation_options = [TO_DICT_ADD_OMIT_NONE_FLAG]  # type: ignore[list-item]
 
 
+_LEGACY_GEMINI_ROLE_FIELDS: tuple[str, ...] = (
+    "gemini_ocr_model",
+    "gemini_embedding_model",
+    "gemini_max_concurrency",
+)
+
+
 @dataclass
 class ServerConfig(DataClassYAMLMixin):
     host: str = "0.0.0.0"
@@ -487,8 +494,7 @@ class ServerConfig(DataClassYAMLMixin):
         ) or any(
             getattr(self, f.name) != f.default
             for f in fields(self)
-            if f.name
-            in ("gemini_ocr_model", "gemini_embedding_model", "gemini_max_concurrency")
+            if f.name in _LEGACY_GEMINI_ROLE_FIELDS
         ):
             self._component_sources.setdefault("ai", ComponentConfigSource.YAML)
 
@@ -646,14 +652,15 @@ class ServerConfig(DataClassYAMLMixin):
                     config._component_sources[comp_meta[0]] = ComponentConfigSource.YAML
         if "gemini_api_key" in raw_yaml_data:
             config._component_sources.setdefault("gemini", ComponentConfigSource.YAML)
-        if any(
-            k in raw_yaml_data
-            for k in (
-                "gemini_ocr_model",
-                "gemini_embedding_model",
-                "gemini_max_concurrency",
+        deprecated_yaml_keys = [
+            k for k in _LEGACY_GEMINI_ROLE_FIELDS if k in raw_yaml_data
+        ]
+        if deprecated_yaml_keys:
+            logger.warning(
+                "Deprecated config.yaml key(s) %s detected; migrating to `ai.{ocr,summary,embedding}` "
+                "for compatibility. Configure roles under `ai:` in config.yaml or in the Admin Web UI instead.",
+                ", ".join(deprecated_yaml_keys),
             )
-        ):
             config._component_sources["ai"] = ComponentConfigSource.YAML
 
         # 4. JWT Secret priority: Env > Config > Database (CoordinationService)
@@ -816,15 +823,21 @@ class ServerConfig(DataClassYAMLMixin):
             if config.ai.summary and config.ai.summary.provider == "gemini":
                 config.ai.summary.model = gemini_ocr_model
             config._component_sources["ai"] = ComponentConfigSource.ENV
-            logger.info(f"Using SUPERNOTE_GEMINI_OCR_MODEL: {config.gemini_ocr_model}")
+            logger.warning(
+                "SUPERNOTE_GEMINI_OCR_MODEL (%s) is deprecated; migrating to `ai.ocr`/`ai.summary` "
+                "for compatibility. Configure roles under `ai:` in config.yaml or in the Admin Web UI instead.",
+                config.gemini_ocr_model,
+            )
 
         if gemini_embedding_model := os.getenv("SUPERNOTE_GEMINI_EMBEDDING_MODEL"):
             config.gemini_embedding_model = gemini_embedding_model
             if config.ai.embedding and config.ai.embedding.provider == "gemini":
                 config.ai.embedding.model = gemini_embedding_model
             config._component_sources["ai"] = ComponentConfigSource.ENV
-            logger.info(
-                f"Using SUPERNOTE_GEMINI_EMBEDDING_MODEL: {config.gemini_embedding_model}"
+            logger.warning(
+                "SUPERNOTE_GEMINI_EMBEDDING_MODEL (%s) is deprecated; migrating to `ai.embedding` "
+                "for compatibility. Configure roles under `ai:` in config.yaml or in the Admin Web UI instead.",
+                config.gemini_embedding_model,
             )
 
         if gemini_max_concurrency := os.getenv("SUPERNOTE_GEMINI_MAX_CONCURRENCY"):
@@ -838,8 +851,10 @@ class ServerConfig(DataClassYAMLMixin):
                     if model_cfg and model_cfg.provider == "gemini":
                         model_cfg.max_concurrency = config.gemini_max_concurrency
                 config._component_sources["ai"] = ComponentConfigSource.ENV
-                logger.info(
-                    f"Using SUPERNOTE_GEMINI_MAX_CONCURRENCY: {config.gemini_max_concurrency}"
+                logger.warning(
+                    "SUPERNOTE_GEMINI_MAX_CONCURRENCY (%s) is deprecated; migrating to `ai.*.max_concurrency` "
+                    "for compatibility. Configure roles under `ai:` in config.yaml or in the Admin Web UI instead.",
+                    config.gemini_max_concurrency,
                 )
             except ValueError:
                 pass

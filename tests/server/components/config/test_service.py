@@ -1070,8 +1070,9 @@ async def test_ai_startup_survives_removed_provider_and_echoed_get_with_null_api
 async def test_legacy_gemini_model_yaml_pins_ai_and_partial_db_materializes_defaults(
     coordination_service: CoordinationService,
     tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Legacy `gemini_ocr_model` in YAML pins `ai` as YAML, and partial DB payloads materialize schema defaults."""
+    """Legacy `gemini_ocr_model` in YAML logs deprecation, migrates to `ai`, pins `ai` as YAML, and partial DB materializes defaults."""
     cfg_path = tmp_path / "config.yaml"
     cfg_path.write_text(
         yaml.safe_dump(
@@ -1082,9 +1083,15 @@ async def test_legacy_gemini_model_yaml_pins_ai_and_partial_db_materializes_defa
         ),
         encoding="utf-8",
     )
-    with patch.dict(os.environ, {}, clear=True):
+    with (
+        caplog.at_level("WARNING", logger="supernote.server.config"),
+        patch.dict(os.environ, {}, clear=True),
+    ):
         server_config = ServerConfig.load(str(tmp_path))
     assert server_config.component_sources["ai"] is ComponentConfigSource.YAML
+    assert server_config.ai.ocr is not None
+    assert server_config.ai.ocr.model == "gemini-2.5-pro"
+    assert "Deprecated config.yaml key(s) gemini_ocr_model" in caplog.text
 
     # Partial DB config on a schema-backed component materializes schema defaults.
     await async_save_component_config(
