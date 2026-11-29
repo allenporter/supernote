@@ -34,6 +34,10 @@ import ViewerOutlineList from '../../supernote/server/static/js/components/viewe
 import ViewerSidePanel from '../../supernote/server/static/js/components/viewer/ViewerSidePanel.js';
 import ViewerToolbar from '../../supernote/server/static/js/components/viewer/ViewerToolbar.js';
 import {
+    formatEditPolicyLabel,
+    stripDuplicateLeadingHeading,
+} from '../../supernote/server/static/js/components/WikiPanel.js';
+import {
     loadServerFeatures,
     resetServerFeatures,
 } from '../../supernote/server/static/js/composables/useServerFeatures.js';
@@ -458,6 +462,20 @@ test('ViewerOutlineList.js: records failed heading crop images', async () => {
     } finally {
         outline.unmount();
     }
+});
+
+test('WikiPanel.js: strips duplicate leading H1 and maps edit_policy labels cleanly', () => {
+    assert.equal(
+        stripDuplicateLeadingHeading('# Alex Chen\n\nIndustrial designer.', 'Alex Chen'),
+        'Industrial designer.',
+    );
+    assert.equal(
+        stripDuplicateLeadingHeading('# Different Heading\n\nBody', 'Alex Chen'),
+        '# Different Heading\n\nBody',
+    );
+    assert.equal(formatEditPolicyLabel('protected_prose'), 'Edited by you');
+    assert.equal(formatEditPolicyLabel('locked'), 'Locked');
+    assert.equal(formatEditPolicyLabel('auto'), null);
 });
 
 test('SystemPanel.js: loads read-only system components, active counts, and config summaries', async () => {

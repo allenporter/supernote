@@ -20,11 +20,41 @@ import {
     searchWikiPages,
     triggerWikiCompile,
 } from '../api/wiki.js';
+import { useModalEscape } from '../composables/useModalEscape.js';
 import { isComponentRunning } from '../composables/useServerFeatures.js';
 import { useToast } from '../composables/useToast.js';
 import { getErrorMessage } from '../utils/format.js';
 import { renderWikiMarkdown } from '../utils/markdown.js';
 import WikiDiagnosticsPanel from './WikiDiagnosticsPanel.js';
+
+/**
+ * Strip a leading `# H1` heading when it duplicates the page header title.
+ * @param {string | null | undefined} markdown
+ * @param {string | null | undefined} title
+ * @returns {string}
+ */
+export function stripDuplicateLeadingHeading(markdown, title) {
+    const body = String(markdown || '');
+    const normalizedTitle = String(title || '')
+        .trim()
+        .toLowerCase();
+    if (!body || !normalizedTitle) return body;
+    const match = body.match(/^\s*#\s+([^\n]+?)\s*(?:\r?\n|$)/);
+    if (!match) return body;
+    if (match[1].trim().toLowerCase() !== normalizedTitle) return body;
+    return body.slice(match[0].length).replace(/^\s+/, '');
+}
+
+/**
+ * Map internal `edit_policy` enum values to user-facing labels (omitting default `'auto'`).
+ * @param {string | null | undefined} policy
+ * @returns {string | null}
+ */
+export function formatEditPolicyLabel(policy) {
+    if (policy === 'protected_prose') return 'Edited by you';
+    if (policy === 'locked') return 'Locked';
+    return null;
+}
 
 const KIND_FILTERS = [
     { id: '', label: 'All' },
@@ -82,6 +112,11 @@ export default {
         const showLintPanel = ref(false);
         const showBackfillPanel = ref(false);
         const showDiagnosticsPanel = ref(false);
+        const showToolsMenu = ref(false);
+        /** @type {import('vue').Ref<HTMLElement | null>} */
+        const toolsMenuRef = ref(null);
+        /** @type {import('vue').Ref<HTMLButtonElement | null>} */
+        const toolsMenuTriggerRef = ref(null);
         const backfillBannerDismissed = ref(false);
         const stopBackfillRequested = ref(false);
         /** @type {import('vue').Ref<string[]>} */
@@ -120,7 +155,18 @@ export default {
         });
 
         const renderedBodyHtml = computed(() =>
-            activePage.value ? renderWikiMarkdown(activePage.value.body_md) : '',
+            activePage.value
+                ? renderWikiMarkdown(
+                      stripDuplicateLeadingHeading(
+                          activePage.value.body_md,
+                          activePage.value.title,
+                      ),
+                  )
+                : '',
+        );
+
+        const activePagePolicyLabel = computed(() =>
+            formatEditPolicyLabel(activePage.value?.edit_policy),
         );
 
         const backfillTotal = computed(() => status.value?.backfill_total_files ?? 0);
@@ -693,13 +739,53 @@ export default {
             },
         );
 
+        const closeToolsMenu = () => {
+            const wasInside =
+                typeof document !== 'undefined' &&
+                Boolean(toolsMenuRef.value?.contains(document.activeElement));
+            showToolsMenu.value = false;
+            if (wasInside) {
+                toolsMenuTriggerRef.value?.focus();
+            }
+        };
+
+        /**
+         * @param {FocusEvent} event
+         */
+        const handleToolsMenuFocusOut = (event) => {
+            if (!showToolsMenu.value) return;
+            const nextTarget = /** @type {Node | null} */ (event.relatedTarget);
+            if (!nextTarget || !toolsMenuRef.value?.contains(nextTarget)) {
+                showToolsMenu.value = false;
+            }
+        };
+
+        /**
+         * @param {MouseEvent} event
+         */
+        const handleDocumentClick = (event) => {
+            if (!showToolsMenu.value) return;
+            const target = /** @type {Node | null} */ (event.target);
+            if (toolsMenuRef.value && target && !toolsMenuRef.value.contains(target)) {
+                showToolsMenu.value = false;
+            }
+        };
+
+        useModalEscape(closeToolsMenu, showToolsMenu);
+
         onMounted(() => {
             loadAll(props.initialSlug);
+            if (typeof document !== 'undefined') {
+                document.addEventListener('click', handleDocumentClick, true);
+            }
         });
 
         onUnmounted(() => {
             isUnmounted = true;
             stopBackfillPoll();
+            if (typeof document !== 'undefined') {
+                document.removeEventListener('click', handleDocumentClick, true);
+            }
         });
 
         return {
@@ -728,6 +814,11 @@ export default {
             showLintPanel,
             showBackfillPanel,
             showDiagnosticsPanel,
+            showToolsMenu,
+            toolsMenuRef,
+            toolsMenuTriggerRef,
+            handleToolsMenuFocusOut,
+            activePagePolicyLabel,
             isBackfillBannerVisible,
             isServerBackfilling,
             isBackfillActive,
@@ -797,23 +888,10 @@ export default {
                         <template v-else>Compiled knowledge base from notebooks &amp; tasks</template>
                     </p>
                 </div>
-                <div class="flex flex-wrap items-center gap-2">
+                <div class="flex items-center gap-2 shrink-0">
                     <button type="button" @click="startCreate" :disabled="isDisabled || isBusy"
                         class="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50 transition-colors">
                         New Page
-                    </button>
-                    <button v-if="backfillTotal > 0 || isBackfillActive"
-                        type="button" @click="toggleBackfillPanel" :disabled="isDisabled"
-                        :class="isBackfillBannerVisible ? 'bg-slate-100 border-slate-300 text-slate-900' : 'bg-white border-stone-200 text-slate-700 hover:bg-stone-50'"
-                        class="px-3 py-1.5 rounded-lg text-xs font-medium border disabled:opacity-50 transition-colors">
-                        <template v-if="isBackfillActive">Backfilling…</template>
-                        <template v-else-if="backfillRemaining > 0">Backfill ({{ backfillRemainingPages > 0 ? backfillRemainingPages + 'p' : backfillRemaining }} left)</template>
-                        <template v-else>Backfill</template>
-                    </button>
-                    <button type="button" @click="handleRunAction('incremental')" :disabled="isDisabled || isBusy"
-                        title="Compile recent notebook and task changes since the last update"
-                        class="px-3 py-1.5 rounded-lg text-xs font-medium bg-white border border-stone-200 text-slate-700 hover:bg-stone-50 disabled:opacity-50 transition-colors">
-                        {{ runningAction === 'incremental' ? 'Updating…' : 'Update Wiki' }}
                     </button>
                     <button type="button" @click="showLintPanel = !showLintPanel" :disabled="isDisabled"
                         :class="showLintPanel ? 'bg-slate-100 border-slate-300 text-slate-900' : 'bg-white border-stone-200 text-slate-700 hover:bg-stone-50'"
@@ -821,20 +899,55 @@ export default {
                         <span>Lint</span>
                         <span v-if="lintIssues.length > 0"
                             :class="warnLintCount > 0 ? 'bg-amber-100 text-amber-800' : 'bg-stone-100 text-stone-600'"
-                            class="px-1.5 py-0.5 rounded-full text-[10px] font-semibold leading-none">
+                            class="px-1.5 py-0.5 rounded-full text-[10px] font-semibold leading-none tabular-nums">
                             {{ lintIssues.length }}
                         </span>
                     </button>
-                    <button type="button" @click="showDiagnosticsPanel = !showDiagnosticsPanel" :disabled="isDisabled"
-                        :class="showDiagnosticsPanel ? 'bg-slate-100 border-slate-300 text-slate-900' : 'bg-white border-stone-200 text-slate-700 hover:bg-stone-50'"
-                        class="px-3 py-1.5 rounded-lg text-xs font-medium border disabled:opacity-50 transition-colors">
-                        Diagnostics
-                    </button>
-                    <button type="button" @click="handleExportZip" :disabled="isDisabled || pages.length === 0"
-                        title="Download Obsidian-compatible Markdown vault (.zip)"
-                        class="px-3 py-1.5 rounded-lg text-xs font-medium bg-white border border-stone-200 text-slate-700 hover:bg-stone-50 disabled:opacity-50 transition-colors">
-                        Export .zip
-                    </button>
+
+                    <!-- Consolidated Wiki Tools Overflow Menu -->
+                    <div ref="toolsMenuRef" class="relative" @focusout="handleToolsMenuFocusOut">
+                        <button ref="toolsMenuTriggerRef" type="button"
+                            data-wiki-tools-trigger
+                            @click="showToolsMenu = !showToolsMenu"
+                            :disabled="isDisabled"
+                            :aria-expanded="showToolsMenu"
+                            aria-haspopup="menu"
+                            class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white border border-stone-200 text-slate-700 hover:bg-stone-50 disabled:opacity-50 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900">
+                            <span>Tools</span>
+                            <svg aria-hidden="true" class="w-3.5 h-3.5 text-stone-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
+                            </svg>
+                        </button>
+
+                        <div v-if="showToolsMenu" role="menu" aria-label="Wiki tools" data-wiki-tools-menu
+                            class="absolute right-0 mt-1.5 w-52 bg-white rounded-xl border border-stone-200 shadow-lg py-1.5 z-30">
+                            <button type="button" role="menuitem"
+                                @click="showToolsMenu = false; handleRunAction('incremental')"
+                                :disabled="isBusy"
+                                class="w-full px-3.5 py-2 text-left text-xs font-medium text-slate-800 hover:bg-stone-50 focus-visible:bg-stone-100 focus-visible:outline-none disabled:opacity-50 transition-colors">
+                                {{ runningAction === 'incremental' ? 'Updating Wiki…' : 'Update Wiki' }}
+                            </button>
+                            <button v-if="backfillTotal > 0 || isBackfillActive" type="button" role="menuitem"
+                                @click="showToolsMenu = false; toggleBackfillPanel()"
+                                class="w-full px-3.5 py-2 text-left text-xs font-medium text-slate-800 hover:bg-stone-50 focus-visible:bg-stone-100 focus-visible:outline-none transition-colors">
+                                <template v-if="isBackfillActive">Backfilling…</template>
+                                <template v-else-if="backfillRemaining > 0">Backfill ({{ backfillRemainingPages > 0 ? backfillRemainingPages + 'p' : backfillRemaining }} left)</template>
+                                <template v-else>Backfill Notebooks</template>
+                            </button>
+                            <button type="button" role="menuitem"
+                                @click="showToolsMenu = false; showDiagnosticsPanel = !showDiagnosticsPanel"
+                                class="w-full px-3.5 py-2 text-left text-xs font-medium text-slate-800 hover:bg-stone-50 focus-visible:bg-stone-100 focus-visible:outline-none transition-colors">
+                                {{ showDiagnosticsPanel ? 'Hide Diagnostics' : 'Diagnostics' }}
+                            </button>
+                            <div class="my-1 border-t border-stone-100"></div>
+                            <button type="button" role="menuitem"
+                                @click="showToolsMenu = false; handleExportZip()"
+                                :disabled="pages.length === 0"
+                                class="w-full px-3.5 py-2 text-left text-xs font-medium text-slate-800 hover:bg-stone-50 focus-visible:bg-stone-100 focus-visible:outline-none disabled:opacity-50 transition-colors">
+                                Export Obsidian .zip
+                            </button>
+                        </div>
+                    </div>
                 </div>
             </div>
 
@@ -1135,10 +1248,14 @@ export default {
                         class="bg-white border border-stone-200/80 rounded-xl p-5 shadow-sm space-y-4">
                         <div class="flex flex-wrap items-start justify-between gap-3 border-b border-stone-100 pb-3">
                             <div class="min-w-0">
-                                <div class="flex flex-wrap items-center gap-2">
-                                    <span class="text-[11px] font-medium px-2 py-0.5 rounded-full bg-stone-100 text-stone-700">{{ formatPageKindLabel(activePage.page_kind) }}</span>
-                                    <span class="text-[11px] text-stone-400 font-mono break-all">{{ activePage.slug }}</span>
-                                    <span class="text-[11px] text-stone-400">v{{ activePage.version }} · {{ activePage.edit_policy }}</span>
+                                <div class="flex flex-wrap items-center gap-2 text-[11px] text-stone-500">
+                                    <span class="font-medium text-stone-600">{{ formatPageKindLabel(activePage.page_kind) }}</span>
+                                    <span class="text-stone-300">·</span>
+                                    <span class="font-mono break-all" :title="'Version ' + activePage.version">{{ activePage.slug }}</span>
+                                    <template v-if="activePagePolicyLabel">
+                                        <span class="text-stone-300">·</span>
+                                        <span class="text-stone-600 font-medium" :title="'Version ' + activePage.version">{{ activePagePolicyLabel }}</span>
+                                    </template>
                                 </div>
                                 <h1 class="text-lg font-semibold text-slate-900 mt-1.5">{{ activePage.title }}</h1>
                                 <p v-if="activePage.summary" class="text-xs text-stone-500 mt-0.5">{{ activePage.summary }}</p>
