@@ -996,6 +996,77 @@ def subcommand_cloud_wiki_dry_run(args: argparse.Namespace) -> None:
     )
 
 
+async def async_cloud_ai_status(
+    as_json: bool = False,
+    verbose: bool = False,
+) -> None:
+    """Show active AI role models configured on the server."""
+    setup_logging(verbose)
+    try:
+        async with create_session() as sn:
+            status = await sn.extended.get_ai_status()
+            if as_json:
+                print(json.dumps(status.to_dict(), indent=2))
+                return
+            for label, enabled, model in (
+                ("OCR", status.ocr_enabled, status.ocr_model),
+                ("Summary", status.summary_enabled, status.summary_model),
+                ("Embedding", status.vector_search_enabled, status.embedding_model),
+                ("Text", status.text_enabled, status.text_model),
+            ):
+                state = model if enabled and model else "(disabled)"
+                print(f"{label:<10} {state}")
+    except SupernoteException as err:
+        print(f"Error: {err}")
+        sys.exit(1)
+
+
+async def async_cloud_ai_models(
+    as_json: bool = False,
+    verbose: bool = False,
+) -> None:
+    """Discover available AI models across configured providers (admin-only)."""
+    setup_logging(verbose)
+    try:
+        async with create_session() as sn:
+            resp = await sn.extended.get_ai_models()
+            if as_json:
+                print(json.dumps(resp.to_dict(), indent=2))
+                return
+            if not resp.providers:
+                print("No configured AI providers found.")
+                return
+            for provider in resp.providers:
+                caps = ", ".join(provider.capabilities) or "none"
+                print(f"{provider.name} ({provider.provider_type}) [{caps}]")
+                if provider.error:
+                    print(f"  error: {provider.error}")
+                elif not provider.models:
+                    print("  (no models returned)")
+                else:
+                    for model_id in provider.models:
+                        print(f"  - {model_id}")
+    except SupernoteException as err:
+        print(f"Error: {err}")
+        sys.exit(1)
+
+
+def subcommand_cloud_ai_status(args: argparse.Namespace) -> None:
+    """Handler for cloud ai status subcommand."""
+    _run_cloud(
+        args,
+        async_cloud_ai_status(as_json=args.json, verbose=args.verbose),
+    )
+
+
+def subcommand_cloud_ai_models(args: argparse.Namespace) -> None:
+    """Handler for cloud ai models subcommand."""
+    _run_cloud(
+        args,
+        async_cloud_ai_models(as_json=args.json, verbose=args.verbose),
+    )
+
+
 async def async_cloud_seed(
     url: str = "http://127.0.0.1:8080",
     email: str = "debug@example.com",
@@ -1484,3 +1555,37 @@ def add_parser(subparsers: Any) -> None:
         "-v", "--verbose", action="store_true", help="Enable verbose logging"
     )
     parser_wiki_dry_run.set_defaults(func=subcommand_cloud_wiki_dry_run)
+
+    # 'cloud ai' subcommand group
+    parser_ai = cloud_subparsers.add_parser(
+        "ai",
+        help="Inspect AI role status and discover available provider models",
+        parents=[auth_subparser],
+    )
+    ai_subparsers = parser_ai.add_subparsers(dest="ai_command", required=True)
+
+    parser_ai_status = ai_subparsers.add_parser(
+        "status",
+        help="Show active AI models assigned to each pipeline role",
+        parents=[auth_subparser],
+    )
+    parser_ai_status.add_argument(
+        "--json", action="store_true", help="Output raw JSON payload"
+    )
+    parser_ai_status.add_argument(
+        "-v", "--verbose", action="store_true", help="Enable verbose logging"
+    )
+    parser_ai_status.set_defaults(func=subcommand_cloud_ai_status)
+
+    parser_ai_models = ai_subparsers.add_parser(
+        "models",
+        help="Discover available models across configured AI providers (admin-only)",
+        parents=[url_subparser],
+    )
+    parser_ai_models.add_argument(
+        "--json", action="store_true", help="Output raw JSON payload"
+    )
+    parser_ai_models.add_argument(
+        "-v", "--verbose", action="store_true", help="Enable verbose logging"
+    )
+    parser_ai_models.set_defaults(func=subcommand_cloud_ai_models)
