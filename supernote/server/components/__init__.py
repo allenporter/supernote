@@ -137,6 +137,11 @@ BUILTIN_COMPONENTS: tuple[BuiltinComponentSpec, ...] = (
         config_schema_path="supernote.server.components.processor.config:ProcessorConfig",
     ),
     BuiltinComponentSpec(
+        domain="rapid_log",
+        import_path="supernote.server.components.rapid_log:RapidLogComponent",
+        default_enabled=False,
+    ),
+    BuiltinComponentSpec(
         domain="schedule",
         import_path="supernote.server.components.schedule:ScheduleComponent",
         default_enabled=True,

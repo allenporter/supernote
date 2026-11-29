@@ -1,6 +1,6 @@
 """Unit tests for the Bullet Journal Rapid Logging parser."""
 
-from supernote.server.utils.rapid_log import (
+from supernote.server.components.rapid_log import (
     RapidLogKind,
     RapidLogTaskState,
     parse_rapid_log,
