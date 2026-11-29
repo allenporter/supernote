@@ -23,7 +23,7 @@ from supernote.server.db.models.note_processing import (
 )
 from supernote.server.db.models.user import UserDO
 from supernote.server.db.session import DatabaseSessionManager
-from supernote.server.keys import BLOB_STORAGE_KEY, FILE_SERVICE_KEY, USER_SERVICE_KEY
+from supernote.server.keys import BLOB_STORAGE_KEY, FILE_SERVICE_KEY
 from tests.epub.test_parser import make_epub
 
 HEADING_NOTE_PATH = (
@@ -351,29 +351,6 @@ async def test_extended_epub_metadata_returns_404_when_blob_missing(
         "/api/extended/file/epub/metadata", json={"fileId": 9305}, headers=auth_headers
     )
     assert resp.status == 404
-
-
-async def test_extended_epub_metadata_returns_404_when_user_not_found(
-    client: TestClient,
-    auth_headers: dict[str, str],
-) -> None:
-    """Verify a missing user lookup returns 404 instead of 500."""
-    assert client.app is not None
-
-    async def missing_user(*_args: object) -> int:
-        raise ValueError("User not found")
-
-    with patch.object(client.app[USER_SERVICE_KEY], "get_user_id", missing_user):
-        resp = await client.post(
-            "/api/extended/file/epub/metadata",
-            json={"fileId": 9301},
-            headers=auth_headers,
-        )
-    assert resp.status == 404
-    assert await resp.json() == {
-        "success": False,
-        "errorMsg": "User not found",
-    }
 
 
 async def test_extended_epub_metadata_unexpected_error_returns_500(

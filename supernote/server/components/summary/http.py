@@ -75,14 +75,13 @@ from supernote.server.core import ServerCore
 from supernote.server.exceptions import InvalidInputError, SummaryNotFound
 from supernote.server.keys import (
     BLOB_STORAGE_KEY,
+    REQUEST_USER_ID_KEY,
     REQUEST_USER_KEY,
     URL_SIGNER_KEY,
-    USER_SERVICE_KEY,
 )
 from supernote.server.metrics import OSSTransferKind
 from supernote.server.routes.decorators import public_route
 from supernote.server.services.blob import BlobStorage
-from supernote.server.services.user import UserService
 from supernote.server.utils.paths import generate_inner_name
 from supernote.server.utils.url_signer import UrlSigner, get_request_base_url
 
@@ -463,20 +462,11 @@ async def handle_query_summary_id(request: web.Request) -> web.Response:
 @routes.get("/api/extended/digests")
 async def handle_list_digests(request: web.Request) -> web.Response:
     """List self-contained Digests with inline handwriting OCR transcripts."""
-    user_email = request[REQUEST_USER_KEY]
     req_dto = parse_query_dto(request, DigestListRequestDTO)
+    user_id = request[REQUEST_USER_ID_KEY]
 
-    user_service: UserService = request.app[USER_SERVICE_KEY]
     summary_service: SummaryService = request.app[SUMMARY_SERVICE_KEY]
     transcript_service: TranscriptService = request.app[TRANSCRIPT_SERVICE_KEY]
-
-    try:
-        user_id = await user_service.get_user_id(user_email)
-    except ValueError:
-        return web.json_response(
-            create_error_response("User not found").to_dict(),
-            status=HTTPStatus.NOT_FOUND,
-        )
 
     vo = await summary_service.list_digests(
         user_id,
@@ -506,7 +496,6 @@ class _DigestExportQueryDTO(DataClassJSONMixin):
 @routes.get("/api/extended/digests/export")
 async def handle_export_digests(request: web.Request) -> web.Response:
     """Export matching Digests (including handwriting OCR transcripts) as Markdown."""
-    user_email = request[REQUEST_USER_KEY]
     req_dto = parse_query_dto(request, _DigestExportQueryDTO)
 
     export_format = (req_dto.format or "markdown").strip().lower()
@@ -515,17 +504,9 @@ async def handle_export_digests(request: web.Request) -> web.Response:
             f"Unsupported export format {export_format!r}; supported formats: markdown"
         )
 
-    user_service: UserService = request.app[USER_SERVICE_KEY]
+    user_id = request[REQUEST_USER_ID_KEY]
     summary_service: SummaryService = request.app[SUMMARY_SERVICE_KEY]
     transcript_service: TranscriptService = request.app[TRANSCRIPT_SERVICE_KEY]
-
-    try:
-        user_id = await user_service.get_user_id(user_email)
-    except ValueError:
-        return web.json_response(
-            create_error_response("User not found").to_dict(),
-            status=HTTPStatus.NOT_FOUND,
-        )
 
     all_digests = []
     seen_ids: set[int] = set()

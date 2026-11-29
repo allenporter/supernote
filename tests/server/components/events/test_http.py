@@ -11,7 +11,6 @@ from supernote.client.events import EventsClient
 from supernote.client.exceptions import (
     ApiException,
     BadRequestException,
-    NotFoundException,
 )
 from supernote.client.schedule import ScheduleClient
 from supernote.models.user import UserRegisterDTO
@@ -152,17 +151,10 @@ async def test_list_events_invalid_query_params(
 async def test_list_events_error_responses(
     client: TestClient,
     events_client: EventsClient,
-    user_service: UserService,
 ) -> None:
-    """Verify user-not-found (404) and unexpected service failure (500) responses."""
+    """Verify unexpected service failure (500) responses."""
     assert client.app is not None
     event_log_service = client.app[EVENT_LOG_SERVICE_KEY]
-
-    with (
-        patch.object(user_service, "get_user_id", return_value=None),
-        pytest.raises(NotFoundException),
-    ):
-        await events_client.list_events()
 
     with (
         patch.object(

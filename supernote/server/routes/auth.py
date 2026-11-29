@@ -51,6 +51,7 @@ from supernote.server.keys import (
     FILE_SERVICE_KEY,
     RATE_LIMITER_KEY,
     REQUEST_EQUIPMENT_NO_KEY,
+    REQUEST_USER_ID_KEY,
     REQUEST_USER_KEY,
     USER_SERVICE_KEY,
 )
@@ -525,9 +526,8 @@ async def handle_login_record(request: web.Request) -> web.Response:
 @interactive_session_only
 async def handle_list_api_keys(request: web.Request) -> web.Response:
     """List active static Bearer API keys for the authenticated user."""
-    user_email = request[REQUEST_USER_KEY]
+    user_id = request[REQUEST_USER_ID_KEY]
     user_service: UserService = request.app[USER_SERVICE_KEY]
-    user_id = await user_service.get_user_id(user_email)
     keys = await user_service.list_api_keys(user_id)
     return web.json_response(ApiKeyListResponseVO(keys=keys).to_dict())
 
@@ -536,7 +536,6 @@ async def handle_list_api_keys(request: web.Request) -> web.Response:
 @interactive_session_only
 async def handle_create_api_key(request: web.Request) -> web.Response:
     """Generate and return a new static Bearer API key."""
-    user_email = request[REQUEST_USER_KEY]
     req_dto = await parse_json_dto(request, CreateApiKeyDTO)
 
     expires_at: int | None = None
@@ -550,8 +549,8 @@ async def handle_create_api_key(request: web.Request) -> web.Response:
             )
         expires_at = int(time.time()) + req_dto.expires_in_days * 86400
 
+    user_id = request[REQUEST_USER_ID_KEY]
     user_service: UserService = request.app[USER_SERVICE_KEY]
-    user_id = await user_service.get_user_id(user_email)
     try:
         raw_token, vo = await user_service.create_api_key(
             user_id, req_dto.name, expires_at=expires_at
@@ -574,10 +573,9 @@ async def handle_create_api_key(request: web.Request) -> web.Response:
 @interactive_session_only
 async def handle_delete_api_key(request: web.Request) -> web.Response:
     """Revoke an existing static Bearer API key."""
-    user_email = request[REQUEST_USER_KEY]
+    user_id = request[REQUEST_USER_ID_KEY]
     key_id = request.match_info["key_id"]
     user_service: UserService = request.app[USER_SERVICE_KEY]
-    user_id = await user_service.get_user_id(user_email)
 
     revoked = await user_service.revoke_api_key(user_id, key_id)
     if not revoked:
@@ -593,9 +591,8 @@ async def handle_delete_api_key(request: web.Request) -> web.Response:
 @interactive_session_only
 async def handle_list_oauth_grants(request: web.Request) -> web.Response:
     """List MCP OAuth clients the authenticated user has authorized."""
-    user_email = request[REQUEST_USER_KEY]
+    user_id = request[REQUEST_USER_ID_KEY]
     user_service: UserService = request.app[USER_SERVICE_KEY]
-    user_id = await user_service.get_user_id(user_email)
     grants = await user_service.list_oauth_grants(user_id)
     return web.json_response(OAuthGrantListResponseVO(grants=grants).to_dict())
 
@@ -604,10 +601,9 @@ async def handle_list_oauth_grants(request: web.Request) -> web.Response:
 @interactive_session_only
 async def handle_revoke_oauth_grant(request: web.Request) -> web.Response:
     """Disconnect an MCP OAuth client, ending its access and refresh tokens."""
-    user_email = request[REQUEST_USER_KEY]
+    user_id = request[REQUEST_USER_ID_KEY]
     grant_id = request.match_info["grant_id"]
     user_service: UserService = request.app[USER_SERVICE_KEY]
-    user_id = await user_service.get_user_id(user_email)
 
     revoked = await user_service.revoke_oauth_grant(user_id, grant_id)
     if not revoked:

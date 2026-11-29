@@ -40,5 +40,6 @@ RATE_LIMITER_KEY: web.AppKey[RateLimiter] = web.AppKey("rate_limiter")
 URL_SIGNER_KEY: web.AppKey[UrlSigner] = web.AppKey("url_signer")
 
 REQUEST_USER_KEY: web.RequestKey[str] = web.RequestKey("user")
+REQUEST_USER_ID_KEY: web.RequestKey[int] = web.RequestKey("user_id")
 REQUEST_EQUIPMENT_NO_KEY: web.RequestKey[str | None] = web.RequestKey("equipment_no")
 REQUEST_ACTOR_KEY: web.RequestKey[str] = web.RequestKey("actor")

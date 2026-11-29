@@ -43,9 +43,8 @@ from supernote.server.components.http import (
 from supernote.server.core import ServerCore
 from supernote.server.exceptions import SupernoteError
 from supernote.server.keys import (
-    REQUEST_USER_KEY,
+    REQUEST_USER_ID_KEY,
     SESSION_MANAGER_KEY,
-    USER_SERVICE_KEY,
 )
 
 from .ical_export import ICalExportService
@@ -98,9 +97,8 @@ async def create_group(request: web.Request) -> web.Response:
     if not dto.title:
         raise SupernoteError("Title required", status_code=400)
 
-    user = request[REQUEST_USER_KEY]
+    user_id = request[REQUEST_USER_ID_KEY]
     schedule_service: ScheduleService = request.app[SCHEDULE_SERVICE_KEY]
-    user_id = await request.app[USER_SERVICE_KEY].get_user_id(user)
 
     try:
         group = await schedule_service.create_group(
@@ -123,9 +121,8 @@ async def update_group(request: web.Request) -> web.Response:
     if not dto.task_list_id or not dto.title:
         raise SupernoteError("Missing required fields", status_code=400)
 
-    user = request[REQUEST_USER_KEY]
+    user_id = request[REQUEST_USER_ID_KEY]
     schedule_service: ScheduleService = request.app[SCHEDULE_SERVICE_KEY]
-    user_id = await request.app[USER_SERVICE_KEY].get_user_id(user)
 
     try:
         updated = await schedule_service.update_group(
@@ -146,9 +143,8 @@ async def delete_group(request: web.Request) -> web.Response:
     if not (group_id := request.match_info.get("taskListId")):
         raise SupernoteError("Missing taskListId", status_code=400)
 
-    user = request[REQUEST_USER_KEY]
+    user_id = request[REQUEST_USER_ID_KEY]
     schedule_service: ScheduleService = request.app[SCHEDULE_SERVICE_KEY]
-    user_id = await request.app[USER_SERVICE_KEY].get_user_id(user)
 
     if not await schedule_service.delete_group(user_id, group_id):
         raise SupernoteError("Not found", status_code=404)
@@ -161,9 +157,8 @@ async def get_group(request: web.Request) -> web.Response:
     if not (group_id := request.match_info.get("taskListId")):
         raise SupernoteError("Missing taskListId", status_code=400)
 
-    user = request[REQUEST_USER_KEY]
+    user_id = request[REQUEST_USER_ID_KEY]
     schedule_service: ScheduleService = request.app[SCHEDULE_SERVICE_KEY]
-    user_id = await request.app[USER_SERVICE_KEY].get_user_id(user)
 
     if not (group := await schedule_service.get_group(user_id, group_id)):
         raise SupernoteError("Not found", status_code=404)
@@ -187,9 +182,8 @@ async def clear_group(request: web.Request) -> web.Response:
     if not dto.task_list_id:
         raise SupernoteError("Missing taskListId", status_code=400)
 
-    user = request[REQUEST_USER_KEY]
+    user_id = request[REQUEST_USER_ID_KEY]
     schedule_service: ScheduleService = request.app[SCHEDULE_SERVICE_KEY]
-    user_id = await request.app[USER_SERVICE_KEY].get_user_id(user)
 
     await schedule_service.clear_group_tasks(user_id, dto.task_list_id)
     return web.json_response(BaseResponse(success=True).to_dict())
@@ -197,9 +191,8 @@ async def clear_group(request: web.Request) -> web.Response:
 
 @routes.post("/api/file/schedule/group/all")
 async def list_groups(request: web.Request) -> web.Response:
-    user = request[REQUEST_USER_KEY]
+    user_id = request[REQUEST_USER_ID_KEY]
     schedule_service: ScheduleService = request.app[SCHEDULE_SERVICE_KEY]
-    user_id = await request.app[USER_SERVICE_KEY].get_user_id(user)
 
     groups = await schedule_service.list_groups(user_id)
 
@@ -227,9 +220,8 @@ async def create_task(request: web.Request) -> web.Response:
     if not dto.title:
         raise SupernoteError("Title is required", status_code=400)
 
-    user = request[REQUEST_USER_KEY]
+    user_id = request[REQUEST_USER_ID_KEY]
     schedule_service: ScheduleService = request.app[SCHEDULE_SERVICE_KEY]
-    user_id = await request.app[USER_SERVICE_KEY].get_user_id(user)
 
     try:
         task = await schedule_service.create_task(
@@ -271,9 +263,8 @@ async def update_task(request: web.Request) -> web.Response:
     if not dto.task_id:
         raise SupernoteError("Missing taskId", status_code=400)
 
-    user = request[REQUEST_USER_KEY]
+    user_id = request[REQUEST_USER_ID_KEY]
     schedule_service: ScheduleService = request.app[SCHEDULE_SERVICE_KEY]
-    user_id = await request.app[USER_SERVICE_KEY].get_user_id(user)
 
     updates = _extract_task_updates(dto, raw_data=data)
     try:
@@ -295,9 +286,8 @@ async def batch_update_task_list(request: web.Request) -> web.Response:
     data = await parse_json_object(request)
     dto = parse_dict_dto(UpdateScheduleTaskListDTO, data)
 
-    user = request[REQUEST_USER_KEY]
+    user_id = request[REQUEST_USER_ID_KEY]
     schedule_service: ScheduleService = request.app[SCHEDULE_SERVICE_KEY]
-    user_id = await request.app[USER_SERVICE_KEY].get_user_id(user)
 
     raw_items = data.get("updateScheduleTaskList")
     updates_list: list[dict[str, Any]] = []
@@ -330,9 +320,8 @@ async def delete_task(request: web.Request) -> web.Response:
     if not (task_id := request.match_info.get("taskId")):
         raise SupernoteError("Missing taskId", status_code=400)
 
-    user = request[REQUEST_USER_KEY]
+    user_id = request[REQUEST_USER_ID_KEY]
     schedule_service: ScheduleService = request.app[SCHEDULE_SERVICE_KEY]
-    user_id = await request.app[USER_SERVICE_KEY].get_user_id(user)
 
     if not await schedule_service.delete_task(user_id, task_id):
         raise SupernoteError("Not found", status_code=404)
@@ -345,9 +334,8 @@ async def get_task(request: web.Request) -> web.Response:
     if not (task_id := request.match_info.get("taskId")):
         raise SupernoteError("Missing taskId", status_code=400)
 
-    user = request[REQUEST_USER_KEY]
+    user_id = request[REQUEST_USER_ID_KEY]
     schedule_service: ScheduleService = request.app[SCHEDULE_SERVICE_KEY]
-    user_id = await request.app[USER_SERVICE_KEY].get_user_id(user)
 
     if not (task := await schedule_service.get_task(user_id, task_id)):
         raise SupernoteError("Not found", status_code=404)
@@ -385,9 +373,8 @@ async def list_tasks(request: web.Request) -> web.Response:
     dto = await parse_json_dto(request, ScheduleTaskDTO, allow_empty=True)
     group_id = dto.task_list_id or None
 
-    user = request[REQUEST_USER_KEY]
+    user_id = request[REQUEST_USER_ID_KEY]
     schedule_service: ScheduleService = request.app[SCHEDULE_SERVICE_KEY]
-    user_id = await request.app[USER_SERVICE_KEY].get_user_id(user)
 
     # Capture sync_start_time before querying to prevent missing concurrent updates.
     # Note: Backdated timestamps from clock drift or offline devices can cause delta sync races;
@@ -457,9 +444,7 @@ async def get_sort(request: web.Request) -> web.Response:
 @routes.get("/api/schedule/feed.ics")
 async def get_schedule_feed_ics(request: web.Request) -> web.Response:
     """Export schedule tasks as RFC 5545 iCalendar VTODO feed (.ics)."""
-    user_email = request[REQUEST_USER_KEY]
-    user_service = request.app[USER_SERVICE_KEY]
-    user_id = await user_service.get_user_id(user_email)
+    user_id = request[REQUEST_USER_ID_KEY]
 
     task_list_id = request.query.get("taskListId") or None
 

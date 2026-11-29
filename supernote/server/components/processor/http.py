@@ -33,12 +33,8 @@ from supernote.server.components.http import (
     parse_json_object,
 )
 from supernote.server.core import ServerCore
-from supernote.server.keys import (
-    REQUEST_USER_KEY,
-    USER_SERVICE_KEY,
-)
+from supernote.server.keys import REQUEST_USER_ID_KEY
 from supernote.server.routes.decorators import require_admin
-from supernote.server.services.user import UserService
 
 from . import PROCESSOR_SERVICE_KEY
 from .service import ProcessorService
@@ -53,14 +49,8 @@ routes = web.RouteTableDef()
 @routes.get("/api/extended/system/tasks")
 async def handle_list_system_tasks(request: web.Request) -> web.Response:
     """List recent system processing tasks and live queue status for the authenticated user."""
-    user_email = request[REQUEST_USER_KEY]
-    user_service: UserService = request.app[USER_SERVICE_KEY]
+    user_id = request[REQUEST_USER_ID_KEY]
     processor_service: ProcessorService = request.app[PROCESSOR_SERVICE_KEY]
-
-    if not (user_id := await user_service.get_user_id(user_email)):
-        return web.json_response(
-            create_error_response("User not found").to_dict(), status=404
-        )
 
     task_vos, in_flight_ids = await processor_service.list_user_system_task_vos(
         user_id=user_id
@@ -79,16 +69,9 @@ async def handle_list_system_tasks(request: web.Request) -> web.Response:
 @routes.post("/api/extended/system/tasks/retry")
 async def handle_retry_system_tasks(request: web.Request) -> web.Response:
     """Clear failed task checkpoints for the authenticated user (or a specific file) and re-enqueue."""
-    user_email = request[REQUEST_USER_KEY]
     req_dto = await parse_json_dto(request, RetrySystemTasksDTO, allow_empty=True)
-
-    user_service: UserService = request.app[USER_SERVICE_KEY]
+    user_id = request[REQUEST_USER_ID_KEY]
     processor_service: ProcessorService = request.app[PROCESSOR_SERVICE_KEY]
-
-    if not (user_id := await user_service.get_user_id(user_email)):
-        return web.json_response(
-            create_error_response("User not found").to_dict(), status=404
-        )
 
     retried_ids = await processor_service.retry_failed_tasks(
         user_id=user_id,
@@ -100,16 +83,9 @@ async def handle_retry_system_tasks(request: web.Request) -> web.Response:
 @routes.post("/api/extended/file/processing/status")
 async def handle_file_processing_status(request: web.Request) -> web.Response:
     """Return aggregated processing status for a list of files."""
-    user_email = request[REQUEST_USER_KEY]
     req_dto = await parse_json_dto(request, FileProcessingStatusDTO)
-
-    user_service: UserService = request.app[USER_SERVICE_KEY]
+    user_id = request[REQUEST_USER_ID_KEY]
     processor_service: ProcessorService = request.app[PROCESSOR_SERVICE_KEY]
-
-    if not (user_id := await user_service.get_user_id(user_email)):
-        return web.json_response(
-            create_error_response("User not found").to_dict(), status=404
-        )
 
     statuses = await processor_service.get_file_processing_statuses(
         user_id=user_id,

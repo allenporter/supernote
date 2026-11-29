@@ -1165,9 +1165,8 @@ async def test_extended_note_metadata_invalid_dto_and_errors(
     client: TestClient,
     auth_headers: dict[str, str],
     extended_client: ExtendedClient,
-    user_service: UserService,
 ) -> None:
-    """Verify POST /api/extended/file/note/metadata handles invalid payloads, missing user, and service errors."""
+    """Verify POST /api/extended/file/note/metadata handles invalid payloads and service errors."""
     assert client.app is not None
     bad_resp = await client.post(
         "/api/extended/file/note/metadata",
@@ -1175,14 +1174,6 @@ async def test_extended_note_metadata_invalid_dto_and_errors(
         headers=auth_headers,
     )
     assert bad_resp.status == 400
-
-    with (
-        patch.object(
-            user_service, "get_user_id", side_effect=ValueError("User not found")
-        ),
-        pytest.raises(ApiException, match="404"),
-    ):
-        await extended_client.get_note_metadata(file_id=101)
 
     with (
         patch.object(

@@ -141,9 +141,8 @@ async def test_transcript_route_invalid_dto_and_errors(
     client: TestClient,
     auth_headers: dict[str, str],
     extended_client: ExtendedClient,
-    user_service: UserService,
 ) -> None:
-    """Verify POST /api/extended/transcript handles 400, 404, and 500 error paths."""
+    """Verify POST /api/extended/transcript handles 400 and 500 error paths."""
     assert client.app is not None
 
     bad_resp = await client.post(
@@ -152,12 +151,6 @@ async def test_transcript_route_invalid_dto_and_errors(
         headers=auth_headers,
     )
     assert bad_resp.status == 400
-
-    with (
-        patch.object(user_service, "get_user_id", return_value=None),
-        pytest.raises(NotFoundException),
-    ):
-        await extended_client.get_transcript(file_id=101)
 
     with (
         patch.object(

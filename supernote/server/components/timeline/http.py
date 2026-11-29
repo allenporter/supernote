@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from aiohttp import web
 
-from supernote.models.base import create_error_response
 from supernote.models.timeline import TimelineDaysRequestDTO, TimelinePagesRequestDTO
 from supernote.server.components.http import HttpRegistrar, parse_json_dto
 from supernote.server.constants import CACHE_BUCKET
@@ -17,12 +16,11 @@ from supernote.server.core import ServerCore
 from supernote.server.keys import (
     BLOB_STORAGE_KEY,
     COMPONENT_LOADER_KEY,
+    REQUEST_USER_ID_KEY,
     REQUEST_USER_KEY,
     URL_SIGNER_KEY,
-    USER_SERVICE_KEY,
 )
 from supernote.server.services.blob import BlobStorage
-from supernote.server.services.user import UserService
 from supernote.server.utils.paths import get_page_png_path
 from supernote.server.utils.url_signer import UrlSigner, get_request_base_url
 
@@ -36,26 +34,12 @@ __all__ = [
 routes = web.RouteTableDef()
 
 
-async def _resolve_user_id(request: web.Request) -> tuple[str, int] | web.Response:
-    user_email: str = request[REQUEST_USER_KEY]
-    user_service: UserService = request.app[USER_SERVICE_KEY]
-    try:
-        return user_email, await user_service.get_user_id(user_email)
-    except ValueError:
-        return web.json_response(
-            create_error_response("User not found").to_dict(), status=404
-        )
-
-
 @routes.post("/api/extended/timeline/pages")
 async def handle_timeline_pages(request: web.Request) -> web.Response:
     """Return paginated page activity across all active notebooks."""
     req_dto = await parse_json_dto(request, TimelinePagesRequestDTO)
-
-    resolved_user = await _resolve_user_id(request)
-    if isinstance(resolved_user, web.Response):
-        return resolved_user
-    user_email, user_id = resolved_user
+    user_email = request[REQUEST_USER_KEY]
+    user_id = request[REQUEST_USER_ID_KEY]
 
     timeline_service: TimelineService = request.app[TIMELINE_SERVICE_KEY]
     include_summaries = request.app[COMPONENT_LOADER_KEY].get("summary") is not None
@@ -89,11 +73,7 @@ async def handle_timeline_pages(request: web.Request) -> web.Response:
 async def handle_timeline_days(request: web.Request) -> web.Response:
     """Return per-day activity counts for calendar navigation."""
     req_dto = await parse_json_dto(request, TimelineDaysRequestDTO)
-
-    resolved_user = await _resolve_user_id(request)
-    if isinstance(resolved_user, web.Response):
-        return resolved_user
-    _, user_id = resolved_user
+    user_id = request[REQUEST_USER_ID_KEY]
 
     timeline_service: TimelineService = request.app[TIMELINE_SERVICE_KEY]
     include_summaries = request.app[COMPONENT_LOADER_KEY].get("summary") is not None
