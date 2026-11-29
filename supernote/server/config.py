@@ -829,24 +829,28 @@ class ServerConfig(DataClassYAMLMixin):
 
         if gemini_ocr_model := os.getenv("SUPERNOTE_GEMINI_OCR_MODEL"):
             config.gemini_ocr_model = gemini_ocr_model
-            if config.ai.ocr and config.ai.ocr.provider == "gemini":
-                config.ai.ocr.model = gemini_ocr_model
-            if config.ai.summary and config.ai.summary.provider == "gemini":
-                config.ai.summary.model = gemini_ocr_model
-            config._component_sources["ai"] = ComponentConfigSource.ENV
             ai_fields = config._component_field_sources.setdefault("ai", {})
-            ai_fields["ocr"] = ComponentConfigSource.ENV
-            ai_fields["summary"] = ComponentConfigSource.ENV
+            for role_name, model_cfg in (
+                ("ocr", config.ai.ocr),
+                ("summary", config.ai.summary),
+            ):
+                if model_cfg and model_cfg.provider == "gemini":
+                    model_cfg.model = gemini_ocr_model
+                    ai_fields[role_name] = ComponentConfigSource.ENV
+                elif model_cfg is None and config.gemini_api_key:
+                    ai_fields[role_name] = ComponentConfigSource.ENV
+            config._component_sources["ai"] = ComponentConfigSource.ENV
             logger.info(f"Using SUPERNOTE_GEMINI_OCR_MODEL: {config.gemini_ocr_model}")
 
         if gemini_embedding_model := os.getenv("SUPERNOTE_GEMINI_EMBEDDING_MODEL"):
             config.gemini_embedding_model = gemini_embedding_model
+            ai_fields = config._component_field_sources.setdefault("ai", {})
             if config.ai.embedding and config.ai.embedding.provider == "gemini":
                 config.ai.embedding.model = gemini_embedding_model
+                ai_fields["embedding"] = ComponentConfigSource.ENV
+            elif config.ai.embedding is None and config.gemini_api_key:
+                ai_fields["embedding"] = ComponentConfigSource.ENV
             config._component_sources["ai"] = ComponentConfigSource.ENV
-            config._component_field_sources.setdefault("ai", {})["embedding"] = (
-                ComponentConfigSource.ENV
-            )
             logger.info(
                 f"Using SUPERNOTE_GEMINI_EMBEDDING_MODEL: {config.gemini_embedding_model}"
             )

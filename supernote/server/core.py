@@ -37,6 +37,7 @@ __all__ = [
     "ComponentLoader",
     "DependencyCycleError",
     "DuplicateComponentError",
+    "LiveConfigurable",
     "MissingDependencyError",
     "PlatformHost",
     "ServerCore",
@@ -133,6 +134,17 @@ class PlatformHost(Protocol):
 
     async def async_finalize_platforms(self, core: ServerCore) -> None:
         """Apply or finalize all platform registrations after loading completes."""
+        ...
+
+
+@runtime_checkable
+class LiveConfigurable(Protocol):
+    """Optional protocol for running components that apply config updates in place."""
+
+    async def async_update_config(
+        self, core: ServerCore, config: Mapping[str, Any]
+    ) -> None:
+        """Validate and apply ``config`` without tearing down the component."""
         ...
 
 

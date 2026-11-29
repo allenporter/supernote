@@ -34,7 +34,12 @@ from supernote.server.components import (
     load_component_from_spec,
 )
 from supernote.server.config import ServerConfig
-from supernote.server.core import ComponentError, ComponentLoader, ServerCore
+from supernote.server.core import (
+    ComponentError,
+    ComponentLoader,
+    LiveConfigurable,
+    ServerCore,
+)
 from supernote.server.exceptions import (
     InvalidInputError,
     SupernoteError,
@@ -66,9 +71,6 @@ _AI_PROVIDER_DOMAINS: frozenset[str] = frozenset(
 _PROTECTED_DYNAMIC_DOMAINS: frozenset[str] = frozenset(
     {"config", "fake_ai", "http", "web_ui"}
 )
-# Components that track per-field static provenance (`env`/`yaml`) so unpinned fields
-# remain dynamically editable in the database even when other fields are static.
-_GRANULAR_CONFIG_DOMAINS: frozenset[str] = frozenset({"ai"})
 _SECRET_FIELD_NAMES: frozenset[str] = frozenset({"api_key", "secret"})
 _REDACTED_SECRET = "***"
 _SOURCE_PRIORITY: dict[ComponentConfigSource, int] = {
@@ -91,7 +93,7 @@ def _highest_source(
 
 
 def _redact_secrets(value: Any) -> Any:
-    """Return a deep copy of ``value`` with secret string fields replaced by ``'***'``."""
+    """Return a copy of ``value`` with secret string fields replaced by ``'***'``."""
     if isinstance(value, Mapping):
         return {
             k: (
@@ -103,29 +105,51 @@ def _redact_secrets(value: Any) -> Any:
         }
     if isinstance(value, list):
         return [_redact_secrets(item) for item in value]
-    return copy.deepcopy(value)
+    return value
+
+
+def _list_item_identity(item: Any) -> tuple[str, str | None] | None:
+    """Return a stable identity key for list-of-mapping entries (e.g. webhook endpoints)."""
+    if not isinstance(item, Mapping):
+        return None
+    url = item.get("url")
+    if not isinstance(url, str) or not url:
+        return None
+    user = item.get("user")
+    return (url, user if isinstance(user, str) else None)
 
 
 def _restore_redacted_secrets(incoming: Any, existing: Any) -> Any:
-    """Replace ``'***'`` secret placeholders in ``incoming`` with the current values from ``existing``."""
+    """Replace ``'***'`` secret placeholders in ``incoming`` with matching values from ``existing``."""
     if isinstance(incoming, Mapping):
         existing_map = existing if isinstance(existing, Mapping) else {}
         result: dict[str, Any] = {}
         for k, v in incoming.items():
-            if k in _SECRET_FIELD_NAMES and v == _REDACTED_SECRET and k in existing_map:
-                result[k] = copy.deepcopy(existing_map[k])
+            if k in _SECRET_FIELD_NAMES and v == _REDACTED_SECRET:
+                existing_val = existing_map.get(k)
+                if not isinstance(existing_val, str) or not existing_val:
+                    raise InvalidInputError(
+                        f"Cannot preserve redacted placeholder for secret field {k!r} with no existing value."
+                    )
+                result[k] = existing_val
             else:
                 result[k] = _restore_redacted_secrets(v, existing_map.get(k))
         return result
     if isinstance(incoming, list):
         existing_list = existing if isinstance(existing, list) else []
-        return [
-            _restore_redacted_secrets(
-                item, existing_list[idx] if idx < len(existing_list) else None
-            )
-            for idx, item in enumerate(incoming)
-        ]
-    return copy.deepcopy(incoming)
+        by_identity: dict[tuple[str, str | None], list[Mapping[str, Any]]] = {}
+        for existing_item in existing_list:
+            ident = _list_item_identity(existing_item)
+            if ident is not None:
+                by_identity.setdefault(ident, []).append(existing_item)
+        restored_list: list[Any] = []
+        for item in incoming:
+            ident = _list_item_identity(item)
+            matches = by_identity.get(ident, []) if ident is not None else []
+            matched_existing = matches[0] if len(matches) == 1 else None
+            restored_list.append(_restore_redacted_secrets(item, matched_existing))
+        return restored_list
+    return incoming
 
 
 class ConfigurationConflictError(SupernoteError):
@@ -373,7 +397,7 @@ async def async_resolve_component_configs(
         domain = spec.domain
         static_cfg = copy.deepcopy(static_configs.get(domain, {}))
         static_source = static_sources.get(domain)
-        is_granular = domain in _GRANULAR_CONFIG_DOMAINS
+        is_granular = spec.granular_config
 
         if not is_granular and static_source is not None and static_source.is_static:
             enabled = is_component_enabled(spec, static_cfg)
@@ -522,7 +546,7 @@ class ConfigService:
         entry: ResolvedComponentConfig,
     ) -> ComponentStatusVO:
         running = self._loader.is_running(spec.domain)
-        if spec.domain in _GRANULAR_CONFIG_DOMAINS:
+        if spec.granular_config:
             enabled_src = entry.field_sources.get(
                 "enabled", ComponentConfigSource.DEFAULT
             )
@@ -541,7 +565,7 @@ class ConfigService:
             read_only=read_only,
             runtime_configurable=spec.runtime_configurable,
             restart_required=(entry.enabled != running),
-            config=_redact_secrets(dict(entry.config)),
+            config=_redact_secrets(entry.config),
             fields=extract_component_field_specs(spec),
             field_sources=dict(entry.field_sources),
         )
@@ -605,25 +629,14 @@ class ConfigService:
         async with self._update_lock:
             resolved = await self.resolve_all()
             current_entry = resolved[domain]
-            restored_updates: dict[str, Any] = _restore_redacted_secrets(
-                dict(updates), current_entry.config
-            )
-            if domain in _GRANULAR_CONFIG_DOMAINS:
-                for key, new_val in restored_updates.items():
-                    field_src = current_entry.field_sources.get(key)
-                    if (
-                        field_src is not None
-                        and field_src.is_static
-                        and new_val != current_entry.config.get(key)
-                    ):
-                        raise ConfigurationConflictError(
-                            f"Field '{key}' of component '{domain}' is managed by {field_src} configuration and is read-only."
-                        )
-            elif current_entry.source.is_static:
+            if not spec.granular_config and current_entry.source.is_static:
                 raise ConfigurationConflictError(
                     f"Component '{domain}' is managed by {current_entry.source} configuration and is read-only."
                 )
 
+            restored_updates: dict[str, Any] = _restore_redacted_secrets(
+                updates, current_entry.config
+            )
             merged_config: dict[str, Any] = {
                 **current_entry.config,
                 **restored_updates,
@@ -665,11 +678,33 @@ class ConfigService:
                         f"Invalid configuration for component '{domain}': {err}"
                     ) from err
 
+            if spec.granular_config:
+                for key in restored_updates:
+                    field_src = current_entry.field_sources.get(key)
+                    if (
+                        field_src is not None
+                        and field_src.is_static
+                        and merged_config.get(key) != current_entry.config.get(key)
+                    ):
+                        raise ConfigurationConflictError(
+                            f"Field '{key}' of component '{domain}' is managed by {field_src} configuration and is read-only."
+                        )
+                if (
+                    domain == "ai"
+                    and "providers" in restored_updates
+                    and merged_config.get("providers")
+                    != current_entry.config.get("providers")
+                ):
+                    raise InvalidInputError(
+                        "AI providers must be configured in config.yaml or environment variables."
+                    )
+
             merged_config["enabled"] = is_component_enabled(spec, merged_config)
             self._validate_dependency_graph(
                 domain, bool(merged_config["enabled"]), resolved
             )
 
+            live_updated_comp: LiveConfigurable | None = None
             if spec.runtime_configurable:
                 was_running = self._loader.is_running(domain)
                 comp_instance = load_component_from_spec(spec)
@@ -693,16 +728,18 @@ class ConfigService:
                     ) from err
             elif merged_config["enabled"] and self._loader.is_running(domain):
                 existing_comp = self._loader.get(domain)
-                update_fn = getattr(existing_comp, "async_update_config", None)
-                if callable(update_fn):
+                if isinstance(existing_comp, LiveConfigurable):
                     try:
-                        await update_fn(self._core, merged_config)
+                        await existing_comp.async_update_config(
+                            self._core, merged_config
+                        )
                     except (ValueError, TypeError) as err:
                         raise InvalidInputError(
                             f"Failed to reconfigure component '{domain}': {err}"
                         ) from err
+                    live_updated_comp = existing_comp
 
-            if domain in _GRANULAR_CONFIG_DOMAINS:
+            if spec.granular_config:
                 updated_field_sources = dict(current_entry.field_sources)
                 for key in restored_updates:
                     field_src = current_entry.field_sources.get(key)
@@ -716,14 +753,22 @@ class ConfigService:
                 overall_source = _highest_source(
                     current_entry.source,
                     *updated_field_sources.values(),
-                    ComponentConfigSource.DATABASE,
                 )
             else:
                 updated_field_sources = {}
                 db_payload = merged_config
                 overall_source = ComponentConfigSource.DATABASE
 
-            await async_save_component_config(self._coordination, domain, db_payload)
+            try:
+                await async_save_component_config(
+                    self._coordination, domain, db_payload
+                )
+            except Exception:
+                if live_updated_comp is not None:
+                    await live_updated_comp.async_update_config(
+                        self._core, current_entry.config
+                    )
+                raise
             updated_entry = ResolvedComponentConfig(
                 domain=domain,
                 config=merged_config,

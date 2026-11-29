@@ -306,7 +306,8 @@ class WikiCompilerWorker:
             await self._mark_deleted_sources_from_events(user_id, page.events)
             max_seq = page.events[-1].seq
 
-            if self._text_model is None:
+            text_model = self._text_model
+            if text_model is None:
                 issues = await self._wiki_service.run_structural_lint(user_id)
                 await self._update_checkpoint(
                     user_id,
@@ -345,7 +346,7 @@ class WikiCompilerWorker:
 
             # Execute LLM HTTP call strictly outside any open SQLite session.
             try:
-                raw_plan = await self._text_model.generate_json(
+                raw_plan = await text_model.generate_json(
                     built.prompt,
                     response_schema=get_compile_json_schema(),
                     schema_name="wiki_compile_plan",
@@ -396,7 +397,8 @@ class WikiCompilerWorker:
     ) -> WikiCompileResult:
         """Compile existing `.note` OCR transcripts newest-first in bounded chunks."""
         async with self._lock_for_user(user_id):
-            if self._text_model is None:
+            text_model = self._text_model
+            if text_model is None:
                 await self._update_checkpoint(
                     user_id,
                     status="paused",
@@ -457,7 +459,7 @@ class WikiCompilerWorker:
                     max_pages_per_batch=backfill_page_budget,
                 )
                 try:
-                    raw_plan = await self._text_model.generate_json(
+                    raw_plan = await text_model.generate_json(
                         built.prompt,
                         response_schema=get_compile_json_schema(),
                         schema_name="wiki_compile_plan",
@@ -546,7 +548,8 @@ class WikiCompilerWorker:
         max_pages: int = 8,
     ) -> WikiDryRunResponseVO:
         """Run the production compile pipeline read-only on a page slice for live debugging."""
-        if self._text_model is None:
+        text_model = self._text_model
+        if text_model is None:
             raise AIError("Text generation model not configured")
 
         t0 = time.monotonic()
@@ -570,7 +573,7 @@ class WikiCompilerWorker:
             linked_context=linked_context,
             max_pages_per_batch=page_budget,
         )
-        raw_plan = await self._text_model.generate_json(
+        raw_plan = await text_model.generate_json(
             built.prompt,
             response_schema=get_compile_json_schema(),
             schema_name="wiki_compile_plan",
@@ -903,7 +906,8 @@ class WikiCompilerWorker:
         """Run deterministic structural lint plus optional LLM semantic contradiction/alias audit."""
         async with self._lock_for_user(user_id):
             await self._wiki_service.run_structural_lint(user_id)
-            if self._text_model is None:
+            text_model = self._text_model
+            if text_model is None:
                 return await self._wiki_service.list_lint_issues(user_id, status="open")
 
             pages = await self._wiki_service.list_pages(user_id, limit=50)
@@ -913,7 +917,7 @@ class WikiCompilerWorker:
             tasks = await self._source_service.list_task_snapshots(user_id, limit=50)
             prompt = build_lint_prompt(pages, tasks)
             try:
-                raw_report = await self._text_model.generate_json(
+                raw_report = await text_model.generate_json(
                     prompt,
                     response_schema=get_lint_json_schema(),
                     schema_name="wiki_lint_report",

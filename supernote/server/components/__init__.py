@@ -42,6 +42,8 @@ class BuiltinComponentSpec:
     """Optional dotted `module:ClassName` path for the component's typed config dataclass."""
     runtime_configurable: bool = False
     """Whether the component can be dynamically reconfigured at runtime without restarting the server."""
+    granular_config: bool = False
+    """Whether the component tracks per-field static provenance so unpinned fields remain editable."""
 
 
 BUILTIN_COMPONENTS: tuple[BuiltinComponentSpec, ...] = (
@@ -50,6 +52,7 @@ BUILTIN_COMPONENTS: tuple[BuiltinComponentSpec, ...] = (
         import_path="supernote.server.components.ai:AiComponent",
         default_enabled=True,
         config_schema_path="supernote.server.components.ai.config:AiComponentConfig",
+        granular_config=True,
     ),
     BuiltinComponentSpec(
         domain="apple",

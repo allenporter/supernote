@@ -44,7 +44,7 @@ from supernote.server.ai.models.text import (
 )
 from supernote.server.core import ServerCore
 from supernote.server.events import Event
-from supernote.server.utils.prompt_loader import PROMPT_LOADER
+from supernote.server.utils.prompt_loader import PROMPT_LOADER, RESOURCES_DIR
 
 from .config import AiComponentConfig
 
@@ -263,21 +263,56 @@ class AiRegistrar:
             max_concurrency=model_cfg.max_concurrency,
         )
 
+    def resolve_models(
+        self,
+        config: AiComponentConfig,
+        *,
+        strict: bool = False,
+    ) -> AiModelsUpdatedEvent:
+        """Instantiate all configured AI role models; raise `ValueError` if ``strict`` and a configured provider is unavailable."""
+        ocr_model = self.create_ocr_model(config)
+        summary_model = self.create_summary_model(config)
+        embedding_model = self.create_embedding_model(config)
+        text_model = self.create_text_model(config)
+        if strict:
+            for role_name, role_cfg, resolved_model in (
+                ("OCR", config.ocr, ocr_model),
+                ("summary", config.summary, summary_model),
+                ("embedding", config.embedding, embedding_model),
+                ("text", config.text, text_model),
+            ):
+                if role_cfg is not None and resolved_model is None:
+                    raise ValueError(
+                        f"Provider {role_cfg.provider!r} is not configured for "
+                        f"{role_name} model {role_cfg.model!r}"
+                    )
+        return AiModelsUpdatedEvent(
+            ocr_model=ocr_model,
+            summary_model=summary_model,
+            embedding_model=embedding_model,
+            text_model=text_model,
+        )
+
+    def bind_to_app(
+        self,
+        app: web.Application,
+        models: AiModelsUpdatedEvent,
+    ) -> None:
+        """Bind resolved AI role models onto ``app``."""
+        app[OCR_MODEL_KEY] = models.ocr_model
+        app[SUMMARY_MODEL_KEY] = models.summary_model
+        app[EMBEDDING_MODEL_KEY] = models.embedding_model
+        app[TEXT_MODEL_KEY] = models.text_model
+
     def apply_to_app(
         self,
         app: web.Application,
         config: AiComponentConfig,
     ) -> tuple[OcrModel | None, SummaryModel | None, EmbeddingModel | None]:
         """Instantiate configured AI models and bind them onto ``app``."""
-        ocr_model = self.create_ocr_model(config)
-        summary_model = self.create_summary_model(config)
-        embedding_model = self.create_embedding_model(config)
-        text_model = self.create_text_model(config)
-        app[OCR_MODEL_KEY] = ocr_model
-        app[SUMMARY_MODEL_KEY] = summary_model
-        app[EMBEDDING_MODEL_KEY] = embedding_model
-        app[TEXT_MODEL_KEY] = text_model
-        return ocr_model, summary_model, embedding_model
+        models = self.resolve_models(config)
+        self.bind_to_app(app, models)
+        return models.ocr_model, models.summary_model, models.embedding_model
 
 
 class AiComponent:
@@ -318,42 +353,18 @@ class AiComponent:
         """Live-reconfigure AI role models in place without tearing down hosted platforms."""
         new_config = AiComponentConfig.from_dict(dict(config))
         registrar = self.get_platform_registrar()
-        ocr_model = registrar.create_ocr_model(new_config)
-        summary_model = registrar.create_summary_model(new_config)
-        embedding_model = registrar.create_embedding_model(new_config)
-        text_model = registrar.create_text_model(new_config)
+        models = registrar.resolve_models(new_config, strict=True)
 
-        for role_name, role_cfg, resolved_model in (
-            ("OCR", new_config.ocr, ocr_model),
-            ("summary", new_config.summary, summary_model),
-            ("embedding", new_config.embedding, embedding_model),
-            ("text", new_config.text, text_model),
-        ):
-            if role_cfg is not None and resolved_model is None:
-                raise ValueError(
-                    f"Provider {role_cfg.provider!r} is not configured for "
-                    f"{role_name} model {role_cfg.model!r}"
-                )
-
-        if (
-            new_config.prompts_dir
-            and new_config.prompts_dir != self._config.prompts_dir
-        ):
-            PROMPT_LOADER.configure(Path(new_config.prompts_dir))
-
-        core.app[OCR_MODEL_KEY] = ocr_model
-        core.app[SUMMARY_MODEL_KEY] = summary_model
-        core.app[EMBEDDING_MODEL_KEY] = embedding_model
-        core.app[TEXT_MODEL_KEY] = text_model
-        self._config = new_config
-        await core.event_bus.publish(
-            AiModelsUpdatedEvent(
-                ocr_model=ocr_model,
-                summary_model=summary_model,
-                embedding_model=embedding_model,
-                text_model=text_model,
+        if new_config.prompts_dir != self._config.prompts_dir:
+            PROMPT_LOADER.configure(
+                Path(new_config.prompts_dir)
+                if new_config.prompts_dir
+                else RESOURCES_DIR
             )
-        )
+
+        registrar.bind_to_app(core.app, models)
+        self._config = new_config
+        await core.event_bus.publish(models)
 
     async def async_start(self, core: ServerCore) -> None:
         """No-op; AI model clients are invoked on demand by workers and services."""
