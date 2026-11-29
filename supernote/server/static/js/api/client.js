@@ -185,9 +185,10 @@ export async function storePasswordCredential(email, password) {
  * Secure challenge-response login flow.
  * @param {string} email
  * @param {string} password
+ * @param {{ rememberMe?: boolean }} [options]
  * @returns {Promise<void>}
  */
-export async function login(email, password) {
+export async function login(email, password, { rememberMe = false } = {}) {
     // Pre-check / wakeup token endpoint (mirrors the CLI client session flow
     // before starting the challenge-response handshake).
     await fetch('/api/user/query/token', { method: 'POST', body: '{}' }).catch(() => null);
@@ -214,6 +215,7 @@ export async function login(email, password) {
                 timestamp,
                 loginMethod: '2', // Email
                 equipment: 1, // WEB
+                ...(rememberMe ? { rememberMe: true } : {}),
             },
             requireAuth: false,
             reloadOnUnauthorized: false,
@@ -229,7 +231,7 @@ export async function login(email, password) {
     if (!loginData?.success || !loginData.token) {
         throw new Error(loginData?.errorMsg || 'Invalid credentials');
     }
-    setToken(loginData.token);
+    setToken(loginData.token, { persist: Boolean(rememberMe) });
     void storePasswordCredential(email, password);
 }
 

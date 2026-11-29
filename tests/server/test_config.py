@@ -32,6 +32,8 @@ def test_server_config_defaults(tmp_path: Path) -> None:
     assert config.port == 8080
     assert config.storage_dir == "storage"
     assert config.auth.secret_key == ""
+    assert config.auth.expiration_hours == 24
+    assert config.auth.remember_me_expiration_hours == 720
     assert not (config_dir / "config.yaml").exists()
 
 
@@ -67,12 +69,14 @@ def test_server_config_env_var_override(tmp_path: Path) -> None:
         os.environ,
         {
             "SUPERNOTE_JWT_SECRET": "env-secret",
+            "SUPERNOTE_REMEMBER_ME_EXPIRATION_HOURS": "168",
             "SUPERNOTE_HOST": "1.2.3.4",
             "SUPERNOTE_PORT": "5555",
         },
     ):
         config = ServerConfig.load(config_dir)
         assert config.auth.secret_key == "env-secret"
+        assert config.auth.remember_me_expiration_hours == 168
         assert config.host == "1.2.3.4"
         assert config.port == 5555
 

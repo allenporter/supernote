@@ -143,6 +143,7 @@ metrics_path: /metrics
 
 auth:
   expiration_hours: 24
+  remember_me_expiration_hours: 720
   device_expiration_hours: 87600
   enable_registration: false
   enable_remote_password_reset: false
@@ -215,6 +216,7 @@ Configured under the `auth:` block in `config.yaml`.
 | :--- | :--- | :--- | :--- | :--- |
 | `auth.secret_key` | `SUPERNOTE_JWT_SECRET` | `str` | `""` *(auto-generated in DB)* | Secret key used to sign JWT session tokens and HMAC-signed OSS file URLs. If empty, a persistent secret is generated and stored in SQLite (`system:jwt_secret_key`) on first boot. |
 | `auth.expiration_hours` | `SUPERNOTE_JWT_EXPIRATION_HOURS` | `int` | `24` | Lifetime (in hours) of Web UI and CLI JWT access tokens. |
+| `auth.remember_me_expiration_hours` | `SUPERNOTE_REMEMBER_ME_EXPIRATION_HOURS` | `int` | `720` *(30 days)* | Lifetime (in hours) of Web UI JWT access tokens when **Remember me on this computer** is checked at sign-in. |
 | `auth.device_expiration_hours` | `SUPERNOTE_DEVICE_EXPIRATION_HOURS` | `int` | `87600` *(10 years)* | Lifetime (in hours) of JWT tokens issued to physical Supernote hardware devices (`equipment_no` present). |
 | `auth.enable_registration` | `SUPERNOTE_ENABLE_REGISTRATION` | `bool` | `false` | When `false`, public registration is only permitted when 0 users exist in the database (Admin-First bootstrap). Set to `true` to allow open public signup at any time. |
 | `auth.enable_remote_password_reset` | `SUPERNOTE_ENABLE_REMOTE_PASSWORD_RESET` | `bool` | `false` | When `false`, unauthenticated public password reset endpoints return `403 Forbidden` (administrators can always reset passwords via `supernote admin user reset-password`). |

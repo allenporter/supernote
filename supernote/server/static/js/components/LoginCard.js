@@ -19,15 +19,21 @@ export default {
     setup(props, { emit }) {
         const email = ref('');
         const password = ref('');
+        const rememberMe = ref(false);
 
         const handleSubmit = () => {
             if (props.isSubmitting || !email.value || !password.value) return;
-            emit('login', { email: email.value, password: password.value });
+            emit('login', {
+                email: email.value,
+                password: password.value,
+                rememberMe: rememberMe.value,
+            });
         };
 
         return {
             email,
             password,
+            rememberMe,
             handleSubmit,
         };
     },
@@ -65,6 +71,14 @@ export default {
                     <input id="login-password" name="password" type="password" v-model="password" autocomplete="current-password" required
                         class="w-full px-3.5 py-2.5 bg-stone-50 rounded-xl border border-stone-200 text-sm focus:border-slate-900 focus:ring-2 focus:ring-slate-900/15 outline-none transition-all"
                         placeholder="••••••••">
+                </div>
+
+                <div class="flex items-center">
+                    <input id="login-remember" type="checkbox" v-model="rememberMe"
+                        class="h-4 w-4 rounded border-stone-300 text-slate-900 focus:ring-slate-900/20">
+                    <label for="login-remember" class="ml-2.5 text-xs text-stone-600 select-none cursor-pointer">
+                        Remember me on this computer
+                    </label>
                 </div>
 
                 <button type="submit"
