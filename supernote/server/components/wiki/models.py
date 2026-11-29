@@ -6,8 +6,10 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from aiohttp import web
 from mashumaro.mixins.json import DataClassJSONMixin
 
+from supernote.models.base import BaseResponse, ErrorCode
 from supernote.models.wiki import (
     WikiLintIssueDTO,
     WikiPageDTO,
@@ -16,6 +18,7 @@ from supernote.models.wiki import (
     WikiSourceRefDTO,
     WikiStatusDTO,
 )
+from supernote.server.exceptions import SupernoteError
 
 __all__ = [
     "WikiConflictError",
@@ -42,12 +45,17 @@ _WIKILINK_RE = re.compile(r"\[\[([^\]|]+?)(?:\|([^\]]+?))?\]\]")
 _WHITESPACE_RE = re.compile(r"\s+")
 
 
-class WikiError(Exception):
+class WikiError(SupernoteError):
     """Base exception for wiki domain errors."""
 
 
 class WikiNotFoundError(WikiError):
     """Raised when a requested wiki page or lint issue does not exist."""
+
+    def __init__(
+        self, message: str, error_code: str | ErrorCode = ErrorCode.NOT_FOUND
+    ) -> None:
+        super().__init__(message, error_code=error_code, status_code=404)
 
 
 class WikiConflictError(WikiError):
@@ -58,12 +66,36 @@ class WikiConflictError(WikiError):
         self.expected = expected
         self.actual = actual
         super().__init__(
-            f"Version conflict on wiki page {slug!r}: expected {expected}, actual {actual}"
+            f"Version conflict on wiki page {slug!r}: expected {expected}, actual {actual}",
+            error_code=ErrorCode.CONFLICT,
+            status_code=409,
+        )
+
+    def to_response(self) -> web.Response:
+        """Include expected and actual version numbers in the 409 JSON payload."""
+        return web.json_response(
+            {
+                **BaseResponse(
+                    success=False,
+                    error_code=self.error_code,
+                    error_msg=self.message,
+                ).to_dict(),
+                "expected": self.expected,
+                "actual": self.actual,
+            },
+            status=self.status_code,
         )
 
 
 class WikiPolicyError(WikiError):
     """Raised when a compiler write violates a page's `edit_policy`."""
+
+    def __init__(
+        self,
+        message: str,
+        error_code: str | ErrorCode = ErrorCode.ACCESS_DENIED_SYSTEM,
+    ) -> None:
+        super().__init__(message, error_code=error_code, status_code=403)
 
 
 def normalize_slug(raw_slug: str) -> str:

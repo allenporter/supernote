@@ -10,7 +10,7 @@ from typing import Any
 from aiohttp import web
 from mashumaro.mixins.json import DataClassJSONMixin
 
-from supernote.models.base import create_error_response
+from supernote.models.base import ErrorCode
 from supernote.models.wiki import (
     WikiCompileMode,
     WikiCompileResponseVO,
@@ -27,6 +27,7 @@ from supernote.models.wiki import (
 from supernote.server.ai.base import AIError
 from supernote.server.components.http import HttpRegistrar, parse_json_dto
 from supernote.server.core import ServerCore
+from supernote.server.exceptions import InvalidInputError, SupernoteError
 from supernote.server.keys import (
     REQUEST_ACTOR_KEY,
     REQUEST_USER_ID_KEY,
@@ -37,9 +38,7 @@ from .compiler import WIKI_COMPILER_KEY, WikiCompileResult, WikiCompilerWorker
 from .export import WIKI_EXPORT_SERVICE_KEY, WikiExportService
 from .models import (
     VALID_PAGE_KINDS,
-    WikiConflictError,
     WikiNotFoundError,
-    WikiPolicyError,
     WikiSourceRefDTO,
     WikiUpsertInput,
 )
@@ -129,9 +128,12 @@ def _parse_int_param(
 ) -> int:
     if raw is None or not raw.strip():
         return default
-    val = int(raw)
+    try:
+        val = int(raw)
+    except ValueError as err:
+        raise InvalidInputError(str(err)) from err
     if val < min_val or val > max_val:
-        raise ValueError(f"Parameter out of range [{min_val}, {max_val}]")
+        raise InvalidInputError(f"Parameter out of range [{min_val}, {max_val}]")
     return val
 
 
@@ -158,22 +160,14 @@ async def handle_list_wiki_pages(request: web.Request) -> web.Response:
     """List active wiki pages for the authenticated user."""
     user_id = request[REQUEST_USER_ID_KEY]
 
-    try:
-        limit = _parse_int_param(
-            request.query.get("limit"), 100, min_val=1, max_val=500
-        )
-        offset = _parse_int_param(
-            request.query.get("offset"), 0, min_val=0, max_val=100_000
-        )
-    except ValueError as err:
-        return web.json_response(create_error_response(str(err)).to_dict(), status=400)
+    limit = _parse_int_param(request.query.get("limit"), 100, min_val=1, max_val=500)
+    offset = _parse_int_param(
+        request.query.get("offset"), 0, min_val=0, max_val=100_000
+    )
 
     page_kind = request.query.get("page_kind") or None
     if page_kind is not None and page_kind not in VALID_PAGE_KINDS:
-        return web.json_response(
-            create_error_response(f"Unsupported page_kind: {page_kind!r}").to_dict(),
-            status=400,
-        )
+        raise InvalidInputError(f"Unsupported page_kind: {page_kind!r}")
 
     service: WikiService = request.app[WIKI_SERVICE_KEY]
     pages = await service.list_pages(
@@ -191,11 +185,9 @@ async def handle_get_wiki_page(request: web.Request) -> web.Response:
     try:
         page = await service.get_page(user_id, request.match_info["slug"])
     except ValueError as err:
-        return web.json_response(create_error_response(str(err)).to_dict(), status=400)
+        raise InvalidInputError(str(err)) from err
     if page is None:
-        return web.json_response(
-            create_error_response("Wiki page not found").to_dict(), status=404
-        )
+        raise WikiNotFoundError("Wiki page not found")
     return web.json_response(WikiPageResponseVO(page=page).to_dict())
 
 
@@ -232,18 +224,7 @@ async def handle_put_wiki_page(request: web.Request) -> web.Response:
             ),
         )
     except ValueError as err:
-        return web.json_response(create_error_response(str(err)).to_dict(), status=400)
-    except WikiConflictError as err:
-        return web.json_response(
-            {
-                **create_error_response(str(err)).to_dict(),
-                "expected": err.expected,
-                "actual": err.actual,
-            },
-            status=409,
-        )
-    except WikiPolicyError as err:
-        return web.json_response(create_error_response(str(err)).to_dict(), status=403)
+        raise InvalidInputError(str(err)) from err
 
     return web.json_response(WikiPageResponseVO(page=page).to_dict())
 
@@ -258,9 +239,7 @@ async def handle_delete_wiki_page(request: web.Request) -> web.Response:
     try:
         await service.delete_page(user_id, request.match_info["slug"])
     except ValueError as err:
-        return web.json_response(create_error_response(str(err)).to_dict(), status=400)
-    except WikiNotFoundError as err:
-        return web.json_response(create_error_response(str(err)).to_dict(), status=404)
+        raise InvalidInputError(str(err)) from err
     return web.json_response(WikiDeleteResponseVO(deleted=True).to_dict())
 
 
@@ -273,9 +252,7 @@ async def handle_list_wiki_revisions(request: web.Request) -> web.Response:
     try:
         revisions = await service.list_revisions(user_id, request.match_info["slug"])
     except ValueError as err:
-        return web.json_response(create_error_response(str(err)).to_dict(), status=400)
-    except WikiNotFoundError as err:
-        return web.json_response(create_error_response(str(err)).to_dict(), status=404)
+        raise InvalidInputError(str(err)) from err
     return web.json_response(WikiRevisionsResponseVO(revisions=revisions).to_dict())
 
 
@@ -285,10 +262,7 @@ async def handle_search_wiki(request: web.Request) -> web.Response:
     user_id = request[REQUEST_USER_ID_KEY]
 
     query = request.query.get("q", "").strip()
-    try:
-        top_k = _parse_int_param(request.query.get("top_k"), 10, min_val=1, max_val=50)
-    except ValueError as err:
-        return web.json_response(create_error_response(str(err)).to_dict(), status=400)
+    top_k = _parse_int_param(request.query.get("top_k"), 10, min_val=1, max_val=50)
 
     service: WikiService = request.app[WIKI_SERVICE_KEY]
     hits = await service.search_pages(user_id, query, top_k=top_k)
@@ -320,11 +294,10 @@ async def handle_wiki_compile(request: web.Request) -> web.Response:
             return _compile_result_response(req_dto.mode, res)
         if req_dto.mode is WikiCompileMode.BACKFILL:
             if compiler.is_backfill_running(user_id):
-                return web.json_response(
-                    create_error_response(
-                        "Background backfill is already running; stop it before running a manual batch."
-                    ).to_dict(),
-                    status=409,
+                raise SupernoteError(
+                    "Background backfill is already running; stop it before running a manual batch.",
+                    error_code=ErrorCode.CONFLICT,
+                    status_code=409,
                 )
             res = await compiler.run_backfill(
                 user_id,
@@ -346,16 +319,16 @@ async def handle_wiki_compile(request: web.Request) -> web.Response:
             try:
                 res = await compiler.reset_backfill(user_id)
             except ValueError as err:
-                return web.json_response(
-                    create_error_response(str(err)).to_dict(), status=409
-                )
+                raise SupernoteError(
+                    str(err), error_code=ErrorCode.CONFLICT, status_code=409
+                ) from err
             return _compile_result_response(req_dto.mode, res)
         issues = await compiler.run_semantic_lint(user_id)
         return web.json_response(
             WikiCompileResponseVO(mode=req_dto.mode, issues=issues).to_dict()
         )
     except (AIError, ValueError, TypeError, LookupError) as err:
-        return web.json_response(create_error_response(str(err)).to_dict(), status=502)
+        raise SupernoteError(str(err), status_code=502) from err
 
 
 @routes.get("/api/extended/wiki/lint")
@@ -365,12 +338,7 @@ async def handle_list_wiki_lint(request: web.Request) -> web.Response:
 
     status_filter = request.query.get("status", "open")
     if status_filter not in _VALID_LINT_STATUS_FILTERS:
-        return web.json_response(
-            create_error_response(
-                f"Unsupported lint status filter: {status_filter!r}"
-            ).to_dict(),
-            status=400,
-        )
+        raise InvalidInputError(f"Unsupported lint status filter: {status_filter!r}")
 
     service: WikiService = request.app[WIKI_SERVICE_KEY]
     issues = await service.list_lint_issues(
@@ -386,10 +354,8 @@ async def handle_resolve_wiki_lint(request: web.Request) -> web.Response:
 
     try:
         issue_id = int(request.match_info["issue_id"])
-    except ValueError:
-        return web.json_response(
-            create_error_response("Invalid issue_id").to_dict(), status=400
-        )
+    except ValueError as err:
+        raise InvalidInputError("Invalid issue_id") from err
 
     req_dto = await parse_json_dto(request, WikiResolveLintRequestDTO, allow_empty=True)
 
@@ -399,9 +365,7 @@ async def handle_resolve_wiki_lint(request: web.Request) -> web.Response:
             user_id, issue_id, status=req_dto.status
         )
     except ValueError as err:
-        return web.json_response(create_error_response(str(err)).to_dict(), status=400)
-    except WikiNotFoundError as err:
-        return web.json_response(create_error_response(str(err)).to_dict(), status=404)
+        raise InvalidInputError(str(err)) from err
     return web.json_response(WikiLintIssueResponseVO(issue=issue).to_dict())
 
 
@@ -430,9 +394,7 @@ async def handle_export_wiki_markdown(request: web.Request) -> web.Response:
             user_id, request.match_info["slug"]
         )
     except ValueError as err:
-        return web.json_response(create_error_response(str(err)).to_dict(), status=400)
-    except WikiNotFoundError as err:
-        return web.json_response(create_error_response(str(err)).to_dict(), status=404)
+        raise InvalidInputError(str(err)) from err
     return web.Response(text=markdown, content_type="text/markdown", charset="utf-8")
 
 
@@ -464,7 +426,7 @@ async def handle_wiki_dry_run(request: web.Request) -> web.Response:
             max_pages=dto.max_pages,
         )
     except (AIError, ValueError, TypeError, LookupError) as err:
-        return web.json_response(create_error_response(str(err)).to_dict(), status=502)
+        raise SupernoteError(str(err), status_code=502) from err
     return web.json_response(vo.to_dict())
 
 

@@ -417,12 +417,12 @@ async def handle_update_password(request: web.Request) -> web.Response:
             create_error_response("Unauthorized").to_dict(), status=401
         )
 
+    dto = await parse_json_dto(request, UpdatePasswordDTO)
+    user_service: UserService = request.app[USER_SERVICE_KEY]
     try:
-        dto = await parse_json_dto(request, UpdatePasswordDTO)
-        user_service: UserService = request.app[USER_SERVICE_KEY]
         await user_service.update_password(str(account), dto)
-    except (InvalidInputError, ValueError) as e:
-        return web.json_response(create_error_response(str(e)).to_dict(), status=400)
+    except ValueError as e:
+        raise InvalidInputError(str(e)) from e
     return web.json_response(BaseResponse().to_dict())
 
 
@@ -436,12 +436,12 @@ async def handle_update_email(request: web.Request) -> web.Response:
             create_error_response("Unauthorized").to_dict(), status=401
         )
 
+    dto = await parse_json_dto(request, UpdateEmailDTO)
+    user_service: UserService = request.app[USER_SERVICE_KEY]
     try:
-        dto = await parse_json_dto(request, UpdateEmailDTO)
-        user_service: UserService = request.app[USER_SERVICE_KEY]
         await user_service.update_email(str(account), dto)
-    except (InvalidInputError, ValueError) as e:
-        return web.json_response(create_error_response(str(e)).to_dict(), status=400)
+    except ValueError as e:
+        raise InvalidInputError(str(e)) from e
     return web.json_response(BaseResponse().to_dict())
 
 
