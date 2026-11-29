@@ -18,21 +18,12 @@ from supernote.client.exceptions import (
 from supernote.client.extended import ExtendedClient
 from supernote.models.config import (
     ComponentConfigSource,
-    ComponentFieldSpecVO,
-    ComponentFieldType,
     ComponentStatusVO,
     ServerFeaturesVO,
 )
 from supernote.server.components.config.service import CONFIG_SERVICE_KEY
 from supernote.server.config import ServerConfig
 from supernote.server.keys import COMPONENT_LOADER_KEY, CONFIG_KEY
-
-WEBHOOK_FIELDS = [
-    ComponentFieldSpecVO(
-        name="enabled", type=ComponentFieldType.BOOLEAN, default=False
-    ),
-    ComponentFieldSpecVO(name="endpoints", type=ComponentFieldType.ARRAY, default=[]),
-]
 
 
 @pytest.fixture
@@ -88,7 +79,6 @@ async def test_list_components_as_admin(admin_config_client: ConfigClient) -> No
         runtime_configurable=True,
         restart_required=False,
         config={"enabled": False},
-        fields=WEBHOOK_FIELDS,
     )
 
 
@@ -125,7 +115,6 @@ async def test_update_component_live_reconfigures(
         runtime_configurable=True,
         restart_required=False,
         config={"enabled": True, "endpoints": stripped_endpoints},
-        fields=WEBHOOK_FIELDS,
     )
 
     disabled = await admin_config_client.update_component(
@@ -140,7 +129,6 @@ async def test_update_component_live_reconfigures(
         runtime_configurable=True,
         restart_required=False,
         config={"enabled": False, "endpoints": []},
-        fields=WEBHOOK_FIELDS,
     )
 
 
@@ -178,14 +166,6 @@ async def test_update_component_marks_restart_required(
         runtime_configurable=False,
         restart_required=True,
         config={"enabled": False, "path": "/metrics"},
-        fields=[
-            ComponentFieldSpecVO(
-                name="enabled", type=ComponentFieldType.BOOLEAN, default=True
-            ),
-            ComponentFieldSpecVO(
-                name="path", type=ComponentFieldType.STRING, default="/metrics"
-            ),
-        ],
     )
 
 

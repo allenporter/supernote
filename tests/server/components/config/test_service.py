@@ -15,11 +15,7 @@ from aiohttp import web
 from pytest_aiohttp import AiohttpServer
 
 from supernote.models.base import TaskType
-from supernote.models.config import (
-    ComponentConfigSource,
-    ComponentFieldSpecVO,
-    ComponentFieldType,
-)
+from supernote.models.config import ComponentConfigSource
 from supernote.server.components import BUILTIN_COMPONENTS, BuiltinComponentSpec
 from supernote.server.components.ai import (
     EMBEDDING_MODEL_KEY,
@@ -34,7 +30,6 @@ from supernote.server.components.config.service import (
     ConfigurationConflictError,
     async_resolve_component_configs,
     async_save_component_config,
-    extract_component_field_specs,
     load_component_config_schema,
 )
 from supernote.server.components.events import EventsComponent
@@ -258,19 +253,6 @@ async def test_config_service_list_and_update_component_config(
     assert updated_wiki.config["debounce_seconds"] == 45.0
 
     await loader.async_stop_all(component_core)
-
-
-def test_extract_component_field_specs() -> None:
-    """`extract_component_field_specs` returns typed `ComponentFieldSpecVO` descriptors."""
-    fields = extract_component_field_specs(_WIKI_SPEC)
-    by_name = {f.name: f for f in fields}
-    assert by_name["enabled"] == ComponentFieldSpecVO(
-        name="enabled",
-        type=ComponentFieldType.BOOLEAN,
-        default=False,
-    )
-    assert by_name["debounce_seconds"].type is ComponentFieldType.NUMBER
-    assert by_name["max_pages_per_batch"].type is ComponentFieldType.INTEGER
 
 
 async def test_config_service_protects_host_components_and_enforces_dependencies(

@@ -1091,13 +1091,6 @@ function mapSystemComponentStatus(raw) {
         runtimeConfigurable: Boolean(raw?.runtimeConfigurable),
         restartRequired: Boolean(raw?.restartRequired),
         config: raw?.config && typeof raw.config === 'object' ? raw.config : {},
-        fields: Array.isArray(raw?.fields)
-            ? raw.fields.map((f) => ({
-                  name: String(f?.name || ''),
-                  type: f?.type || 'string',
-                  default: f?.default,
-              }))
-            : [],
     };
 }
 

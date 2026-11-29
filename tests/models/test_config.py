@@ -2,37 +2,13 @@
 
 from __future__ import annotations
 
-import pytest
-
 from supernote.models.config import (
     ComponentConfigSource,
-    ComponentFieldSpecVO,
-    ComponentFieldType,
     ComponentListResponseVO,
     ComponentStatusResponseVO,
     ComponentStatusVO,
     UpdateComponentConfigDTO,
 )
-
-
-@pytest.mark.parametrize(
-    ("type_repr", "expected"),
-    [
-        ("bool", ComponentFieldType.BOOLEAN),
-        ("int", ComponentFieldType.INTEGER),
-        ("int | None", ComponentFieldType.INTEGER),
-        ("float", ComponentFieldType.NUMBER),
-        ("list[str]", ComponentFieldType.ARRAY),
-        ("dict[str, Any]", ComponentFieldType.OBJECT),
-        ("str", ComponentFieldType.STRING),
-    ],
-)
-def test_component_field_type_from_type_annotation(
-    type_repr: str,
-    expected: ComponentFieldType,
-) -> None:
-    """`ComponentFieldType.from_type_annotation` maps Python type strings to UI field types."""
-    assert ComponentFieldType.from_type_annotation(type_repr) is expected
 
 
 def test_component_status_vo_camel_case_serialization() -> None:
@@ -46,13 +22,6 @@ def test_component_status_vo_camel_case_serialization() -> None:
         runtime_configurable=True,
         restart_required=False,
         config={"enabled": True},
-        fields=[
-            ComponentFieldSpecVO(
-                name="enabled",
-                type=ComponentFieldType.BOOLEAN,
-                default=False,
-            )
-        ],
     )
     expected_vo_dict = {
         "domain": "webhooks",
@@ -63,7 +32,6 @@ def test_component_status_vo_camel_case_serialization() -> None:
         "runtimeConfigurable": True,
         "restartRequired": False,
         "config": {"enabled": True},
-        "fields": [{"name": "enabled", "type": "boolean", "default": False}],
     }
     assert vo.to_dict() == expected_vo_dict
     assert ComponentListResponseVO(components=[vo]).to_dict() == {

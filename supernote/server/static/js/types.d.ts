@@ -456,13 +456,6 @@ interface AiProviderModels {
 }
 
 type ComponentConfigSource = 'env' | 'yaml' | 'database' | 'default';
-type ComponentFieldType = 'boolean' | 'integer' | 'number' | 'string' | 'array' | 'object';
-
-interface ComponentFieldSpec {
-    name: string;
-    type: ComponentFieldType;
-    default?: unknown;
-}
 
 interface SystemComponentStatus {
     domain: string;
@@ -473,7 +466,6 @@ interface SystemComponentStatus {
     runtimeConfigurable: boolean;
     restartRequired: boolean;
     config: Record<string, unknown>;
-    fields: ComponentFieldSpec[];
 }
 
 interface OAuthGrant {

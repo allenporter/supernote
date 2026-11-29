@@ -13,7 +13,7 @@ import importlib
 import json
 import logging
 from collections.abc import Mapping, Sequence
-from dataclasses import MISSING, dataclass, fields, is_dataclass
+from dataclasses import dataclass, fields, is_dataclass
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
@@ -23,8 +23,6 @@ from mashumaro.mixins.dict import DataClassDictMixin
 from supernote.models.base import ErrorCode
 from supernote.models.config import (
     ComponentConfigSource,
-    ComponentFieldSpecVO,
-    ComponentFieldType,
     ComponentStatusVO,
 )
 from supernote.server.components import (
@@ -58,7 +56,6 @@ __all__ = [
     "async_resolve_component_configs",
     "async_save_component_config",
     "build_static_component_configs",
-    "extract_component_field_specs",
     "load_component_config_schema",
 ]
 
@@ -133,38 +130,6 @@ def load_component_config_schema(
             f"Config schema {spec.config_schema_path!r} did not resolve to a DataClassDictMixin dataclass"
         )
     return schema_cls
-
-
-def extract_component_field_specs(
-    spec: BuiltinComponentSpec,
-) -> list[ComponentFieldSpecVO]:
-    """Extract declarative field descriptors from ``spec.config_schema_path`` (or default `enabled`)."""
-    schema_cls = load_component_config_schema(spec)
-    if schema_cls is None or not is_dataclass(schema_cls):
-        return [
-            ComponentFieldSpecVO(
-                name="enabled",
-                type=ComponentFieldType.BOOLEAN,
-                default=spec.default_enabled,
-            )
-        ]
-    result: list[ComponentFieldSpecVO] = []
-    for f in fields(schema_cls):
-        if f.name.startswith("_"):
-            continue
-        default_val: Any = None
-        if f.default is not MISSING:
-            default_val = f.default
-        elif f.default_factory is not MISSING:
-            default_val = f.default_factory()
-        result.append(
-            ComponentFieldSpecVO(
-                name=f.name,
-                type=ComponentFieldType.from_type_annotation(str(f.type)),
-                default=default_val,
-            )
-        )
-    return result
 
 
 async def async_save_component_config(
@@ -334,7 +299,6 @@ class ConfigService:
             ),
             restart_required=(entry.enabled != running),
             config=_strip_secrets(entry.config),
-            fields=extract_component_field_specs(spec),
         )
 
     def list_running_domains(self) -> list[str]:
@@ -393,27 +357,31 @@ class ConfigService:
             **updates,
         }
 
-        field_specs = extract_component_field_specs(spec)
-        allowed_keys = {f.name for f in field_specs}
+        schema_cls = load_component_config_schema(spec)
+        if schema_cls is not None and is_dataclass(schema_cls):
+            schema_fields = [
+                f for f in fields(schema_cls) if not f.name.startswith("_")
+            ]
+            allowed_keys = {f.name for f in schema_fields}
+            bool_keys = {f.name for f in schema_fields if "bool" in str(f.type).lower()}
+        else:
+            allowed_keys = {"enabled"}
+            bool_keys = {"enabled"}
+
         extra_keys = set(updates.keys()) - allowed_keys
         if extra_keys:
             raise InvalidInputError(
                 f"Unexpected configuration field(s) for component '{domain}': "
                 f"{', '.join(sorted(extra_keys))}"
             )
-        for f_spec in field_specs:
-            # Mashumaro's default `bool` deserializer coerces ints/strings to booleans;
-            # reject non-bool values explicitly so malformed payloads fail with 400.
-            if (
-                f_spec.type is ComponentFieldType.BOOLEAN
-                and f_spec.name in merged_config
-                and not isinstance(merged_config[f_spec.name], bool)
-            ):
+        # Mashumaro's default `bool` deserializer coerces ints/strings to booleans;
+        # reject non-bool values explicitly so malformed payloads fail with 400.
+        for key in bool_keys:
+            if key in merged_config and not isinstance(merged_config[key], bool):
                 raise InvalidInputError(
-                    f"Component '{domain}' field '{f_spec.name}' must be a boolean."
+                    f"Component '{domain}' field '{key}' must be a boolean."
                 )
 
-        schema_cls = load_component_config_schema(spec)
         if schema_cls is not None:
             try:
                 merged_config = schema_cls.from_dict(merged_config).to_dict()
@@ -448,47 +416,36 @@ class ConfigService:
         current_entry: ResolvedComponentConfig,
         merged_config: Mapping[str, Any],
         was_running: bool,
-    ) -> tuple[bool, LiveConfigurable | None]:
-        """Apply ``merged_config`` live to a running or runtime-configurable component.
-
-        Returns ``(reconfigured_runtime, live_updated_comp)`` so the caller can
-        roll back if database persistence fails.
-        """
+    ) -> bool:
+        """Apply ``merged_config`` live if the component supports runtime or in-place reconfiguration."""
         domain = spec.domain
-        if spec.runtime_configurable:
-            comp_instance = load_component_from_spec(spec)
-            try:
+        can_update_live = spec.runtime_configurable or (
+            merged_config["enabled"]
+            and was_running
+            and isinstance(self._loader.get(domain), LiveConfigurable)
+        )
+        if not can_update_live:
+            return False
+
+        try:
+            await self._loader.async_reconfigure(
+                self._core, load_component_from_spec(spec), merged_config
+            )
+        except ComponentError as err:
+            raise ConfigurationConflictError(
+                f"Cannot reconfigure component '{domain}': {err}"
+            ) from err
+        except (ValueError, TypeError) as err:
+            if was_running and not self._loader.is_running(domain):
                 await self._loader.async_reconfigure(
-                    self._core, comp_instance, merged_config
+                    self._core,
+                    load_component_from_spec(spec),
+                    current_entry.config,
                 )
-            except ComponentError as err:
-                raise ConfigurationConflictError(
-                    f"Cannot reconfigure component '{domain}': {err}"
-                ) from err
-            except (ValueError, TypeError) as err:
-                if was_running and not self._loader.is_running(domain):
-                    await self._loader.async_reconfigure(
-                        self._core,
-                        load_component_from_spec(spec),
-                        current_entry.config,
-                    )
-                raise InvalidInputError(
-                    f"Failed to reconfigure component '{domain}': {err}"
-                ) from err
-            return (True, None)
-
-        if merged_config["enabled"] and was_running:
-            existing_comp = self._loader.get(domain)
-            if isinstance(existing_comp, LiveConfigurable):
-                try:
-                    await existing_comp.async_update_config(self._core, merged_config)
-                except (ValueError, TypeError) as err:
-                    raise InvalidInputError(
-                        f"Failed to reconfigure component '{domain}': {err}"
-                    ) from err
-                return (False, existing_comp)
-
-        return (False, None)
+            raise InvalidInputError(
+                f"Failed to reconfigure component '{domain}': {err}"
+            ) from err
+        return True
 
     async def _persist_or_rollback(
         self,
@@ -496,30 +453,19 @@ class ConfigService:
         current_entry: ResolvedComponentConfig,
         merged_config: Mapping[str, Any],
         was_running: bool,
-        reconfigured_runtime: bool,
-        live_updated_comp: LiveConfigurable | None,
+        applied_live: bool,
     ) -> None:
         """Persist ``merged_config`` to `CoordinationService`, rolling back live state on failure."""
         domain = spec.domain
         try:
             await async_save_component_config(self._coordination, domain, merged_config)
         except Exception:
-            if reconfigured_runtime:
+            if applied_live:
                 try:
                     await self._loader.async_reconfigure(
                         self._core,
                         load_component_from_spec(spec),
                         {**current_entry.config, "enabled": was_running},
-                    )
-                except Exception:
-                    logger.exception(
-                        "Failed to roll back runtime reconfiguration for component %r after DB save error",
-                        domain,
-                    )
-            elif live_updated_comp is not None:
-                try:
-                    await live_updated_comp.async_update_config(
-                        self._core, current_entry.config
                     )
                 except Exception:
                     logger.exception(
@@ -554,16 +500,11 @@ class ConfigService:
                 spec, current_entry, updates, resolved
             )
             was_running = self._loader.is_running(domain)
-            reconfigured_runtime, live_updated_comp = await self._apply_live_update(
+            applied_live = await self._apply_live_update(
                 spec, current_entry, merged_config, was_running
             )
             await self._persist_or_rollback(
-                spec,
-                current_entry,
-                merged_config,
-                was_running,
-                reconfigured_runtime,
-                live_updated_comp,
+                spec, current_entry, merged_config, was_running, applied_live
             )
 
             updated_entry = ResolvedComponentConfig(

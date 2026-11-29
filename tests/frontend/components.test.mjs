@@ -490,10 +490,6 @@ test('SystemPanel.js: loads read-only system components, active counts, and conf
             runtimeConfigurable: true,
             restartRequired: false,
             config: { enabled: true, endpoints: [{ url: 'http://127.0.0.1:9999/hook' }] },
-            fields: [
-                { name: 'enabled', type: 'boolean', default: false },
-                { name: 'endpoints', type: 'array', default: [] },
-            ],
         },
         {
             domain: 'wiki',
@@ -504,10 +500,6 @@ test('SystemPanel.js: loads read-only system components, active counts, and conf
             runtimeConfigurable: false,
             restartRequired: false,
             config: { enabled: false, debounce_seconds: 60 },
-            fields: [
-                { name: 'enabled', type: 'boolean', default: false },
-                { name: 'debounce_seconds', type: 'number', default: 60 },
-            ],
         },
     ];
 
@@ -892,7 +884,6 @@ test('AiModelConfigCard: preserves prompt_override, clears stale model on provid
                     max_concurrency: 5,
                 },
             },
-            fields: [],
         },
     };
 
