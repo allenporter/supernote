@@ -8,7 +8,6 @@ Mounts onto the main `aiohttp` application via `async_setup_http`:
 
 from __future__ import annotations
 
-import logging
 from http import HTTPStatus
 
 from aiohttp import web
@@ -27,7 +26,6 @@ from supernote.server.components.http import (
 )
 from supernote.server.constants import CACHE_BUCKET
 from supernote.server.core import ServerCore
-from supernote.server.exceptions import InvalidInputError, SupernoteError
 from supernote.server.keys import (
     REQUEST_USER_KEY,
     URL_SIGNER_KEY,
@@ -44,7 +42,6 @@ __all__ = [
     "async_setup_http",
 ]
 
-logger = logging.getLogger(__name__)
 routes = web.RouteTableDef()
 
 
@@ -52,10 +49,7 @@ routes = web.RouteTableDef()
 async def handle_extended_note_metadata(request: web.Request) -> web.Response:
     """Return structured notebook and per-page metadata for an active `.note` file."""
     user_email = request[REQUEST_USER_KEY]
-    try:
-        req_dto = await parse_json_dto(request, WebNoteMetadataRequestDTO)
-    except InvalidInputError as err:
-        return err.to_response()
+    req_dto = await parse_json_dto(request, WebNoteMetadataRequestDTO)
 
     user_service: UserService = request.app[USER_SERVICE_KEY]
     metadata_service: NoteMetadataService = request.app[NOTE_METADATA_SERVICE_KEY]
@@ -67,16 +61,10 @@ async def handle_extended_note_metadata(request: web.Request) -> web.Response:
             create_error_response("User not found").to_dict(), status=404
         )
 
-    try:
-        metadata_vo: (
-            WebNoteMetadataVO | None
-        ) = await metadata_service.get_note_metadata(
-            user_id=user_id,
-            file_id=req_dto.file_id,
-        )
-    except Exception as err:
-        logger.exception("Error fetching notebook metadata")
-        return SupernoteError.uncaught(err).to_response()
+    metadata_vo: WebNoteMetadataVO | None = await metadata_service.get_note_metadata(
+        user_id=user_id,
+        file_id=req_dto.file_id,
+    )
 
     if metadata_vo is None:
         return web.json_response(
@@ -102,10 +90,7 @@ async def handle_extended_note_metadata(request: web.Request) -> web.Response:
 @routes.post("/api/extended/file/epub/metadata")
 async def handle_extended_epub_metadata(request: web.Request) -> web.Response:
     """Return an EPUB's package metadata, spine and navigation lists."""
-    try:
-        req_dto = await parse_json_dto(request, WebEpubMetadataRequestDTO)
-    except InvalidInputError as err:
-        return err.to_response()
+    req_dto = await parse_json_dto(request, WebEpubMetadataRequestDTO)
 
     user_service: UserService = request.app[USER_SERVICE_KEY]
     metadata_service: NoteMetadataService = request.app[NOTE_METADATA_SERVICE_KEY]
@@ -115,13 +100,7 @@ async def handle_extended_epub_metadata(request: web.Request) -> web.Response:
         return web.json_response(
             create_error_response("User not found").to_dict(), status=404
         )
-    try:
-        metadata_vo = await metadata_service.get_epub_metadata(user_id, req_dto.file_id)
-    except SupernoteError as err:
-        return err.to_response()
-    except Exception as err:
-        logger.exception("Error reading EPUB metadata")
-        return SupernoteError.uncaught(err).to_response()
+    metadata_vo = await metadata_service.get_epub_metadata(user_id, req_dto.file_id)
     return web.json_response(metadata_vo.to_dict())
 
 
@@ -133,10 +112,7 @@ async def handle_oss_title_download(request: web.Request) -> web.StreamResponse:
     metadata_service: NoteMetadataService = request.app[NOTE_METADATA_SERVICE_KEY]
     blob_storage = metadata_service.blob_storage
     bitmap_md5 = request.match_info["bitmap_md5"]
-    try:
-        user_email = await verify_signed_user(request)
-    except SupernoteError as err:
-        return err.to_response()
+    user_email = await verify_signed_user(request)
     try:
         user_id = await user_service.get_user_id(user_email)
     except ValueError:

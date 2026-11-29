@@ -15,7 +15,6 @@ See `supernote.guides.summary_api`.
 
 from __future__ import annotations
 
-import logging
 import urllib.parse
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -73,11 +72,7 @@ from supernote.server.components.transcript import (
 )
 from supernote.server.constants import CACHE_BUCKET
 from supernote.server.core import ServerCore
-from supernote.server.exceptions import (
-    InvalidInputError,
-    SummaryNotFound,
-    SupernoteError,
-)
+from supernote.server.exceptions import InvalidInputError, SummaryNotFound
 from supernote.server.keys import (
     BLOB_STORAGE_KEY,
     REQUEST_USER_KEY,
@@ -103,7 +98,6 @@ __all__ = [
     "routes",
 ]
 
-logger = logging.getLogger(__name__)
 routes = web.RouteTableDef()
 
 
@@ -164,14 +158,9 @@ async def handle_add_summary_tag(request: web.Request) -> web.Response:
     user_email = request[REQUEST_USER_KEY]
     summary_service: SummaryService = request.app[SUMMARY_SERVICE_KEY]
 
-    try:
-        req_data = await parse_json_dto(request, AddSummaryTagDTO)
-        tag = await summary_service.add_tag(user_email, req_data.name)
-        return web.json_response(AddSummaryTagVO(id=tag.id).to_dict())
-    except SupernoteError as err:
-        return err.to_response()
-    except Exception as err:
-        return SupernoteError.uncaught(err).to_response()
+    req_data = await parse_json_dto(request, AddSummaryTagDTO)
+    tag = await summary_service.add_tag(user_email, req_data.name)
+    return web.json_response(AddSummaryTagVO(id=tag.id).to_dict())
 
 
 @routes.put("/api/file/update/summary/tag")
@@ -183,14 +172,9 @@ async def handle_update_summary_tag(request: web.Request) -> web.Response:
     user_email = request[REQUEST_USER_KEY]
     summary_service: SummaryService = request.app[SUMMARY_SERVICE_KEY]
 
-    try:
-        req_data = await parse_json_dto(request, UpdateSummaryTagDTO)
-        await summary_service.update_tag(user_email, req_data.id, req_data.name)
-        return web.json_response(BaseResponse().to_dict())
-    except SupernoteError as err:
-        return err.to_response()
-    except Exception as err:
-        return SupernoteError.uncaught(err).to_response()
+    req_data = await parse_json_dto(request, UpdateSummaryTagDTO)
+    await summary_service.update_tag(user_email, req_data.id, req_data.name)
+    return web.json_response(BaseResponse().to_dict())
 
 
 @routes.delete("/api/file/delete/summary/tag")
@@ -202,14 +186,9 @@ async def handle_delete_summary_tag(request: web.Request) -> web.Response:
     user_email = request[REQUEST_USER_KEY]
     summary_service: SummaryService = request.app[SUMMARY_SERVICE_KEY]
 
-    try:
-        req_data = await parse_json_dto(request, DeleteSummaryTagDTO)
-        await summary_service.delete_tag(user_email, req_data.id)
-        return web.json_response(BaseResponse().to_dict())
-    except SupernoteError as err:
-        return err.to_response()
-    except Exception as err:
-        return SupernoteError.uncaught(err).to_response()
+    req_data = await parse_json_dto(request, DeleteSummaryTagDTO)
+    await summary_service.delete_tag(user_email, req_data.id)
+    return web.json_response(BaseResponse().to_dict())
 
 
 @routes.get("/api/file/query/summary/tag")
@@ -221,13 +200,8 @@ async def handle_query_summary_tag(request: web.Request) -> web.Response:
     user_email = request[REQUEST_USER_KEY]
     summary_service: SummaryService = request.app[SUMMARY_SERVICE_KEY]
 
-    try:
-        tags = await summary_service.list_tags(user_email)
-        return web.json_response(QuerySummaryTagVO(summary_tag_do_list=tags).to_dict())
-    except SupernoteError as err:
-        return err.to_response()
-    except Exception as err:
-        return SupernoteError.uncaught(err).to_response()
+    tags = await summary_service.list_tags(user_email)
+    return web.json_response(QuerySummaryTagVO(summary_tag_do_list=tags).to_dict())
 
 
 @routes.post("/api/file/add/summary")
@@ -238,14 +212,9 @@ async def handle_add_summary(request: web.Request) -> web.Response:
     user_email = request[REQUEST_USER_KEY]
     summary_service: SummaryService = request.app[SUMMARY_SERVICE_KEY]
 
-    try:
-        req_data = await parse_json_dto(request, AddSummaryDTO)
-        summary = await summary_service.add_summary(user_email, req_data)
-        return web.json_response(AddSummaryVO(id=summary.id).to_dict())
-    except SupernoteError as err:
-        return err.to_response()
-    except Exception as err:
-        return SupernoteError.uncaught(err).to_response()
+    req_data = await parse_json_dto(request, AddSummaryDTO)
+    summary = await summary_service.add_summary(user_email, req_data)
+    return web.json_response(AddSummaryVO(id=summary.id).to_dict())
 
 
 @routes.put("/api/file/update/summary")
@@ -257,14 +226,9 @@ async def handle_update_summary(request: web.Request) -> web.Response:
     user_email = request[REQUEST_USER_KEY]
     summary_service: SummaryService = request.app[SUMMARY_SERVICE_KEY]
 
-    try:
-        req_data = await parse_json_dto(request, UpdateSummaryDTO)
-        await summary_service.update_summary(user_email, req_data)
-        return web.json_response(BaseResponse().to_dict())
-    except SupernoteError as err:
-        return err.to_response()
-    except Exception as err:
-        return SupernoteError.uncaught(err).to_response()
+    req_data = await parse_json_dto(request, UpdateSummaryDTO)
+    await summary_service.update_summary(user_email, req_data)
+    return web.json_response(BaseResponse().to_dict())
 
 
 @routes.delete("/api/file/delete/summary")
@@ -276,14 +240,9 @@ async def handle_delete_summary(request: web.Request) -> web.Response:
     user_email = request[REQUEST_USER_KEY]
     summary_service: SummaryService = request.app[SUMMARY_SERVICE_KEY]
 
-    try:
-        req_data = await parse_json_dto(request, DeleteSummaryDTO)
-        await summary_service.delete_summary(user_email, req_data.id)
-        return web.json_response(BaseResponse().to_dict())
-    except SupernoteError as err:
-        return err.to_response()
-    except Exception as err:
-        return SupernoteError.uncaught(err).to_response()
+    req_data = await parse_json_dto(request, DeleteSummaryDTO)
+    await summary_service.delete_summary(user_email, req_data.id)
+    return web.json_response(BaseResponse().to_dict())
 
 
 @routes.post("/api/file/query/summary")
@@ -294,43 +253,38 @@ async def handle_query_summary(request: web.Request) -> web.Response:
     user_email = request[REQUEST_USER_KEY]
     summary_service: SummaryService = request.app[SUMMARY_SERVICE_KEY]
 
-    try:
-        req_data = await parse_json_dto(request, QuerySummaryDTO)
-        size = (
-            req_data.size
-            if (req_data.size is not None or req_data.ids is not None)
-            else DEFAULT_SUMMARY_PAGE_SIZE
-        )
-        summaries = await summary_service.list_summaries(
+    req_data = await parse_json_dto(request, QuerySummaryDTO)
+    size = (
+        req_data.size
+        if (req_data.size is not None or req_data.ids is not None)
+        else DEFAULT_SUMMARY_PAGE_SIZE
+    )
+    summaries = await summary_service.list_summaries(
+        user_email,
+        parent_uuid=req_data.parent_unique_identifier,
+        ids=req_data.ids,
+        page=req_data.page,
+        size=size,
+    )
+    pagination = await _resolve_pagination_metadata(
+        len(summaries),
+        req_data.page,
+        size,
+        lambda: summary_service.count_summaries(
             user_email,
             parent_uuid=req_data.parent_unique_identifier,
             ids=req_data.ids,
-            page=req_data.page,
-            size=size,
-        )
-        pagination = await _resolve_pagination_metadata(
-            len(summaries),
-            req_data.page,
-            size,
-            lambda: summary_service.count_summaries(
-                user_email,
-                parent_uuid=req_data.parent_unique_identifier,
-                ids=req_data.ids,
-            ),
-        )
-        return web.json_response(
-            QuerySummaryVO(
-                summary_do_list=summaries,
-                total_records=pagination.total_records,
-                total_pages=pagination.total_pages,
-                current_page=pagination.current_page,
-                page_size=pagination.page_size,
-            ).to_dict()
-        )
-    except SupernoteError as err:
-        return err.to_response()
-    except Exception as err:
-        return SupernoteError.uncaught(err).to_response()
+        ),
+    )
+    return web.json_response(
+        QuerySummaryVO(
+            summary_do_list=summaries,
+            total_records=pagination.total_records,
+            total_pages=pagination.total_pages,
+            current_page=pagination.current_page,
+            page_size=pagination.page_size,
+        ).to_dict()
+    )
 
 
 @routes.post("/api/file/add/summary/group")
@@ -341,14 +295,9 @@ async def handle_add_summary_group(request: web.Request) -> web.Response:
     user_email = request[REQUEST_USER_KEY]
     summary_service: SummaryService = request.app[SUMMARY_SERVICE_KEY]
 
-    try:
-        req_data = await parse_json_dto(request, AddSummaryGroupDTO)
-        group = await summary_service.add_group(user_email, req_data)
-        return web.json_response(AddSummaryGroupVO(id=group.id).to_dict())
-    except SupernoteError as err:
-        return err.to_response()
-    except Exception as err:
-        return SupernoteError.uncaught(err).to_response()
+    req_data = await parse_json_dto(request, AddSummaryGroupDTO)
+    group = await summary_service.add_group(user_email, req_data)
+    return web.json_response(AddSummaryGroupVO(id=group.id).to_dict())
 
 
 @routes.put("/api/file/update/summary/group")
@@ -360,14 +309,9 @@ async def handle_update_summary_group(request: web.Request) -> web.Response:
     user_email = request[REQUEST_USER_KEY]
     summary_service: SummaryService = request.app[SUMMARY_SERVICE_KEY]
 
-    try:
-        req_data = await parse_json_dto(request, UpdateSummaryGroupDTO)
-        await summary_service.update_group(user_email, req_data)
-        return web.json_response(BaseResponse().to_dict())
-    except SupernoteError as err:
-        return err.to_response()
-    except Exception as err:
-        return SupernoteError.uncaught(err).to_response()
+    req_data = await parse_json_dto(request, UpdateSummaryGroupDTO)
+    await summary_service.update_group(user_email, req_data)
+    return web.json_response(BaseResponse().to_dict())
 
 
 @routes.delete("/api/file/delete/summary/group")
@@ -379,14 +323,9 @@ async def handle_delete_summary_group(request: web.Request) -> web.Response:
     user_email = request[REQUEST_USER_KEY]
     summary_service: SummaryService = request.app[SUMMARY_SERVICE_KEY]
 
-    try:
-        req_data = await parse_json_dto(request, DeleteSummaryGroupDTO)
-        await summary_service.delete_group(user_email, req_data.id)
-        return web.json_response(BaseResponse().to_dict())
-    except SupernoteError as err:
-        return err.to_response()
-    except Exception as err:
-        return SupernoteError.uncaught(err).to_response()
+    req_data = await parse_json_dto(request, DeleteSummaryGroupDTO)
+    await summary_service.delete_group(user_email, req_data.id)
+    return web.json_response(BaseResponse().to_dict())
 
 
 @routes.post("/api/file/query/summary/group")
@@ -397,31 +336,26 @@ async def handle_query_summary_group(request: web.Request) -> web.Response:
     user_email = request[REQUEST_USER_KEY]
     summary_service: SummaryService = request.app[SUMMARY_SERVICE_KEY]
 
-    try:
-        req_data = await parse_json_dto(request, QuerySummaryGroupDTO)
-        size = DEFAULT_SUMMARY_PAGE_SIZE if req_data.size is None else req_data.size
-        groups = await summary_service.list_groups(
-            user_email, QuerySummaryGroupDTO(page=req_data.page, size=size)
-        )
-        pagination = await _resolve_pagination_metadata(
-            len(groups),
-            req_data.page,
-            size,
-            lambda: summary_service.count_groups(user_email),
-        )
-        return web.json_response(
-            QuerySummaryGroupVO(
-                summary_do_list=groups,
-                total_records=pagination.total_records,
-                total_pages=pagination.total_pages,
-                current_page=pagination.current_page,
-                page_size=pagination.page_size,
-            ).to_dict()
-        )
-    except SupernoteError as err:
-        return err.to_response()
-    except Exception as err:
-        return SupernoteError.uncaught(err).to_response()
+    req_data = await parse_json_dto(request, QuerySummaryGroupDTO)
+    size = DEFAULT_SUMMARY_PAGE_SIZE if req_data.size is None else req_data.size
+    groups = await summary_service.list_groups(
+        user_email, QuerySummaryGroupDTO(page=req_data.page, size=size)
+    )
+    pagination = await _resolve_pagination_metadata(
+        len(groups),
+        req_data.page,
+        size,
+        lambda: summary_service.count_groups(user_email),
+    )
+    return web.json_response(
+        QuerySummaryGroupVO(
+            summary_do_list=groups,
+            total_records=pagination.total_records,
+            total_pages=pagination.total_pages,
+            current_page=pagination.current_page,
+            page_size=pagination.page_size,
+        ).to_dict()
+    )
 
 
 @routes.post("/api/file/upload/apply/summary")
@@ -431,35 +365,30 @@ async def handle_upload_apply_summary(request: web.Request) -> web.Response:
     # Response: UploadSummaryApplyVO
     user_email = request[REQUEST_USER_KEY]
 
-    try:
-        req_data = await parse_json_dto(request, UploadSummaryApplyDTO)
-        url_signer: UrlSigner = request.app[URL_SIGNER_KEY]
+    req_data = await parse_json_dto(request, UploadSummaryApplyDTO)
+    url_signer: UrlSigner = request.app[URL_SIGNER_KEY]
 
-        # Generate inner name
-        inner_name = generate_inner_name(req_data.file_name, req_data.equipment_no)
-        encoded_name = urllib.parse.quote(inner_name)
+    # Generate inner name
+    inner_name = generate_inner_name(req_data.file_name, req_data.equipment_no)
+    encoded_name = urllib.parse.quote(inner_name)
 
-        # Sign URLs
-        base_url = get_request_base_url(request)
-        full_path = f"/api/oss/upload?path={encoded_name}"
-        full_url_path = await url_signer.sign(full_path, user=user_email)
-        full_url = f"{base_url}{full_url_path}"
+    # Sign URLs
+    base_url = get_request_base_url(request)
+    full_path = f"/api/oss/upload?path={encoded_name}"
+    full_url_path = await url_signer.sign(full_path, user=user_email)
+    full_url = f"{base_url}{full_url_path}"
 
-        part_path = f"/api/oss/upload/part?path={encoded_name}"
-        part_url_path = await url_signer.sign(part_path, user=user_email)
-        part_url = f"{base_url}{part_url_path}"
+    part_path = f"/api/oss/upload/part?path={encoded_name}"
+    part_url_path = await url_signer.sign(part_path, user=user_email)
+    part_url = f"{base_url}{part_url_path}"
 
-        return web.json_response(
-            UploadSummaryApplyVO(
-                full_upload_url=full_url,
-                part_upload_url=part_url,
-                inner_name=inner_name,
-            ).to_dict()
-        )
-    except SupernoteError as err:
-        return err.to_response()
-    except Exception as err:
-        return SupernoteError.uncaught(err).to_response()
+    return web.json_response(
+        UploadSummaryApplyVO(
+            full_upload_url=full_url,
+            part_upload_url=part_url,
+            inner_name=inner_name,
+        ).to_dict()
+    )
 
 
 @routes.post("/api/file/download/summary")
@@ -470,26 +399,21 @@ async def handle_download_summary(request: web.Request) -> web.Response:
     user_email = request[REQUEST_USER_KEY]
     summary_service: SummaryService = request.app[SUMMARY_SERVICE_KEY]
 
-    try:
-        req_data = await parse_json_dto(request, DownloadSummaryDTO)
-        summary = await summary_service.get_summary(user_email, req_data.id)
-        if not summary.handwrite_inner_name:
-            raise SummaryNotFound("Handwriting data not found")
+    req_data = await parse_json_dto(request, DownloadSummaryDTO)
+    summary = await summary_service.get_summary(user_email, req_data.id)
+    if not summary.handwrite_inner_name:
+        raise SummaryNotFound("Handwriting data not found")
 
-        url_signer: UrlSigner = request.app[URL_SIGNER_KEY]
-        encoded_name = urllib.parse.quote(summary.handwrite_inner_name)
-        download_path = f"/api/oss/download?path={encoded_name}"
-        signed_path = await url_signer.sign(
-            download_path, user=user_email, single_use=False
-        )
-        base_url = get_request_base_url(request)
-        download_url = f"{base_url}{signed_path}"
+    url_signer: UrlSigner = request.app[URL_SIGNER_KEY]
+    encoded_name = urllib.parse.quote(summary.handwrite_inner_name)
+    download_path = f"/api/oss/download?path={encoded_name}"
+    signed_path = await url_signer.sign(
+        download_path, user=user_email, single_use=False
+    )
+    base_url = get_request_base_url(request)
+    download_url = f"{base_url}{signed_path}"
 
-        return web.json_response(DownloadSummaryVO(url=download_url).to_dict())
-    except SupernoteError as err:
-        return err.to_response()
-    except Exception as err:
-        return SupernoteError.uncaught(err).to_response()
+    return web.json_response(DownloadSummaryVO(url=download_url).to_dict())
 
 
 @routes.post("/api/file/query/summary/hash")
@@ -500,32 +424,27 @@ async def handle_query_summary_hash(request: web.Request) -> web.Response:
     user_email = request[REQUEST_USER_KEY]
     summary_service: SummaryService = request.app[SUMMARY_SERVICE_KEY]
 
-    try:
-        req_data = await parse_json_dto(request, QuerySummaryDTO)
-        infos = await summary_service.list_summary_infos(user_email, req_data)
-        pagination = await _resolve_pagination_metadata(
-            len(infos),
-            req_data.page,
-            req_data.size,
-            lambda: summary_service.count_summaries(
-                user_email,
-                parent_uuid=req_data.parent_unique_identifier,
-                ids=req_data.ids,
-            ),
-        )
-        return web.json_response(
-            QuerySummaryMD5HashVO(
-                summary_info_vo_list=infos,
-                total_records=pagination.total_records,
-                total_pages=pagination.total_pages,
-                current_page=pagination.current_page,
-                page_size=pagination.page_size,
-            ).to_dict()
-        )
-    except SupernoteError as err:
-        return err.to_response()
-    except Exception as err:
-        return SupernoteError.uncaught(err).to_response()
+    req_data = await parse_json_dto(request, QuerySummaryDTO)
+    infos = await summary_service.list_summary_infos(user_email, req_data)
+    pagination = await _resolve_pagination_metadata(
+        len(infos),
+        req_data.page,
+        req_data.size,
+        lambda: summary_service.count_summaries(
+            user_email,
+            parent_uuid=req_data.parent_unique_identifier,
+            ids=req_data.ids,
+        ),
+    )
+    return web.json_response(
+        QuerySummaryMD5HashVO(
+            summary_info_vo_list=infos,
+            total_records=pagination.total_records,
+            total_pages=pagination.total_pages,
+            current_page=pagination.current_page,
+            page_size=pagination.page_size,
+        ).to_dict()
+    )
 
 
 @routes.post("/api/file/query/summary/id")
@@ -536,26 +455,16 @@ async def handle_query_summary_id(request: web.Request) -> web.Response:
     user_email = request[REQUEST_USER_KEY]
     summary_service: SummaryService = request.app[SUMMARY_SERVICE_KEY]
 
-    try:
-        req_data = await parse_json_dto(request, QuerySummaryDTO)
-        summaries = await summary_service.list_summaries_by_id(user_email, req_data)
-        return web.json_response(
-            QuerySummaryByIdVO(summary_do_list=summaries).to_dict()
-        )
-    except SupernoteError as err:
-        return err.to_response()
-    except Exception as err:
-        return SupernoteError.uncaught(err).to_response()
+    req_data = await parse_json_dto(request, QuerySummaryDTO)
+    summaries = await summary_service.list_summaries_by_id(user_email, req_data)
+    return web.json_response(QuerySummaryByIdVO(summary_do_list=summaries).to_dict())
 
 
 @routes.get("/api/extended/digests")
 async def handle_list_digests(request: web.Request) -> web.Response:
     """List self-contained Digests with inline handwriting OCR transcripts."""
     user_email = request[REQUEST_USER_KEY]
-    try:
-        req_dto = parse_query_dto(request, DigestListRequestDTO)
-    except InvalidInputError as err:
-        return err.to_response()
+    req_dto = parse_query_dto(request, DigestListRequestDTO)
 
     user_service: UserService = request.app[USER_SERVICE_KEY]
     summary_service: SummaryService = request.app[SUMMARY_SERVICE_KEY]
@@ -569,21 +478,15 @@ async def handle_list_digests(request: web.Request) -> web.Response:
             status=HTTPStatus.NOT_FOUND,
         )
 
-    try:
-        vo = await summary_service.list_digests(
-            user_id,
-            transcript_service,
-            file_id=req_dto.file_id,
-            category_id=req_dto.category_id,
-            limit=req_dto.limit,
-            offset=req_dto.offset,
-        )
-        return web.json_response(vo.to_dict())
-    except SupernoteError as err:
-        return err.to_response()
-    except Exception as err:
-        logger.exception("Error listing digests")
-        return SupernoteError.uncaught(err).to_response()
+    vo = await summary_service.list_digests(
+        user_id,
+        transcript_service,
+        file_id=req_dto.file_id,
+        category_id=req_dto.category_id,
+        limit=req_dto.limit,
+        offset=req_dto.offset,
+    )
+    return web.json_response(vo.to_dict())
 
 
 MAX_EXPORT_DIGESTS = 5_000
@@ -604,16 +507,13 @@ class _DigestExportQueryDTO(DataClassJSONMixin):
 async def handle_export_digests(request: web.Request) -> web.Response:
     """Export matching Digests (including handwriting OCR transcripts) as Markdown."""
     user_email = request[REQUEST_USER_KEY]
-    try:
-        req_dto = parse_query_dto(request, _DigestExportQueryDTO)
-    except InvalidInputError as err:
-        return err.to_response()
+    req_dto = parse_query_dto(request, _DigestExportQueryDTO)
 
     export_format = (req_dto.format or "markdown").strip().lower()
     if export_format != "markdown":
-        return InvalidInputError(
+        raise InvalidInputError(
             f"Unsupported export format {export_format!r}; supported formats: markdown"
-        ).to_response()
+        )
 
     user_service: UserService = request.app[USER_SERVICE_KEY]
     summary_service: SummaryService = request.app[SUMMARY_SERVICE_KEY]
@@ -627,43 +527,37 @@ async def handle_export_digests(request: web.Request) -> web.Response:
             status=HTTPStatus.NOT_FOUND,
         )
 
-    try:
-        all_digests = []
-        seen_ids: set[int] = set()
-        offset = 0
-        page_size = 200
-        while len(all_digests) < MAX_EXPORT_DIGESTS:
-            remaining = MAX_EXPORT_DIGESTS - len(all_digests)
-            batch_limit = min(page_size, remaining)
-            vo = await summary_service.list_digests(
-                user_id,
-                transcript_service,
-                file_id=req_dto.file_id,
-                category_id=req_dto.category_id,
-                limit=batch_limit,
-                offset=offset,
-            )
-            for item in vo.digests:
-                if item.id in seen_ids:
-                    continue
-                seen_ids.add(item.id)
-                all_digests.append(item)
-            offset += len(vo.digests)
-            if not vo.digests or len(vo.digests) < batch_limit or offset >= vo.total:
-                break
-
-        markdown = format_digests_markdown(all_digests)
-        return web.Response(
-            text=markdown,
-            content_type="text/markdown",
-            charset="utf-8",
-            headers={"Content-Disposition": 'attachment; filename="digests.md"'},
+    all_digests = []
+    seen_ids: set[int] = set()
+    offset = 0
+    page_size = 200
+    while len(all_digests) < MAX_EXPORT_DIGESTS:
+        remaining = MAX_EXPORT_DIGESTS - len(all_digests)
+        batch_limit = min(page_size, remaining)
+        vo = await summary_service.list_digests(
+            user_id,
+            transcript_service,
+            file_id=req_dto.file_id,
+            category_id=req_dto.category_id,
+            limit=batch_limit,
+            offset=offset,
         )
-    except SupernoteError as err:
-        return err.to_response()
-    except Exception as err:
-        logger.exception("Error exporting digests")
-        return SupernoteError.uncaught(err).to_response()
+        for item in vo.digests:
+            if item.id in seen_ids:
+                continue
+            seen_ids.add(item.id)
+            all_digests.append(item)
+        offset += len(vo.digests)
+        if not vo.digests or len(vo.digests) < batch_limit or offset >= vo.total:
+            break
+
+    markdown = format_digests_markdown(all_digests)
+    return web.Response(
+        text=markdown,
+        content_type="text/markdown",
+        charset="utf-8",
+        headers={"Content-Disposition": 'attachment; filename="digests.md"'},
+    )
 
 
 @routes.post("/api/extended/file/summary/list")
@@ -672,27 +566,17 @@ async def handle_extended_file_summary_list(request: web.Request) -> web.Respons
     # Purpose: Extended API to list summaries for a file.
     # TODO: Deprecate once Web UI and CLI callers migrate to GET /api/extended/digests.
     user_email = request[REQUEST_USER_KEY]
-    try:
-        req_dto = await parse_json_dto(request, WebSummaryListRequestDTO)
-    except InvalidInputError as err:
-        return err.to_response()
+    req_dto = await parse_json_dto(request, WebSummaryListRequestDTO)
 
     summary_service: SummaryService = request.app[SUMMARY_SERVICE_KEY]
-
-    try:
-        summaries = await summary_service.list_summaries_for_file_internal(
-            user_email, req_dto.file_id
-        )
-        return web.json_response(
-            WebSummaryListVO(
-                summary_do_list=summaries, total_records=len(summaries)
-            ).to_dict()
-        )
-    except SupernoteError as err:
-        return err.to_response()
-    except Exception as err:
-        logger.exception("Error fetching summaries")
-        return SupernoteError.uncaught(err).to_response()
+    summaries = await summary_service.list_summaries_for_file_internal(
+        user_email, req_dto.file_id
+    )
+    return web.json_response(
+        WebSummaryListVO(
+            summary_do_list=summaries, total_records=len(summaries)
+        ).to_dict()
+    )
 
 
 @routes.post("/api/extended/file/summary/to/pdf")
@@ -700,27 +584,19 @@ async def handle_summary_to_pdf(request: web.Request) -> web.Response:
     # Endpoint: POST /api/extended/file/summary/to/pdf
     # Purpose: Render a summary's handwriting to PDF and return a signed download URL.
     # Response: PdfVO
-    try:
-        req_data = await parse_json_dto(request, DownloadSummaryDTO)
-    except InvalidInputError as err:
-        return err.to_response()
+    req_data = await parse_json_dto(request, DownloadSummaryDTO)
     user_email = request[REQUEST_USER_KEY]
     summary_service: SummaryService = request.app[SUMMARY_SERVICE_KEY]
     conversion_service: ConversionService = request.app[CONVERSION_SERVICE_KEY]
     url_signer: UrlSigner = request.app[URL_SIGNER_KEY]
 
-    try:
-        summary = await summary_service.get_summary(user_email, req_data.id)
-        await conversion_service.convert_summary_to_pdf(user_email, summary)
-        signed_path = await url_signer.sign(
-            f"/api/oss/summary/pdf/{req_data.id}", user=user_email, single_use=False
-        )
-        download_url = f"{get_request_base_url(request)}{signed_path}"
-        return web.json_response(PdfVO(url=download_url).to_dict())
-    except SupernoteError as err:
-        return err.to_response()
-    except Exception as err:
-        return SupernoteError.uncaught(err).to_response()
+    summary = await summary_service.get_summary(user_email, req_data.id)
+    await conversion_service.convert_summary_to_pdf(user_email, summary)
+    signed_path = await url_signer.sign(
+        f"/api/oss/summary/pdf/{req_data.id}", user=user_email, single_use=False
+    )
+    download_url = f"{get_request_base_url(request)}{signed_path}"
+    return web.json_response(PdfVO(url=download_url).to_dict())
 
 
 @routes.post("/api/extended/file/summary/to/png")
@@ -728,34 +604,24 @@ async def handle_summary_to_png(request: web.Request) -> web.Response:
     # Endpoint: POST /api/extended/file/summary/to/png
     # Purpose: Render a summary's handwriting to per-page PNGs and return signed download URLs.
     # Response: PngVO
-    try:
-        req_data = await parse_json_dto(request, DownloadSummaryDTO)
-    except InvalidInputError as err:
-        return err.to_response()
+    req_data = await parse_json_dto(request, DownloadSummaryDTO)
     user_email = request[REQUEST_USER_KEY]
     summary_service: SummaryService = request.app[SUMMARY_SERVICE_KEY]
     conversion_service: ConversionService = request.app[CONVERSION_SERVICE_KEY]
     url_signer: UrlSigner = request.app[URL_SIGNER_KEY]
 
-    try:
-        summary = await summary_service.get_summary(user_email, req_data.id)
-        page_numbers = await conversion_service.convert_summary_to_png(
-            user_email, summary
+    summary = await summary_service.get_summary(user_email, req_data.id)
+    page_numbers = await conversion_service.convert_summary_to_png(user_email, summary)
+    base_url = get_request_base_url(request)
+    png_pages = []
+    for page_no in page_numbers:
+        signed_path = await url_signer.sign(
+            f"/api/oss/summary/png/{req_data.id}/{page_no}",
+            user=user_email,
+            single_use=False,
         )
-        base_url = get_request_base_url(request)
-        png_pages = []
-        for page_no in page_numbers:
-            signed_path = await url_signer.sign(
-                f"/api/oss/summary/png/{req_data.id}/{page_no}",
-                user=user_email,
-                single_use=False,
-            )
-            png_pages.append(PngPageVO(page_no=page_no, url=f"{base_url}{signed_path}"))
-        return web.json_response(PngVO(png_page_vo_list=png_pages).to_dict())
-    except SupernoteError as err:
-        return err.to_response()
-    except Exception as err:
-        return SupernoteError.uncaught(err).to_response()
+        png_pages.append(PngPageVO(page_no=page_no, url=f"{base_url}{signed_path}"))
+    return web.json_response(PngVO(png_page_vo_list=png_pages).to_dict())
 
 
 async def _stream_summary_render(
@@ -763,10 +629,7 @@ async def _stream_summary_render(
 ) -> web.StreamResponse:
     """Verify a signed summary render URL and stream its cached PDF (or page PNG)."""
     url_signer: UrlSigner = request.app[URL_SIGNER_KEY]
-    try:
-        payload = await url_signer.verify(request.path_qs, consume=False)
-    except SupernoteError as err:
-        return err.to_response()
+    payload = await url_signer.verify(request.path_qs, consume=False)
 
     user_email = payload.get("user")
     if not user_email:
@@ -792,8 +655,6 @@ async def _stream_summary_render(
         if not blob:
             raise FileNotFoundError(f"Summary {summary_id} render not cached")
         metadata = await blob_storage.get_metadata(CACHE_BUCKET, blob.storage_key)
-    except SupernoteError as err:
-        return err.to_response()
     except FileNotFoundError:
         return web.json_response(
             create_error_response("Summary render not found").to_dict(),

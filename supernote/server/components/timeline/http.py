@@ -7,8 +7,6 @@ Mounts onto the main `aiohttp` application via `async_setup_http`:
 
 from __future__ import annotations
 
-import logging
-
 from aiohttp import web
 
 from supernote.models.base import create_error_response
@@ -16,7 +14,6 @@ from supernote.models.timeline import TimelineDaysRequestDTO, TimelinePagesReque
 from supernote.server.components.http import HttpRegistrar, parse_json_dto
 from supernote.server.constants import CACHE_BUCKET
 from supernote.server.core import ServerCore
-from supernote.server.exceptions import InvalidInputError, SupernoteError
 from supernote.server.keys import (
     BLOB_STORAGE_KEY,
     COMPONENT_LOADER_KEY,
@@ -36,7 +33,6 @@ __all__ = [
     "routes",
 ]
 
-logger = logging.getLogger(__name__)
 routes = web.RouteTableDef()
 
 
@@ -54,10 +50,7 @@ async def _resolve_user_id(request: web.Request) -> tuple[str, int] | web.Respon
 @routes.post("/api/extended/timeline/pages")
 async def handle_timeline_pages(request: web.Request) -> web.Response:
     """Return paginated page activity across all active notebooks."""
-    try:
-        req_dto = await parse_json_dto(request, TimelinePagesRequestDTO)
-    except InvalidInputError as err:
-        return err.to_response()
+    req_dto = await parse_json_dto(request, TimelinePagesRequestDTO)
 
     resolved_user = await _resolve_user_id(request)
     if isinstance(resolved_user, web.Response):
@@ -66,15 +59,9 @@ async def handle_timeline_pages(request: web.Request) -> web.Response:
 
     timeline_service: TimelineService = request.app[TIMELINE_SERVICE_KEY]
     include_summaries = request.app[COMPONENT_LOADER_KEY].get("summary") is not None
-    try:
-        result_vo = await timeline_service.list_pages(
-            user_id, req_dto, include_summaries=include_summaries
-        )
-    except SupernoteError as err:
-        return err.to_response()
-    except Exception as err:
-        logger.exception("Error listing timeline pages")
-        return SupernoteError.uncaught(err).to_response()
+    result_vo = await timeline_service.list_pages(
+        user_id, req_dto, include_summaries=include_summaries
+    )
 
     if (
         request.app[COMPONENT_LOADER_KEY].get("conversion") is not None
@@ -101,10 +88,7 @@ async def handle_timeline_pages(request: web.Request) -> web.Response:
 @routes.post("/api/extended/timeline/days")
 async def handle_timeline_days(request: web.Request) -> web.Response:
     """Return per-day activity counts for calendar navigation."""
-    try:
-        req_dto = await parse_json_dto(request, TimelineDaysRequestDTO)
-    except InvalidInputError as err:
-        return err.to_response()
+    req_dto = await parse_json_dto(request, TimelineDaysRequestDTO)
 
     resolved_user = await _resolve_user_id(request)
     if isinstance(resolved_user, web.Response):
@@ -113,15 +97,9 @@ async def handle_timeline_days(request: web.Request) -> web.Response:
 
     timeline_service: TimelineService = request.app[TIMELINE_SERVICE_KEY]
     include_summaries = request.app[COMPONENT_LOADER_KEY].get("summary") is not None
-    try:
-        result_vo = await timeline_service.list_days(
-            user_id, req_dto, include_summaries=include_summaries
-        )
-    except SupernoteError as err:
-        return err.to_response()
-    except Exception as err:
-        logger.exception("Error listing timeline days")
-        return SupernoteError.uncaught(err).to_response()
+    result_vo = await timeline_service.list_days(
+        user_id, req_dto, include_summaries=include_summaries
+    )
 
     return web.json_response(result_vo.to_dict())
 

@@ -68,7 +68,6 @@ from supernote.server.utils.rate_limit import (
     LOGIN_KEY_IP,
     RESET_KEY_ACCOUNT,
     RESET_KEY_IP,
-    RateLimitExceeded,
 )
 from supernote.server.utils.request import parse_json_dto
 
@@ -122,10 +121,7 @@ async def handle_equipment_unlink(request: web.Request) -> web.Response:
             status=400,
         )
 
-    try:
-        await _check_ip_rate_limit(request)
-    except RateLimitExceeded as e:
-        return e.to_response()
+    await _check_ip_rate_limit(request)
 
     user_service: UserService = request.app[USER_SERVICE_KEY]
     await user_service.unlink_equipment(unlink_req.equipment_no)
@@ -146,10 +142,7 @@ async def handle_check_user_exists(request: web.Request) -> web.Response:
             create_error_response("Invalid request format").to_dict(),
             status=400,
         )
-    try:
-        await _check_ip_rate_limit(request)
-    except RateLimitExceeded as e:
-        return e.to_response()
+    await _check_ip_rate_limit(request)
     user_service: UserService = request.app[USER_SERVICE_KEY]
     result = await user_service.check_user_server(user_check_req)
     return web.json_response(result.to_dict())
@@ -176,10 +169,7 @@ async def handle_random_code(request: web.Request) -> web.Response:
             create_error_response("Invalid request format").to_dict(),
             status=400,
         )
-    try:
-        await _check_ip_rate_limit(request)
-    except RateLimitExceeded as e:
-        return e.to_response()
+    await _check_ip_rate_limit(request)
     user_service: UserService = request.app[USER_SERVICE_KEY]
     random_code, timestamp = await user_service.generate_random_code(code_req.account)
     return web.json_response(
@@ -209,16 +199,13 @@ async def handle_login(request: web.Request) -> web.Response:
 
     # RATE LIMIT CHECKS
     rate_limiter = request.app[RATE_LIMITER_KEY]
-    try:
-        await _check_ip_rate_limit(request)
-        await rate_limiter.check(
-            f"{LOGIN_KEY_ACCOUNT}:{login_req.account}",
-            limit=LIMIT_LOGIN_ACCOUNT_MAX,
-            window=LIMIT_LOGIN_ACCOUNT_WINDOW,
-            error_code=ErrorCode.ACCOUNT_LOCKED,
-        )
-    except RateLimitExceeded as e:
-        return e.to_response()
+    await _check_ip_rate_limit(request)
+    await rate_limiter.check(
+        f"{LOGIN_KEY_ACCOUNT}:{login_req.account}",
+        limit=LIMIT_LOGIN_ACCOUNT_MAX,
+        window=LIMIT_LOGIN_ACCOUNT_WINDOW,
+        error_code=ErrorCode.ACCOUNT_LOCKED,
+    )
 
     result = await user_service.login(
         account=login_req.account,
@@ -243,10 +230,7 @@ async def handle_bind_equipment(request: web.Request) -> web.Response:
             create_error_response("Missing data").to_dict(), status=400
         )
 
-    try:
-        await _check_ip_rate_limit(request)
-    except RateLimitExceeded as e:
-        return e.to_response()
+    await _check_ip_rate_limit(request)
 
     user_service: UserService = request.app[USER_SERVICE_KEY]
     try:
@@ -272,10 +256,7 @@ async def handle_query_equipment_by_no(request: web.Request) -> web.Response:
             status=400,
         )
 
-    try:
-        await _check_ip_rate_limit(request)
-    except RateLimitExceeded as e:
-        return e.to_response()
+    await _check_ip_rate_limit(request)
 
     user_service: UserService = request.app[USER_SERVICE_KEY]
     result = await user_service.query_equipment_by_no(dto.equipment_no)
@@ -287,38 +268,33 @@ async def handle_query_equipment_by_no(request: web.Request) -> web.Response:
 async def handle_user_query(request: web.Request) -> web.Response:
     # Endpoint: POST / GET /api/user/query (OpenAPI Spec: queryUserById)
     # Purpose: Get flat user profile details (UserQueryByIdVO).
-    try:
-        account = request.get(REQUEST_USER_KEY)
-        if not account:
-            raise SupernoteError("Unauthorized", status_code=401)
+    account = request.get(REQUEST_USER_KEY)
+    if not account:
+        raise SupernoteError("Unauthorized", status_code=401)
 
-        user_service: UserService = request.app[USER_SERVICE_KEY]
-        user_vo = await user_service.get_user_profile(str(account))
-        if not user_vo:
-            raise SupernoteError("User not found", status_code=404)
+    user_service: UserService = request.app[USER_SERVICE_KEY]
+    user_vo = await user_service.get_user_profile(str(account))
+    if not user_vo:
+        raise SupernoteError("User not found", status_code=404)
 
-        file_service: FileService = request.app[FILE_SERVICE_KEY]
-        total_capacity = str(await file_service.get_storage_quota(str(account)))
+    file_service: FileService = request.app[FILE_SERVICE_KEY]
+    total_capacity = str(await file_service.get_storage_quota(str(account)))
 
-        return web.json_response(
-            UserQueryByIdVO(
-                success=True,
-                user_id=user_vo.user_id,
-                user_name=user_vo.user_name,
-                email=user_vo.email,
-                telephone=user_vo.phone,
-                country_code=user_vo.country_code,
-                total_capacity=total_capacity,
-                file_server=user_vo.file_server,
-                avatars_url=user_vo.avatars_url,
-                birthday=user_vo.birthday,
-                sex=user_vo.sex,
-            ).to_dict()
-        )
-    except SupernoteError as err:
-        return err.to_response()
-    except Exception as err:
-        return SupernoteError.uncaught(err).to_response()
+    return web.json_response(
+        UserQueryByIdVO(
+            success=True,
+            user_id=user_vo.user_id,
+            user_name=user_vo.user_name,
+            email=user_vo.email,
+            telephone=user_vo.phone,
+            country_code=user_vo.country_code,
+            total_capacity=total_capacity,
+            file_server=user_vo.file_server,
+            avatars_url=user_vo.avatars_url,
+            birthday=user_vo.birthday,
+            sex=user_vo.sex,
+        ).to_dict()
+    )
 
 
 @routes.post("/api/user/query/info")
@@ -326,43 +302,38 @@ async def handle_user_query(request: web.Request) -> web.Response:
 async def handle_user_query_info(request: web.Request) -> web.Response:
     # Endpoint: POST / GET /api/user/query/info (OpenAPI Spec: queryUserInfo)
     # Purpose: Get refined user info object (UserQueryVO) for Supernote apps & device terminals.
-    try:
-        account = request.get(REQUEST_USER_KEY)
-        if not account:
-            raise SupernoteError("Unauthorized", status_code=401)
+    account = request.get(REQUEST_USER_KEY)
+    if not account:
+        raise SupernoteError("Unauthorized", status_code=401)
 
-        dto = await parse_json_dto(request, UserQueryDTO, allow_empty=True)
-        equipment_no = dto.equipment_no or request.get(REQUEST_EQUIPMENT_NO_KEY)
+    dto = await parse_json_dto(request, UserQueryDTO, allow_empty=True)
+    equipment_no = dto.equipment_no or request.get(REQUEST_EQUIPMENT_NO_KEY)
 
-        user_service: UserService = request.app[USER_SERVICE_KEY]
-        user_vo = await user_service.get_user_profile(str(account))
-        if not user_vo:
-            raise SupernoteError("User not found", status_code=404)
+    user_service: UserService = request.app[USER_SERVICE_KEY]
+    user_vo = await user_service.get_user_profile(str(account))
+    if not user_vo:
+        raise SupernoteError("User not found", status_code=404)
 
-        file_service: FileService = request.app[FILE_SERVICE_KEY]
-        total_capacity = str(await file_service.get_storage_quota(str(account)))
+    file_service: FileService = request.app[FILE_SERVICE_KEY]
+    total_capacity = str(await file_service.get_storage_quota(str(account)))
 
-        user_info = UserInfo(
-            user_id=user_vo.user_id,
-            user_name=user_vo.user_name,
-            email=user_vo.email,
-            phone=user_vo.phone,
-            total_capacity=total_capacity,
-            file_server=user_vo.file_server,
-            avatars_url=user_vo.avatars_url,
-        )
+    user_info = UserInfo(
+        user_id=user_vo.user_id,
+        user_name=user_vo.user_name,
+        email=user_vo.email,
+        phone=user_vo.phone,
+        total_capacity=total_capacity,
+        file_server=user_vo.file_server,
+        avatars_url=user_vo.avatars_url,
+    )
 
-        return web.json_response(
-            UserQueryVO(
-                user=user_info,
-                is_user=True,
-                equipment_no=equipment_no,
-            ).to_dict()
-        )
-    except SupernoteError as err:
-        return err.to_response()
-    except Exception as err:
-        return SupernoteError.uncaught(err).to_response()
+    return web.json_response(
+        UserQueryVO(
+            user=user_info,
+            is_user=True,
+            equipment_no=equipment_no,
+        ).to_dict()
+    )
 
 
 @routes.post("/api/user/register")
@@ -370,16 +341,8 @@ async def handle_user_query_info(request: web.Request) -> web.Response:
 async def handle_register(request: web.Request) -> web.Response:
     """Register a new user."""
     # Endpoint: POST /api/user/register
-
-    try:
-        dto = await parse_json_dto(request, UserRegisterDTO)
-    except InvalidInputError as e:
-        return e.to_response()
-
-    try:
-        await _check_ip_rate_limit(request)
-    except RateLimitExceeded as e:
-        return e.to_response()
+    dto = await parse_json_dto(request, UserRegisterDTO)
+    await _check_ip_rate_limit(request)
 
     user_service: UserService = request.app[USER_SERVICE_KEY]
     try:
@@ -387,10 +350,6 @@ async def handle_register(request: web.Request) -> web.Response:
         return web.json_response(BaseResponse().to_dict())
     except ValueError as e:
         return web.json_response(create_error_response(str(e)).to_dict(), status=400)
-    except SupernoteError as err:
-        return err.to_response()
-    except Exception as err:
-        return SupernoteError.uncaught(err).to_response()
 
 
 @routes.post("/api/user/account/clear")
@@ -501,19 +460,16 @@ async def handle_retrieve_password(request: web.Request) -> web.Response:
     # We use a longer window for password reset to prevent enumeration
     ip = request.remote or UNKNOWN_IP
     rate_limiter = request.app[RATE_LIMITER_KEY]
-    try:
-        await rate_limiter.check(
-            f"{RESET_KEY_IP}:{ip}",
-            limit=LIMIT_PW_RESET_MAX,
-            window=LIMIT_PW_RESET_WINDOW,
-        )
-        await rate_limiter.check(
-            f"{RESET_KEY_ACCOUNT}:{account}",
-            limit=LIMIT_PW_RESET_MAX,
-            window=LIMIT_PW_RESET_WINDOW,
-        )
-    except RateLimitExceeded as e:
-        return e.to_response()
+    await rate_limiter.check(
+        f"{RESET_KEY_IP}:{ip}",
+        limit=LIMIT_PW_RESET_MAX,
+        window=LIMIT_PW_RESET_WINDOW,
+    )
+    await rate_limiter.check(
+        f"{RESET_KEY_ACCOUNT}:{account}",
+        limit=LIMIT_PW_RESET_MAX,
+        window=LIMIT_PW_RESET_WINDOW,
+    )
 
     try:
         updated = await user_service.retrieve_password(account, dto.password)
@@ -581,10 +537,7 @@ async def handle_list_api_keys(request: web.Request) -> web.Response:
 async def handle_create_api_key(request: web.Request) -> web.Response:
     """Generate and return a new static Bearer API key."""
     user_email = request[REQUEST_USER_KEY]
-    try:
-        req_dto = await parse_json_dto(request, CreateApiKeyDTO)
-    except InvalidInputError as err:
-        return err.to_response()
+    req_dto = await parse_json_dto(request, CreateApiKeyDTO)
 
     expires_at: int | None = None
     if req_dto.expires_in_days is not None:

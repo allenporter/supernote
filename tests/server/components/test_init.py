@@ -29,6 +29,7 @@ from supernote.server.components.ai import AiComponent
 from supernote.server.components.http import (
     HTTP_REGISTRAR_KEY,
     HttpRegistrar,
+    error_handling_middleware,
     jwt_auth_middleware,
 )
 from supernote.server.core import (
@@ -436,8 +437,9 @@ async def test_all_builtin_components_http_platform_end_to_end(
     middlewares = list(component_core.app.middlewares)
     trace_idx = middlewares.index(trace_middleware)
     assert trace_idx == len(http_registrar.outer_middlewares)
-    assert middlewares[trace_idx + 1] is jwt_auth_middleware
-    assert middlewares[trace_idx + 2 :] == list(http_registrar.inner_middlewares)
+    assert middlewares[trace_idx + 1] is error_handling_middleware
+    assert middlewares[trace_idx + 2] is jwt_auth_middleware
+    assert middlewares[trace_idx + 3 :] == list(http_registrar.inner_middlewares)
 
     resources = list(component_core.app.router.resources())
     canonicals = [r.canonical for r in resources]

@@ -27,10 +27,7 @@ from supernote.models.config import (
 )
 from supernote.server.components.http import HttpRegistrar
 from supernote.server.core import ServerCore
-from supernote.server.exceptions import (
-    InvalidInputError,
-    SupernoteError,
-)
+from supernote.server.exceptions import InvalidInputError
 from supernote.server.routes.decorators import require_admin
 
 from .service import CONFIG_SERVICE_KEY
@@ -53,35 +50,29 @@ async def handle_list_server_features(request: web.Request) -> web.Response:
 @require_admin
 async def handle_list_system_components(request: web.Request) -> web.Response:
     """Return runtime status and configuration provenance for all built-in components."""
-    try:
-        config_service = request.app[CONFIG_SERVICE_KEY]
-        statuses = await config_service.list_component_statuses()
-        return web.json_response(ComponentListResponseVO(components=statuses).to_dict())
-    except SupernoteError as err:
-        return err.to_response()
+    config_service = request.app[CONFIG_SERVICE_KEY]
+    statuses = await config_service.list_component_statuses()
+    return web.json_response(ComponentListResponseVO(components=statuses).to_dict())
 
 
 @require_admin
 async def handle_update_system_component(request: web.Request) -> web.Response:
     """Update and persist dynamic configuration for a built-in component."""
+    domain = request.match_info.get("domain", "").strip()
     try:
-        domain = request.match_info.get("domain", "").strip()
-        try:
-            dto = UpdateComponentConfigDTO.from_json(await request.text())
-        except (
-            json.JSONDecodeError,
-            InvalidFieldValue,
-            MissingField,
-            TypeError,
-            ValueError,
-        ) as err:
-            raise InvalidInputError(f"Invalid request payload: {err}") from err
+        dto = UpdateComponentConfigDTO.from_json(await request.text())
+    except (
+        json.JSONDecodeError,
+        InvalidFieldValue,
+        MissingField,
+        TypeError,
+        ValueError,
+    ) as err:
+        raise InvalidInputError(f"Invalid request payload: {err}") from err
 
-        config_service = request.app[CONFIG_SERVICE_KEY]
-        status = await config_service.update_component_config(domain, dto.config)
-        return web.json_response(ComponentStatusResponseVO(component=status).to_dict())
-    except SupernoteError as err:
-        return err.to_response()
+    config_service = request.app[CONFIG_SERVICE_KEY]
+    status = await config_service.update_component_config(domain, dto.config)
+    return web.json_response(ComponentStatusResponseVO(component=status).to_dict())
 
 
 async def async_setup_http(core: ServerCore, registrar: HttpRegistrar) -> None:

@@ -6,8 +6,6 @@ Mounts `POST /api/extended/transcript` onto the main `aiohttp` application via
 
 from __future__ import annotations
 
-import logging
-
 from aiohttp import web
 
 from supernote.models.base import create_error_response
@@ -18,7 +16,6 @@ from supernote.models.extended import (
 )
 from supernote.server.components.http import HttpRegistrar, parse_json_dto
 from supernote.server.core import ServerCore
-from supernote.server.exceptions import InvalidInputError, SupernoteError
 from supernote.server.keys import REQUEST_USER_KEY, USER_SERVICE_KEY
 from supernote.server.services.user import UserService
 
@@ -28,7 +25,6 @@ __all__ = [
     "async_setup_http",
 ]
 
-logger = logging.getLogger(__name__)
 routes = web.RouteTableDef()
 
 
@@ -36,10 +32,7 @@ routes = web.RouteTableDef()
 async def handle_extended_transcript(request: web.Request) -> web.Response:
     """Serve structured per-page notebook transcripts (`POST /api/extended/transcript`)."""
     user_email = request[REQUEST_USER_KEY]
-    try:
-        req_dto = await parse_json_dto(request, WebTranscriptRequestDTO)
-    except InvalidInputError as err:
-        return err.to_response()
+    req_dto = await parse_json_dto(request, WebTranscriptRequestDTO)
 
     user_service: UserService = request.app[USER_SERVICE_KEY]
     transcript_service: TranscriptService = request.app[TRANSCRIPT_SERVICE_KEY]
@@ -49,48 +42,42 @@ async def handle_extended_transcript(request: web.Request) -> web.Response:
             create_error_response("User not found").to_dict(), status=404
         )
 
-    try:
-        page_transcripts = await transcript_service.get_page_transcripts(
-            user_id=user_id,
-            file_id=req_dto.file_id,
-            start_index=req_dto.start_index,
-            end_index=req_dto.end_index,
-        )
-        title_transcripts = await transcript_service.get_title_transcripts(
-            user_id=user_id,
-            file_id=req_dto.file_id,
-        )
+    page_transcripts = await transcript_service.get_page_transcripts(
+        user_id=user_id,
+        file_id=req_dto.file_id,
+        start_index=req_dto.start_index,
+        end_index=req_dto.end_index,
+    )
+    title_transcripts = await transcript_service.get_title_transcripts(
+        user_id=user_id,
+        file_id=req_dto.file_id,
+    )
 
-        has_page_range = (
-            req_dto.start_index is not None or req_dto.end_index is not None
-        )
-        if not page_transcripts and (has_page_range or not title_transcripts):
-            return web.json_response(
-                create_error_response(
-                    f"No transcript found for notebook {req_dto.file_id}"
-                ).to_dict(),
-                status=404,
-            )
-
-        vo_pages = [
-            PageTranscriptVO(
-                page_index=p.page_index,
-                page_id=p.page_id,
-                text=p.text,
-                date=p.date,
-            )
-            for p in page_transcripts
-        ]
-
+    has_page_range = req_dto.start_index is not None or req_dto.end_index is not None
+    if not page_transcripts and (has_page_range or not title_transcripts):
         return web.json_response(
-            WebTranscriptResponseVO(
-                pages=vo_pages,
-                titles=title_transcripts,
-            ).to_dict()
+            create_error_response(
+                f"No transcript found for notebook {req_dto.file_id}"
+            ).to_dict(),
+            status=404,
         )
-    except Exception as err:
-        logger.exception("Error fetching notebook transcript")
-        return SupernoteError.uncaught(err).to_response()
+
+    vo_pages = [
+        PageTranscriptVO(
+            page_index=p.page_index,
+            page_id=p.page_id,
+            text=p.text,
+            date=p.date,
+        )
+        for p in page_transcripts
+    ]
+
+    return web.json_response(
+        WebTranscriptResponseVO(
+            pages=vo_pages,
+            titles=title_transcripts,
+        ).to_dict()
+    )
 
 
 async def async_setup_http(core: ServerCore, registrar: HttpRegistrar) -> None:

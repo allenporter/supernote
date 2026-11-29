@@ -112,47 +112,38 @@ async def handle_sync_start(request: web.Request) -> web.Response:
     user_service: UserService = request.app[USER_SERVICE_KEY]
     coordination_service: CoordinationService = request.app[COORDINATION_SERVICE_KEY]
 
-    try:
-        req_data = await parse_json_dto(request, SynchronousStartLocalDTO)
-        equipment_no = req_data.equipment_no or ""
-        user_id = await user_service.get_user_id(user_email)
-        is_empty = await file_service.is_empty(user_email)
-        sync_init_key = _sync_initialized_key(user_id)
+    req_data = await parse_json_dto(request, SynchronousStartLocalDTO)
+    equipment_no = req_data.equipment_no or ""
+    user_id = await user_service.get_user_id(user_email)
+    is_empty = await file_service.is_empty(user_email)
+    sync_init_key = _sync_initialized_key(user_id)
 
-        if is_empty:
-            await coordination_service.delete_value(sync_init_key)
-            syn_type = False
-        else:
-            syn_type = (await coordination_service.get_value(sync_init_key)) == "1"
+    if is_empty:
+        await coordination_service.delete_value(sync_init_key)
+        syn_type = False
+    else:
+        syn_type = (await coordination_service.get_value(sync_init_key)) == "1"
 
-        lock_key = _sync_lock_key(user_id)
-        owner_eq = await coordination_service.get_value(lock_key)
-        if owner_eq and owner_eq != equipment_no:
-            logger.info(
-                f"Sync conflict: user {user_email} already syncing from {owner_eq}"
-            )
-            return web.json_response(
-                create_error_response(
-                    error_msg="Another device is synchronizing",
-                    error_code="E0078",
-                ).to_dict(),
-                status=409,
-            )
-
-        await coordination_service.set_value(
-            lock_key, equipment_no, ttl=SYNC_LOCK_TIMEOUT
-        )
-
+    lock_key = _sync_lock_key(user_id)
+    owner_eq = await coordination_service.get_value(lock_key)
+    if owner_eq and owner_eq != equipment_no:
+        logger.info(f"Sync conflict: user {user_email} already syncing from {owner_eq}")
         return web.json_response(
-            SynchronousStartLocalVO(
-                equipment_no=req_data.equipment_no,
-                syn_type=syn_type,
-            ).to_dict()
+            create_error_response(
+                error_msg="Another device is synchronizing",
+                error_code="E0078",
+            ).to_dict(),
+            status=409,
         )
-    except SupernoteError as err:
-        return err.to_response()
-    except Exception as err:
-        return SupernoteError.uncaught(err).to_response()
+
+    await coordination_service.set_value(lock_key, equipment_no, ttl=SYNC_LOCK_TIMEOUT)
+
+    return web.json_response(
+        SynchronousStartLocalVO(
+            equipment_no=req_data.equipment_no,
+            syn_type=syn_type,
+        ).to_dict()
+    )
 
 
 @routes.post("/api/file/2/files/synchronous/end")
@@ -160,49 +151,42 @@ async def handle_sync_end(request: web.Request) -> web.Response:
     # Endpoint: POST /api/file/2/files/synchronous/end
     # Purpose: End a file synchronization session.
     # Response: SynchronousEndLocalVO
-    try:
-        req_data = await parse_json_dto(request, SynchronousEndLocalDTO)
-        user_email = request[REQUEST_USER_KEY]
-        user_service: UserService = request.app[USER_SERVICE_KEY]
-        file_service: FileService = request.app[FILE_SERVICE_KEY]
-        coordination_service: CoordinationService = request.app[
-            COORDINATION_SERVICE_KEY
-        ]
-        user_id = await user_service.get_user_id(user_email)
+    req_data = await parse_json_dto(request, SynchronousEndLocalDTO)
+    user_email = request[REQUEST_USER_KEY]
+    user_service: UserService = request.app[USER_SERVICE_KEY]
+    file_service: FileService = request.app[FILE_SERVICE_KEY]
+    coordination_service: CoordinationService = request.app[COORDINATION_SERVICE_KEY]
+    user_id = await user_service.get_user_id(user_email)
 
-        # Release lock if held by this equipment
-        lock_key = _sync_lock_key(user_id)
-        owner_eq = await coordination_service.get_value(lock_key)
-        if owner_eq == (req_data.equipment_no or ""):
-            await coordination_service.delete_value(lock_key)
+    # Release lock if held by this equipment
+    lock_key = _sync_lock_key(user_id)
+    owner_eq = await coordination_service.get_value(lock_key)
+    if owner_eq == (req_data.equipment_no or ""):
+        await coordination_service.delete_value(lock_key)
 
-        if req_data.flag != SYNC_FAILED_FLAG:
-            await coordination_service.set_value(
-                _sync_initialized_key(user_id),
-                "1",
-                ttl=SYNC_INITIALIZED_TTL,
-            )
-            try:
-                await file_service.prune_expired_recycle(user_id)
-            except Exception as err:
-                logger.warning(
-                    f"Failed opportunistic recycle bin cleanup for user {user_id}: {err}"
-                )
-            event_bus: LocalEventBus = request.app[EVENT_BUS_KEY]
-            await event_bus.publish(
-                SyncCompletedEvent(
-                    user_id=user_id,
-                    equipment_no=req_data.equipment_no,
-                )
-            )
-
-        return web.json_response(
-            SynchronousEndLocalVO(equipment_no=req_data.equipment_no).to_dict()
+    if req_data.flag != SYNC_FAILED_FLAG:
+        await coordination_service.set_value(
+            _sync_initialized_key(user_id),
+            "1",
+            ttl=SYNC_INITIALIZED_TTL,
         )
-    except SupernoteError as err:
-        return err.to_response()
-    except Exception as err:
-        return SupernoteError.uncaught(err).to_response()
+        try:
+            await file_service.prune_expired_recycle(user_id)
+        except Exception as err:
+            logger.warning(
+                f"Failed opportunistic recycle bin cleanup for user {user_id}: {err}"
+            )
+        event_bus: LocalEventBus = request.app[EVENT_BUS_KEY]
+        await event_bus.publish(
+            SyncCompletedEvent(
+                user_id=user_id,
+                equipment_no=req_data.equipment_no,
+            )
+        )
+
+    return web.json_response(
+        SynchronousEndLocalVO(equipment_no=req_data.equipment_no).to_dict()
+    )
 
 
 @routes.post("/api/file/2/files/list_folder")
@@ -214,25 +198,18 @@ async def handle_list_folder(request: web.Request) -> web.Response:
     user_email = request[REQUEST_USER_KEY]
     file_service: FileService = request.app[FILE_SERVICE_KEY]
 
-    try:
-        req_data = await parse_json_dto(request, ListFolderV2DTO)
-        path_str = req_data.path
-        entities = await file_service.list_folder(
-            user_email,
-            path_str,
-            req_data.recursive,
-        )
-        entries = [_to_entries_vo(e) for e in entities]
+    req_data = await parse_json_dto(request, ListFolderV2DTO)
+    path_str = req_data.path
+    entities = await file_service.list_folder(
+        user_email,
+        path_str,
+        req_data.recursive,
+    )
+    entries = [_to_entries_vo(e) for e in entities]
 
-        return web.json_response(
-            ListFolderLocalVO(
-                equipment_no=req_data.equipment_no, entries=entries
-            ).to_dict()
-        )
-    except SupernoteError as err:
-        return err.to_response()
-    except Exception as err:
-        return SupernoteError.uncaught(err).to_response()
+    return web.json_response(
+        ListFolderLocalVO(equipment_no=req_data.equipment_no, entries=entries).to_dict()
+    )
 
 
 @routes.post("/api/file/3/files/list_folder_v3")
@@ -244,25 +221,18 @@ async def handle_list_folder_v3(request: web.Request) -> web.Response:
     user_email = request[REQUEST_USER_KEY]
     file_service: FileService = request.app[FILE_SERVICE_KEY]
 
-    try:
-        req_data = await parse_json_dto(request, ListFolderLocalDTO)
-        folder_id = req_data.id
-        entities = await file_service.list_folder_by_id(
-            user_email,
-            folder_id,
-            req_data.recursive,
-        )
-        entries = [_to_entries_vo(e) for e in entities]
+    req_data = await parse_json_dto(request, ListFolderLocalDTO)
+    folder_id = req_data.id
+    entities = await file_service.list_folder_by_id(
+        user_email,
+        folder_id,
+        req_data.recursive,
+    )
+    entries = [_to_entries_vo(e) for e in entities]
 
-        return web.json_response(
-            ListFolderLocalVO(
-                equipment_no=req_data.equipment_no, entries=entries
-            ).to_dict()
-        )
-    except SupernoteError as err:
-        return err.to_response()
-    except Exception as err:
-        return SupernoteError.uncaught(err).to_response()
+    return web.json_response(
+        ListFolderLocalVO(equipment_no=req_data.equipment_no, entries=entries).to_dict()
+    )
 
 
 @routes.post("/api/file/2/users/get_space_usage")
@@ -273,26 +243,21 @@ async def handle_capacity_query(request: web.Request) -> web.Response:
 
     user_email = request[REQUEST_USER_KEY]
     file_service: FileService = request.app[FILE_SERVICE_KEY]
-    try:
-        req_data = await parse_json_object(request, allow_empty=True)
-        equipment_no = req_data.get("equipmentNo", "")
-        used = await file_service.get_storage_usage(user_email)
-        allocated = await file_service.get_storage_quota(user_email)
+    req_data = await parse_json_object(request, allow_empty=True)
+    equipment_no = req_data.get("equipmentNo", "")
+    used = await file_service.get_storage_usage(user_email)
+    allocated = await file_service.get_storage_quota(user_email)
 
-        return web.json_response(
-            CapacityLocalVO(
-                equipment_no=equipment_no,
-                used=used,
-                allocation_vo=AllocationVO(
-                    tag="personal",
-                    allocated=allocated,
-                ),
-            ).to_dict()
-        )
-    except SupernoteError as err:
-        return err.to_response()
-    except Exception as err:
-        return SupernoteError.uncaught(err).to_response()
+    return web.json_response(
+        CapacityLocalVO(
+            equipment_no=equipment_no,
+            used=used,
+            allocation_vo=AllocationVO(
+                tag="personal",
+                allocated=allocated,
+            ),
+        ).to_dict()
+    )
 
 
 @routes.post("/api/file/3/files/query/by/path_v3")
@@ -304,20 +269,15 @@ async def handle_query_by_path(request: web.Request) -> web.Response:
     user_email = request[REQUEST_USER_KEY]
     file_service: FileService = request.app[FILE_SERVICE_KEY]
 
-    try:
-        req_data = await parse_json_dto(request, FileQueryByPathLocalDTO)
-        path_str = req_data.path
-        entity = await file_service.get_file_info(user_email, path_str)
-        return web.json_response(
-            FileQueryByPathLocalVO(
-                equipment_no=req_data.equipment_no,
-                entries_vo=_to_entries_vo(entity) if entity else None,
-            ).to_dict()
-        )
-    except SupernoteError as err:
-        return err.to_response()
-    except Exception as err:
-        return SupernoteError.uncaught(err).to_response()
+    req_data = await parse_json_dto(request, FileQueryByPathLocalDTO)
+    path_str = req_data.path
+    entity = await file_service.get_file_info(user_email, path_str)
+    return web.json_response(
+        FileQueryByPathLocalVO(
+            equipment_no=req_data.equipment_no,
+            entries_vo=_to_entries_vo(entity) if entity else None,
+        ).to_dict()
+    )
 
 
 @routes.post("/api/file/3/files/query_v3")
@@ -329,20 +289,15 @@ async def handle_query_v3(request: web.Request) -> web.Response:
     user_email = request[REQUEST_USER_KEY]
     file_service: FileService = request.app[FILE_SERVICE_KEY]
 
-    try:
-        req_data = await parse_json_dto(request, FileQueryLocalDTO)
-        file_id = req_data.id
-        entity = await file_service.get_file_info_by_id(user_email, int(file_id))
-        return web.json_response(
-            FileQueryLocalVO(
-                equipment_no=req_data.equipment_no,
-                entries_vo=_to_entries_vo(entity) if entity else None,
-            ).to_dict()
-        )
-    except SupernoteError as err:
-        return err.to_response()
-    except Exception as err:
-        return SupernoteError.uncaught(err).to_response()
+    req_data = await parse_json_dto(request, FileQueryLocalDTO)
+    file_id = req_data.id
+    entity = await file_service.get_file_info_by_id(user_email, int(file_id))
+    return web.json_response(
+        FileQueryLocalVO(
+            equipment_no=req_data.equipment_no,
+            entries_vo=_to_entries_vo(entity) if entity else None,
+        ).to_dict()
+    )
 
 
 @routes.post("/api/file/3/files/upload/apply")
@@ -354,61 +309,56 @@ async def handle_upload_apply(request: web.Request) -> web.Response:
     user_email = request[REQUEST_USER_KEY]
     file_service: FileService = request.app[FILE_SERVICE_KEY]
 
+    req_data = await parse_json_dto(request, FileUploadApplyLocalDTO)
+    file_name = req_data.file_name
     try:
-        req_data = await parse_json_dto(request, FileUploadApplyLocalDTO)
-        file_name = req_data.file_name
-        try:
-            prospective_size = int(req_data.size) if req_data.size else 0
-        except (ValueError, TypeError):
-            prospective_size = 0
+        prospective_size = int(req_data.size) if req_data.size else 0
+    except (ValueError, TypeError):
+        prospective_size = 0
 
-        await file_service.check_upload_apply_device(
-            user_email, req_data.path, file_name, prospective_size
-        )
+    await file_service.check_upload_apply_device(
+        user_email, req_data.path, file_name, prospective_size
+    )
 
-        url_signer: UrlSigner = request.app[URL_SIGNER_KEY]
+    url_signer: UrlSigner = request.app[URL_SIGNER_KEY]
 
-        # Generate a unique inner name for storage
-        inner_name = generate_inner_name(file_name, req_data.equipment_no)
-        encoded_name = urllib.parse.quote(inner_name)
+    # Generate a unique inner name for storage
+    inner_name = generate_inner_name(file_name, req_data.equipment_no)
+    encoded_name = urllib.parse.quote(inner_name)
 
-        # Simple Upload URL: /api/oss/upload?path={name}&timestamp={ms}
-        base_url = get_request_base_url(request)
-        simple_path = f"/api/oss/upload?path={encoded_name}"
-        full_upload_url_path = await url_signer.sign(
-            simple_path, user=request[REQUEST_USER_KEY]
-        )
-        full_upload_url = f"{base_url}{full_upload_url_path}"
+    # Simple Upload URL: /api/oss/upload?path={name}&timestamp={ms}
+    base_url = get_request_base_url(request)
+    simple_path = f"/api/oss/upload?path={encoded_name}"
+    full_upload_url_path = await url_signer.sign(
+        simple_path, user=request[REQUEST_USER_KEY]
+    )
+    full_upload_url = f"{base_url}{full_upload_url_path}"
 
-        # Extract signature and timestamp using UrlSigner helpers
-        signature = UrlSigner.extract_signature(full_upload_url_path)
-        x_amz_date = UrlSigner.extract_timestamp(full_upload_url_path)
-        if not signature or not x_amz_date:
-            raise SupernoteError("Server generated invalid upload URL")
+    # Extract signature and timestamp using UrlSigner helpers
+    signature = UrlSigner.extract_signature(full_upload_url_path)
+    x_amz_date = UrlSigner.extract_timestamp(full_upload_url_path)
+    if not signature or not x_amz_date:
+        raise SupernoteError("Server generated invalid upload URL")
 
-        # Part Upload URL: /api/oss/upload/part?path={name}
-        # Client will append &uploadId=...&partNumber=...
-        part_path = f"/api/oss/upload/part?path={encoded_name}"
-        part_upload_url_path = await url_signer.sign(
-            part_path, user=request[REQUEST_USER_KEY]
-        )
-        part_upload_url = f"{base_url}{part_upload_url_path}"
+    # Part Upload URL: /api/oss/upload/part?path={name}
+    # Client will append &uploadId=...&partNumber=...
+    part_path = f"/api/oss/upload/part?path={encoded_name}"
+    part_upload_url_path = await url_signer.sign(
+        part_path, user=request[REQUEST_USER_KEY]
+    )
+    part_upload_url = f"{base_url}{part_upload_url_path}"
 
-        return web.json_response(
-            FileUploadApplyLocalVO(
-                equipment_no=req_data.equipment_no or "",
-                bucket_name=file_name,  # Reference impl checks this matches filename
-                inner_name=inner_name,
-                x_amz_date=x_amz_date,
-                authorization=signature,
-                full_upload_url=full_upload_url,
-                part_upload_url=part_upload_url,
-            ).to_dict()
-        )
-    except SupernoteError as err:
-        return err.to_response()
-    except Exception as err:
-        return SupernoteError.uncaught(err).to_response()
+    return web.json_response(
+        FileUploadApplyLocalVO(
+            equipment_no=req_data.equipment_no or "",
+            bucket_name=file_name,  # Reference impl checks this matches filename
+            inner_name=inner_name,
+            x_amz_date=x_amz_date,
+            authorization=signature,
+            full_upload_url=full_upload_url,
+            part_upload_url=part_upload_url,
+        ).to_dict()
+    )
 
 
 @routes.post("/api/file/2/files/upload/finish")
@@ -420,24 +370,19 @@ async def handle_upload_finish(request: web.Request) -> web.Response:
     user_email = request[REQUEST_USER_KEY]
     file_service: FileService = request.app[FILE_SERVICE_KEY]
 
-    try:
-        req_data = await parse_json_dto(request, FileUploadFinishLocalDTO)
-        if not req_data.inner_name:
-            return web.json_response(
-                create_error_response("Invalid upload missing inner name").to_dict(),
-                status=400,
-            )
-        entity = await file_service.finish_upload(
-            user_email,
-            req_data.file_name,
-            req_data.path,
-            req_data.content_hash,
-            inner_name=req_data.inner_name,
+    req_data = await parse_json_dto(request, FileUploadFinishLocalDTO)
+    if not req_data.inner_name:
+        return web.json_response(
+            create_error_response("Invalid upload missing inner name").to_dict(),
+            status=400,
         )
-    except SupernoteError as err:
-        return err.to_response()
-    except Exception as err:
-        return SupernoteError.uncaught(err).to_response()
+    entity = await file_service.finish_upload(
+        user_email,
+        req_data.file_name,
+        req_data.path,
+        req_data.content_hash,
+        inner_name=req_data.inner_name,
+    )
     if not entity.md5:
         return web.json_response(
             create_error_response(error_msg="Invalid upload missing md5").to_dict(),
@@ -465,31 +410,23 @@ async def handle_download_apply(request: web.Request) -> web.Response:
     user_email = request[REQUEST_USER_KEY]
     file_service: FileService = request.app[FILE_SERVICE_KEY]
 
-    try:
-        req_data = await parse_json_dto(request, FileDownloadLocalDTO)
-        file_id = int(req_data.id)
-        # Verify file exists using VFS
-        info = await file_service.get_file_info_by_id(user_email, file_id)
-        if not info:
-            raise FileNotFound("File not found")
+    req_data = await parse_json_dto(request, FileDownloadLocalDTO)
+    file_id = int(req_data.id)
+    # Verify file exists using VFS
+    info = await file_service.get_file_info_by_id(user_email, file_id)
+    if not info:
+        raise FileNotFound("File not found")
 
-        # Generate signed download URL
-        url_signer: UrlSigner = request.app[URL_SIGNER_KEY]
+    # Generate signed download URL
+    url_signer: UrlSigner = request.app[URL_SIGNER_KEY]
 
-        # OSS download URL: /api/oss/download?path={id}
-        path_to_sign = f"/api/oss/download?path={info.id}"
+    # OSS download URL: /api/oss/download?path={id}
+    path_to_sign = f"/api/oss/download?path={info.id}"
 
-        # helper returns: ...?signature=...
-        signed_path = await url_signer.sign(
-            path_to_sign, user=user_email, single_use=False
-        )
-        base_url = get_request_base_url(request)
-        download_url = f"{base_url}{signed_path}"
-
-    except SupernoteError as err:
-        return err.to_response()
-    except Exception as err:
-        return SupernoteError.uncaught(err).to_response()
+    # helper returns: ...?signature=...
+    signed_path = await url_signer.sign(path_to_sign, user=user_email, single_use=False)
+    base_url = get_request_base_url(request)
+    download_url = f"{base_url}{signed_path}"
 
     return web.json_response(
         FileDownloadLocalVO(
@@ -523,13 +460,8 @@ async def handle_create_folder(request: web.Request) -> web.Response:
     user_email = request[REQUEST_USER_KEY]
     file_service: FileService = request.app[FILE_SERVICE_KEY]
 
-    try:
-        req_data = await parse_json_dto(request, CreateFolderLocalDTO)
-        entry = await file_service.create_directory(user_email, req_data.path)
-    except SupernoteError as err:
-        return err.to_response()
-    except Exception as err:
-        return SupernoteError.uncaught(err).to_response()
+    req_data = await parse_json_dto(request, CreateFolderLocalDTO)
+    entry = await file_service.create_directory(user_email, req_data.path)
     return web.json_response(
         CreateFolderLocalVO(
             equipment_no=req_data.equipment_no,
@@ -547,16 +479,11 @@ async def handle_delete_folder(request: web.Request) -> web.Response:
     user_email = request[REQUEST_USER_KEY]
     file_service: FileService = request.app[FILE_SERVICE_KEY]
 
-    try:
-        req_data = await parse_json_dto(request, DeleteFolderLocalDTO)
-        deleted_item = await file_service.delete_item(
-            user_email,
-            req_data.id,
-        )
-    except SupernoteError as err:
-        return err.to_response()
-    except Exception as err:
-        return SupernoteError.uncaught(err).to_response()
+    req_data = await parse_json_dto(request, DeleteFolderLocalDTO)
+    deleted_item = await file_service.delete_item(
+        user_email,
+        req_data.id,
+    )
 
     return web.json_response(
         DeleteFolderLocalVO(
@@ -575,18 +502,13 @@ async def handle_move_file(request: web.Request) -> web.Response:
     user_email = request[REQUEST_USER_KEY]
     file_service: FileService = request.app[FILE_SERVICE_KEY]
 
-    try:
-        req_data = await parse_json_dto(request, FileMoveLocalDTO)
-        result = await file_service.move_item(
-            user_email,
-            req_data.id,
-            req_data.to_path,
-            req_data.autorename,
-        )
-    except SupernoteError as err:
-        return err.to_response()
-    except Exception as err:
-        return SupernoteError.uncaught(err).to_response()
+    req_data = await parse_json_dto(request, FileMoveLocalDTO)
+    result = await file_service.move_item(
+        user_email,
+        req_data.id,
+        req_data.to_path,
+        req_data.autorename,
+    )
     return web.json_response(
         FileMoveLocalVO(
             equipment_no=req_data.equipment_no,
@@ -604,18 +526,13 @@ async def handle_copy_file(request: web.Request) -> web.Response:
     user_email = request[REQUEST_USER_KEY]
     file_service: FileService = request.app[FILE_SERVICE_KEY]
 
-    try:
-        req_data = await parse_json_dto(request, FileCopyLocalDTO)
-        result = await file_service.copy_item(
-            user_email,
-            req_data.id,
-            req_data.to_path,
-            req_data.autorename,
-        )
-    except SupernoteError as err:
-        return err.to_response()
-    except Exception as err:
-        return SupernoteError.uncaught(err).to_response()
+    req_data = await parse_json_dto(request, FileCopyLocalDTO)
+    result = await file_service.copy_item(
+        user_email,
+        req_data.id,
+        req_data.to_path,
+        req_data.autorename,
+    )
     return web.json_response(
         FileCopyLocalVO(
             equipment_no=req_data.equipment_no,

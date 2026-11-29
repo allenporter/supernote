@@ -26,8 +26,6 @@ Mounts `GET /api/extended/events` onto the main `aiohttp` application via
 
 from __future__ import annotations
 
-import logging
-
 from aiohttp import web
 
 from supernote.models.base import create_error_response
@@ -37,7 +35,6 @@ from supernote.models.events import (
 )
 from supernote.server.components.http import HttpRegistrar, parse_query_dto
 from supernote.server.core import ServerCore
-from supernote.server.exceptions import InvalidInputError, SupernoteError
 from supernote.server.keys import (
     REQUEST_ACTOR_KEY,
     REQUEST_USER_KEY,
@@ -52,7 +49,6 @@ __all__ = [
     "routes",
 ]
 
-logger = logging.getLogger(__name__)
 routes = web.RouteTableDef()
 
 
@@ -60,10 +56,7 @@ routes = web.RouteTableDef()
 async def handle_list_events(request: web.Request) -> web.Response:
     """Serve the incremental per-user domain event feed (`GET /api/extended/events`)."""
     user_email = request[REQUEST_USER_KEY]
-    try:
-        req_dto = parse_query_dto(request, EventFeedRequestDTO)
-    except InvalidInputError as err:
-        return err.to_response()
+    req_dto = parse_query_dto(request, EventFeedRequestDTO)
 
     user_service: UserService = request.app[USER_SERVICE_KEY]
     event_log_service: EventLogService = request.app[EVENT_LOG_SERVICE_KEY]
@@ -84,28 +77,20 @@ async def handle_list_events(request: web.Request) -> web.Response:
         else None
     )
 
-    try:
-        page = await event_log_service.list_events(
-            user_id=user_id,
-            sync_token=req_dto.sync_token,
-            event_types=req_dto.event_type_list,
-            file_id=req_dto.file_id,
-            exclude_actors=exclude_actors,
-            limit=req_dto.limit,
-        )
-        vo = EventFeedListVO(
-            events=[ev.to_vo() for ev in page.events],
-            next_sync_token=page.next_sync_token,
-            has_more=page.has_more,
-        )
-        return web.json_response(vo.to_dict())
-    except SupernoteError as err:
-        return err.to_response()
-    except Exception:
-        logger.exception("Error listing domain events")
-        return web.json_response(
-            create_error_response("Internal server error").to_dict(), status=500
-        )
+    page = await event_log_service.list_events(
+        user_id=user_id,
+        sync_token=req_dto.sync_token,
+        event_types=req_dto.event_type_list,
+        file_id=req_dto.file_id,
+        exclude_actors=exclude_actors,
+        limit=req_dto.limit,
+    )
+    vo = EventFeedListVO(
+        events=[ev.to_vo() for ev in page.events],
+        next_sync_token=page.next_sync_token,
+        has_more=page.has_more,
+    )
+    return web.json_response(vo.to_dict())
 
 
 async def async_setup_http(core: ServerCore, registrar: HttpRegistrar) -> None:

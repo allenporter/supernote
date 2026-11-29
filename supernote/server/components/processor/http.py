@@ -10,8 +10,6 @@ Mounts onto the main `aiohttp` application via `async_setup_http`:
 
 from __future__ import annotations
 
-import logging
-
 from aiohttp import web
 
 from supernote.models.base import (
@@ -35,7 +33,6 @@ from supernote.server.components.http import (
     parse_json_object,
 )
 from supernote.server.core import ServerCore
-from supernote.server.exceptions import InvalidInputError, SupernoteError
 from supernote.server.keys import (
     REQUEST_USER_KEY,
     USER_SERVICE_KEY,
@@ -50,7 +47,6 @@ __all__ = [
     "async_setup_http",
 ]
 
-logger = logging.getLogger(__name__)
 routes = web.RouteTableDef()
 
 
@@ -66,13 +62,9 @@ async def handle_list_system_tasks(request: web.Request) -> web.Response:
             create_error_response("User not found").to_dict(), status=404
         )
 
-    try:
-        task_vos, in_flight_ids = await processor_service.list_user_system_task_vos(
-            user_id=user_id
-        )
-    except Exception as err:
-        logger.exception("Error listing system tasks")
-        return SupernoteError.uncaught(err).to_response()
+    task_vos, in_flight_ids = await processor_service.list_user_system_task_vos(
+        user_id=user_id
+    )
 
     return web.json_response(
         SystemTaskListVO(
@@ -88,10 +80,7 @@ async def handle_list_system_tasks(request: web.Request) -> web.Response:
 async def handle_retry_system_tasks(request: web.Request) -> web.Response:
     """Clear failed task checkpoints for the authenticated user (or a specific file) and re-enqueue."""
     user_email = request[REQUEST_USER_KEY]
-    try:
-        req_dto = await parse_json_dto(request, RetrySystemTasksDTO, allow_empty=True)
-    except InvalidInputError as err:
-        return err.to_response()
+    req_dto = await parse_json_dto(request, RetrySystemTasksDTO, allow_empty=True)
 
     user_service: UserService = request.app[USER_SERVICE_KEY]
     processor_service: ProcessorService = request.app[PROCESSOR_SERVICE_KEY]
@@ -101,27 +90,18 @@ async def handle_retry_system_tasks(request: web.Request) -> web.Response:
             create_error_response("User not found").to_dict(), status=404
         )
 
-    try:
-        retried_ids = await processor_service.retry_failed_tasks(
-            user_id=user_id,
-            file_id=req_dto.file_id,
-        )
-        return web.json_response(
-            RetrySystemTasksVO(retried_file_ids=retried_ids).to_dict()
-        )
-    except Exception as err:
-        logger.exception("Error retrying failed system tasks")
-        return SupernoteError.uncaught(err).to_response()
+    retried_ids = await processor_service.retry_failed_tasks(
+        user_id=user_id,
+        file_id=req_dto.file_id,
+    )
+    return web.json_response(RetrySystemTasksVO(retried_file_ids=retried_ids).to_dict())
 
 
 @routes.post("/api/extended/file/processing/status")
 async def handle_file_processing_status(request: web.Request) -> web.Response:
     """Return aggregated processing status for a list of files."""
     user_email = request[REQUEST_USER_KEY]
-    try:
-        req_dto = await parse_json_dto(request, FileProcessingStatusDTO)
-    except InvalidInputError as err:
-        return err.to_response()
+    req_dto = await parse_json_dto(request, FileProcessingStatusDTO)
 
     user_service: UserService = request.app[USER_SERVICE_KEY]
     processor_service: ProcessorService = request.app[PROCESSOR_SERVICE_KEY]
@@ -131,18 +111,12 @@ async def handle_file_processing_status(request: web.Request) -> web.Response:
             create_error_response("User not found").to_dict(), status=404
         )
 
-    try:
-        statuses = await processor_service.get_file_processing_statuses(
-            user_id=user_id,
-            file_ids=req_dto.file_ids,
-        )
-        status_map = {str(fid): status for fid, status in statuses.items()}
-        return web.json_response(
-            FileProcessingStatusVO(status_map=status_map).to_dict()
-        )
-    except Exception as err:
-        logger.exception("Error fetching processing status")
-        return SupernoteError.uncaught(err).to_response()
+    statuses = await processor_service.get_file_processing_statuses(
+        user_id=user_id,
+        file_ids=req_dto.file_ids,
+    )
+    status_map = {str(fid): status for fid, status in statuses.items()}
+    return web.json_response(FileProcessingStatusVO(status_map=status_map).to_dict())
 
 
 @routes.post("/api/admin/queue/stop")
@@ -183,10 +157,7 @@ async def handle_queue_status(request: web.Request) -> web.Response:
 @require_admin
 async def handle_reprocess(request: web.Request) -> web.Response:
     """Clear and trigger reprocessing of note tasks (Admin only)."""
-    try:
-        req_data = await parse_json_object(request)
-    except InvalidInputError as err:
-        return err.to_response()
+    req_data = await parse_json_object(request)
     task_type = req_data.get("task_type", "summary")
     file_id = req_data.get("file_id")
     cascade = req_data.get("cascade", False)
