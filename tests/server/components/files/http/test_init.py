@@ -318,3 +318,110 @@ async def test_presigned_upload_uses_configured_base_url(
             )
     finally:
         config._base_url = orig_base
+
+
+async def test_http_upload_document_epub_and_emits_sync_event(
+    client: Any,
+    auth_headers: dict[str, str],
+    test_user_id: int,
+) -> None:
+    """`POST /api/extended/files/upload` builds an EPUB in `/INBOX` and emits `VfsItemCreatedEvent`."""
+    event_bus = client.app[EVENT_BUS_KEY]
+    created_events: list[VfsItemCreatedEvent] = []
+
+    async def _on_created(ev: VfsItemCreatedEvent) -> None:
+        created_events.append(ev)
+
+    event_bus.subscribe(VfsItemCreatedEvent, _on_created)
+
+    resp = await client.post(
+        "/api/extended/files/upload",
+        headers=auth_headers,
+        json={
+            "title": "Morning Digest",
+            "content": "# Morning Digest\n\nKey updates for today.\n",
+            "format": "epub",
+            "author": "Assistant",
+        },
+    )
+    await asyncio.sleep(0)
+
+    assert resp.status == 200
+    payload = await resp.json()
+    assert payload["success"] is True
+    assert payload["format"] == "epub"
+    assert payload["media_type"] == "application/epub+zip"
+    assert payload["file"]["name"] == "Morning Digest.epub"
+    assert payload["file"]["path"] == "/INBOX/Morning Digest.epub"
+    assert payload["file"]["size"] > 0
+
+    assert len(created_events) == 1
+    assert created_events[0].user_id == test_user_id
+    assert created_events[0].name == "Morning Digest.epub"
+
+
+async def test_http_upload_document_raw_and_pdf_with_conflict(
+    client: Any,
+    auth_headers: dict[str, str],
+    test_users: list[str],
+) -> None:
+    """`POST /api/extended/files/upload` supports `raw` and `pdf`, returning 409 on collision."""
+    file_service = client.app[FILE_SERVICE_KEY]
+    await file_service.create_directory(test_users[0], "/INBOX")
+
+    raw_resp = await client.post(
+        "/api/extended/files/upload",
+        headers=auth_headers,
+        json={"file_name": "notes.txt", "content": "plain text"},
+    )
+    assert raw_resp.status == 200
+    raw_json = await raw_resp.json()
+    assert raw_json["format"] == "raw"
+    assert raw_json["file"]["path"] == "/INBOX/notes.txt"
+
+    body = {
+        "title": "Research Summary",
+        "content": "## Abstract\n\nA concise summary.\n",
+        "format": "pdf",
+    }
+    first = await client.post(
+        "/api/extended/files/upload",
+        headers=auth_headers,
+        json=body,
+    )
+    assert first.status == 200
+    first_json = await first.json()
+    assert first_json["format"] == "pdf"
+    assert first_json["media_type"] == "application/pdf"
+    assert first_json["file"]["name"] == "Research Summary.pdf"
+
+    conflict = await client.post(
+        "/api/extended/files/upload",
+        headers=auth_headers,
+        json=body,
+    )
+    assert conflict.status == 409
+    conflict_json = await conflict.json()
+    assert conflict_json["success"] is False
+    assert conflict_json["errorCode"] == ErrorCode.CONFLICT
+
+
+async def test_http_upload_document_rejects_bad_format_and_unauthenticated(
+    client: Any,
+    auth_headers: dict[str, str],
+) -> None:
+    """Unauthenticated requests get 401; unsupported formats get 400."""
+    unauth = await client.post(
+        "/api/extended/files/upload",
+        json={"title": "Test", "content": "Hello", "format": "epub"},
+    )
+    assert unauth.status == 401
+
+    bad_fmt = await client.post(
+        "/api/extended/files/upload",
+        headers=auth_headers,
+        json={"title": "Test", "content": "Hello", "format": "docx"},
+    )
+    assert bad_fmt.status == 400
+    bad_json = await bad_fmt.json()
+    assert bad_json["errorCode"] == ErrorCode.BAD_REQUEST
