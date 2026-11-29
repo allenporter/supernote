@@ -6,14 +6,16 @@ or Apple Vision in one place, each backend registers its supported capabilities
 here during server startup, and this component wraps every model with shared
 Prometheus metrics, concurrency limiting, and embedding vector validation.
 
-Provides `AiComponent`, `AI_PLATFORMS` (``("ocr", "summary", "embedding")``),
+Provides `AiComponent`, `AI_PLATFORMS` (``("ocr", "summary", "embedding", "text")``),
 and `AiRegistrar` (passed into
 ``<component>.<platform>:async_setup_<platform>(core, registrar)``).
 """
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
@@ -42,7 +44,8 @@ from supernote.server.ai.models.text import (
     TextGenerationModel,
 )
 from supernote.server.core import ServerCore
-from supernote.server.utils.prompt_loader import PROMPT_LOADER
+from supernote.server.events import Event
+from supernote.server.utils.prompt_loader import PROMPT_LOADER, RESOURCES_DIR
 
 from .config import AiComponentConfig
 
@@ -56,8 +59,22 @@ __all__ = [
     "SUMMARY_MODEL_KEY",
     "TEXT_MODEL_KEY",
     "AiComponent",
+    "AiModelsUpdatedEvent",
     "AiRegistrar",
 ]
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class AiModelsUpdatedEvent(Event):
+    """Published inline when `AiComponent` rebinds active AI role models at runtime."""
+
+    ocr_model: OcrModel | None
+    summary_model: SummaryModel | None
+    embedding_model: EmbeddingModel | None
+    text_model: TextGenerationModel | None
+
 
 AI_PLATFORMS: tuple[str, ...] = ("ocr", "summary", "embedding", "text")
 """AI capability platform names hosted by `AiComponent`."""
@@ -100,6 +117,10 @@ def _register_factory(
     registry[key] = factory
 
 
+class _UnsupportedProviderError(ValueError):
+    """Raised when a configured AI role references a provider type that is not registered."""
+
+
 def _instantiate_raw_model(
     registry: Mapping[str, Callable[[str, str], _ModelT | None]],
     capability: str,
@@ -112,7 +133,7 @@ def _instantiate_raw_model(
     key = raw_provider_type.strip().lower()
     factory = registry.get(key)
     if factory is None:
-        raise ValueError(
+        raise _UnsupportedProviderError(
             f"Unsupported {capability} model provider type: {raw_provider_type!r}"
         )
     model = factory(model_cfg.provider, model_cfg.model)
@@ -249,21 +270,71 @@ class AiRegistrar:
             max_concurrency=model_cfg.max_concurrency,
         )
 
+    def resolve_models(
+        self,
+        config: AiComponentConfig,
+        *,
+        strict: bool = False,
+    ) -> AiModelsUpdatedEvent:
+        """Instantiate all configured AI role models; raise `ValueError` if ``strict`` and a configured provider is unavailable."""
+
+        def _resolve_role(
+            role_name: str,
+            factory: Callable[[AiComponentConfig], _ModelT | None],
+        ) -> _ModelT | None:
+            try:
+                return factory(config)
+            except _UnsupportedProviderError as err:
+                if strict:
+                    raise
+                logger.warning(
+                    "Skipping unavailable %s model at startup: %s", role_name, err
+                )
+                return None
+
+        ocr_model = _resolve_role("OCR", self.create_ocr_model)
+        summary_model = _resolve_role("summary", self.create_summary_model)
+        embedding_model = _resolve_role("embedding", self.create_embedding_model)
+        text_model = _resolve_role("text", self.create_text_model)
+        if strict:
+            for role_name, role_cfg, resolved_model in (
+                ("OCR", config.ocr, ocr_model),
+                ("summary", config.summary, summary_model),
+                ("embedding", config.embedding, embedding_model),
+                ("text", config.text, text_model),
+            ):
+                if role_cfg is not None and resolved_model is None:
+                    raise ValueError(
+                        f"Provider {role_cfg.provider!r} is not configured for "
+                        f"{role_name} model {role_cfg.model!r}"
+                    )
+        return AiModelsUpdatedEvent(
+            ocr_model=ocr_model,
+            summary_model=summary_model,
+            embedding_model=embedding_model,
+            text_model=text_model,
+        )
+
+    def bind_to_app(
+        self,
+        app: web.Application,
+        models: AiModelsUpdatedEvent,
+    ) -> None:
+        """Bind resolved AI role models onto ``app``."""
+        app[OCR_MODEL_KEY] = models.ocr_model
+        app[SUMMARY_MODEL_KEY] = models.summary_model
+        app[EMBEDDING_MODEL_KEY] = models.embedding_model
+        app[TEXT_MODEL_KEY] = models.text_model
+
     def apply_to_app(
         self,
         app: web.Application,
         config: AiComponentConfig,
     ) -> tuple[OcrModel | None, SummaryModel | None, EmbeddingModel | None]:
         """Instantiate configured AI models and bind them onto ``app``."""
-        ocr_model = self.create_ocr_model(config)
-        summary_model = self.create_summary_model(config)
-        embedding_model = self.create_embedding_model(config)
-        text_model = self.create_text_model(config)
-        app[OCR_MODEL_KEY] = ocr_model
-        app[SUMMARY_MODEL_KEY] = summary_model
-        app[EMBEDDING_MODEL_KEY] = embedding_model
-        app[TEXT_MODEL_KEY] = text_model
-        return ocr_model, summary_model, embedding_model
+        models = self.resolve_models(config)
+        self.bind_to_app(app, models)
+        return models.ocr_model, models.summary_model, models.embedding_model
 
 
 class AiComponent:
@@ -297,6 +368,25 @@ class AiComponent:
     async def async_finalize_platforms(self, core: ServerCore) -> None:
         """Instantiate configured AI models and bind them onto ``core.app``."""
         self.get_platform_registrar().apply_to_app(core.app, self._config)
+
+    async def async_update_config(
+        self, core: ServerCore, config: Mapping[str, Any]
+    ) -> None:
+        """Live-reconfigure AI role models in place without tearing down hosted platforms."""
+        new_config = AiComponentConfig.from_dict(dict(config))
+        registrar = self.get_platform_registrar()
+        models = registrar.resolve_models(new_config, strict=True)
+
+        if new_config.prompts_dir != self._config.prompts_dir:
+            PROMPT_LOADER.configure(
+                Path(new_config.prompts_dir)
+                if new_config.prompts_dir
+                else RESOURCES_DIR
+            )
+
+        registrar.bind_to_app(core.app, models)
+        self._config = new_config
+        await core.event_bus.publish(models)
 
     async def async_start(self, core: ServerCore) -> None:
         """No-op; AI model clients are invoked on demand by workers and services."""

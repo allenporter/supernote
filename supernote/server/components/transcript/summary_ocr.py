@@ -146,7 +146,8 @@ class SummaryOcrModule(ProcessorModule):
         page_id: str | None = None,
         **kwargs: object,
     ) -> None:
-        if self.ocr_model is None:
+        ocr_model = self.ocr_model
+        if ocr_model is None:
             raise ValueError("OCR model not configured")
         raw_user_id = kwargs.get("user_id")
         if not isinstance(raw_user_id, int):
@@ -208,9 +209,7 @@ class SummaryOcrModule(ProcessorModule):
                     notebook_create_time=creation_time,
                 )
                 prompt = format_ocr_prompt(page_metadata, vocabulary=vocabulary)
-                stripped = (
-                    await self.ocr_model.extract_text(png_bytes, prompt)
-                ).strip()
+                stripped = (await ocr_model.extract_text(png_bytes, prompt)).strip()
                 if stripped:
                     page_texts.append(stripped)
 
@@ -239,7 +238,7 @@ class SummaryOcrModule(ProcessorModule):
                 summary_id=summary_id,
                 handwrite_md5=handwrite_md5,
                 text_content=text_content,
-                model_id=self.ocr_model.model_id,
+                model_id=ocr_model.model_id,
             )
             if self.event_bus is not None and text_content.strip():
                 await self.event_bus.publish(
@@ -251,7 +250,7 @@ class SummaryOcrModule(ProcessorModule):
                         source_path=current_source_path,
                         handwrite_md5=handwrite_md5,
                         text_content=text_content,
-                        model_id=self.ocr_model.model_id,
+                        model_id=ocr_model.model_id,
                     )
                 )
             logger.info(
@@ -259,6 +258,6 @@ class SummaryOcrModule(ProcessorModule):
                 len(page_numbers),
                 summary_id,
                 user_id,
-                self.ocr_model.model_id,
+                ocr_model.model_id,
             )
             return

@@ -22,7 +22,7 @@ from supernote.server.ai.prompts import (
     format_ocr_prompt,
     format_title_ocr_prompt,
 )
-from supernote.server.components.ai import OCR_MODEL_KEY
+from supernote.server.components.ai import OCR_MODEL_KEY, AiModelsUpdatedEvent
 from supernote.server.components.conversion import CONVERSION_SERVICE_KEY
 from supernote.server.components.note_metadata import (
     NOTE_METADATA_SERVICE_KEY,
@@ -243,7 +243,8 @@ class OcrModule(ProcessorModule):
             logger.error(f"Page ID required for OCR processing of file {file_id}")
             return
 
-        if self.ocr_model is None:
+        ocr_model = self.ocr_model
+        if ocr_model is None:
             raise ValueError("OCR model not configured")
 
         async with session_manager.session() as session:
@@ -346,7 +347,7 @@ class OcrModule(ProcessorModule):
         png_data = await self.file_service.blob_storage.get_bytes(
             CACHE_BUCKET, png_path
         )
-        text_content = await self.ocr_model.extract_text(png_data, prompt)
+        text_content = await ocr_model.extract_text(png_data, prompt)
 
         async with session_manager.session() as session:
             content = await get_page_content_by_id(session, file_id, page_id)
@@ -393,7 +394,8 @@ class OcrModule(ProcessorModule):
         file_name: str | None,
     ) -> None:
         """Transcribe any uncached `<TITLEBITMAP>` crops on `page_index` and prune stale transcripts."""
-        if self.note_metadata_service is None or self.ocr_model is None:
+        ocr_model = self.ocr_model
+        if self.note_metadata_service is None or ocr_model is None:
             return
 
         async with session_manager.session() as session:
@@ -455,7 +457,7 @@ class OcrModule(ProcessorModule):
                 png_bytes = await self.file_service.blob_storage.get_bytes(
                     CACHE_BUCKET, png_key
                 )
-                raw_text = await self.ocr_model.extract_text(png_bytes, title_prompt)
+                raw_text = await ocr_model.extract_text(png_bytes, title_prompt)
                 normalized_text = " ".join(raw_text.split())
             await self._upsert_title_transcript(
                 session_manager,
@@ -534,19 +536,23 @@ async def async_setup_processor(
 ) -> None:
     """Register `OcrModule` and `SummaryOcrModule` with the `"processor"` platform."""
     ocr_model = core.app.get(OCR_MODEL_KEY)
-    registrar.register_module(
-        OcrModule(
-            file_service=core.file_service,
-            ocr_model=ocr_model,
-            note_metadata_service=core.app.get(NOTE_METADATA_SERVICE_KEY),
-        )
+    ocr_module = OcrModule(
+        file_service=core.file_service,
+        ocr_model=ocr_model,
+        note_metadata_service=core.app.get(NOTE_METADATA_SERVICE_KEY),
     )
-    registrar.register_module(
-        SummaryOcrModule(
-            blob_storage=core.blob_storage,
-            conversion_service=core.app[CONVERSION_SERVICE_KEY],
-            transcript_service=core.app[TRANSCRIPT_SERVICE_KEY],
-            ocr_model=ocr_model,
-            event_bus=core.event_bus,
-        )
+    summary_ocr_module = SummaryOcrModule(
+        blob_storage=core.blob_storage,
+        conversion_service=core.app[CONVERSION_SERVICE_KEY],
+        transcript_service=core.app[TRANSCRIPT_SERVICE_KEY],
+        ocr_model=ocr_model,
+        event_bus=core.event_bus,
     )
+
+    async def _on_ai_models_updated(event: AiModelsUpdatedEvent) -> None:
+        ocr_module.ocr_model = event.ocr_model
+        summary_ocr_module.ocr_model = event.ocr_model
+
+    core.event_bus.subscribe(AiModelsUpdatedEvent, _on_ai_models_updated, inline=True)
+    registrar.register_module(ocr_module)
+    registrar.register_module(summary_ocr_module)

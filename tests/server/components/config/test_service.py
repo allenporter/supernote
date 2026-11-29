@@ -2,20 +2,30 @@
 
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import Generator
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 import yaml
 
+from supernote.models.base import TaskType
 from supernote.models.config import (
     ComponentConfigSource,
     ComponentFieldSpecVO,
     ComponentFieldType,
 )
-from supernote.server.components import BuiltinComponentSpec
+from supernote.server.components import BUILTIN_COMPONENTS, BuiltinComponentSpec
+from supernote.server.components.ai import (
+    EMBEDDING_MODEL_KEY,
+    OCR_MODEL_KEY,
+    SUMMARY_MODEL_KEY,
+    TEXT_MODEL_KEY,
+    AiComponent,
+)
 from supernote.server.components.config.service import (
     _COMPONENT_CONFIG_KEY_PREFIX,
     ConfigService,
@@ -25,12 +35,19 @@ from supernote.server.components.config.service import (
     extract_component_field_specs,
     load_component_config_schema,
 )
+from supernote.server.components.events import EventsComponent
 from supernote.server.components.gemini.config import GeminiConfig
+from supernote.server.components.processor import PROCESSOR_SERVICE_KEY
+from supernote.server.components.search import SEARCH_SERVICE_KEY
 from supernote.server.components.webhooks.config import WebhookConfig
+from supernote.server.components.wiki.compiler import WIKI_COMPILER_KEY
 from supernote.server.components.wiki.config import WikiConfig
 from supernote.server.config import ServerConfig
 from supernote.server.core import ComponentError, ComponentLoader, ServerCore
+from supernote.server.exceptions import InvalidInputError
 from supernote.server.services.coordination import CoordinationService
+from supernote.server.utils.prompt_loader import PROMPT_LOADER, RESOURCES_DIR
+from tests.server.components.conftest import LoadComponents
 
 _WEBHOOKS_SPEC = BuiltinComponentSpec(
     domain="webhooks",
@@ -605,3 +622,483 @@ async def test_ai_and_provider_root_yaml_compatibility(
         )
     assert env_resolved["gemini"].source == ComponentConfigSource.ENV
     assert env_resolved["gemini"].config["api_key"] == "env-gemini-key"
+
+
+async def test_ai_provider_config_does_not_lock_roles_and_role_clearing_persists(
+    tmp_path: Path,
+    component_core: ServerCore,
+) -> None:
+    """`SUPERNOTE_GEMINI_API_KEY` pins `gemini` without locking `ai` roles, and clearing roles persists."""
+    empty_dir = tmp_path / "empty"
+    empty_dir.mkdir()
+    with patch.dict(
+        os.environ, {"SUPERNOTE_GEMINI_API_KEY": "secret-gemini-key"}, clear=True
+    ):
+        core = replace(component_core, config=ServerConfig.load(empty_dir))
+
+    loader = ComponentLoader()
+    service = ConfigService(core=core, loader=loader)
+
+    initial_statuses = {s.domain: s for s in await service.list_component_statuses()}
+    ai_status = initial_statuses["ai"]
+    assert ai_status.read_only is False
+    assert ai_status.source is ComponentConfigSource.DEFAULT
+    assert ai_status.config["providers"]["gemini"]["api_key"] == "***"
+    assert initial_statuses["gemini"].source is ComponentConfigSource.ENV
+    assert initial_statuses["gemini"].config["api_key"] == "***"
+
+    # Update ocr and explicitly clear embedding while providers stays sourced from ENV.
+    updated = await service.update_component_config(
+        "ai",
+        {
+            "ocr": {
+                "provider": "gemini",
+                "model": "gemini-2.5-pro",
+                "max_concurrency": 2,
+            },
+            "embedding": None,
+        },
+    )
+    assert updated.source is ComponentConfigSource.DATABASE
+    assert updated.config["ocr"]["model"] == "gemini-2.5-pro"
+    assert updated.config["ocr"]["max_concurrency"] == 2
+    assert "embedding" not in updated.config
+
+    # Static providers (and API keys) must never be written into SQLite.
+    raw_db = await core.coordination.get_value(f"{_COMPONENT_CONFIG_KEY_PREFIX}ai")
+    assert raw_db is not None
+    persisted = json.loads(raw_db)
+    assert "providers" not in persisted
+    assert "embedding" not in persisted
+    assert persisted["ocr"]["model"] == "gemini-2.5-pro"
+
+    # Re-resolving preserves cleared embedding instead of resurrecting legacy Gemini defaults.
+    re_resolved = (await service.resolve_all())["ai"]
+    assert re_resolved.config["ocr"]["model"] == "gemini-2.5-pro"
+    assert "embedding" not in re_resolved.config
+    assert re_resolved.config["providers"]["gemini"]["api_key"] == "secret-gemini-key"
+
+    # Pinning SUPERNOTE_GEMINI_OCR_MODEL marks `ai` as ENV-managed (whole-component read-only).
+    with patch.dict(
+        os.environ,
+        {
+            "SUPERNOTE_GEMINI_API_KEY": "secret-gemini-key",
+            "SUPERNOTE_GEMINI_OCR_MODEL": "gemini-2.5-flash",
+        },
+        clear=True,
+    ):
+        core_pinned = replace(component_core, config=ServerConfig.load(empty_dir))
+    service = ConfigService(core=core_pinned, loader=loader)
+
+    with pytest.raises(
+        ConfigurationConflictError,
+        match="Component 'ai' is managed by env configuration",
+    ):
+        await service.update_component_config(
+            "ai", {"ocr": {"provider": "gemini", "model": "gemini-2.5-pro"}}
+        )
+
+
+async def test_secret_redaction_preserves_existing_secret_on_partial_update(
+    component_core: ServerCore,
+) -> None:
+    """Echoing redacted `'***'` secrets back on update preserves the stored secret."""
+    loader = ComponentLoader()
+    loader.register(EventsComponent())
+    await loader.async_setup_all(component_core, {"events": {"enabled": True}})
+    await loader.async_start_all(component_core)
+    service = ConfigService(core=component_core, loader=loader, specs=(_WEBHOOKS_SPEC,))
+
+    created = await service.update_component_config(
+        "webhooks",
+        {
+            "enabled": True,
+            "endpoints": [
+                {
+                    "url": "http://127.0.0.1:9999/hook",
+                    "user": "admin@example.com",
+                    "secret": "real-hmac-secret",
+                }
+            ],
+        },
+    )
+    assert created.config["endpoints"][0]["secret"] == "***"
+
+    # Toggle enabled while echoing the redacted config back (matching Web UI behavior).
+    toggled = await service.update_component_config(
+        "webhooks", {**created.config, "enabled": False}
+    )
+    assert toggled.config["endpoints"][0]["secret"] == "***"
+
+    resolved = (await service.resolve_all())["webhooks"]
+    assert resolved.config["endpoints"][0]["secret"] == "real-hmac-secret"
+    await loader.async_stop_all(component_core)
+
+
+async def test_ai_live_reconfiguration_propagates_to_consumers(
+    component_core: ServerCore,
+    load_components: LoadComponents,
+) -> None:
+    """Updating `ai` roles live-updates `core.app` keys and all subscribed AI consumers."""
+    selected_domains = (
+        "ai",
+        "fake_ai",
+        "conversion",
+        "events",
+        "processor",
+        "transcript",
+        "summary",
+        "search",
+        "wiki",
+    )
+    loader = await load_components(
+        *selected_domains,
+        configs={"conversion": {"enabled": True, "notebook_preview": False}},
+    )
+    specs = tuple(s for s in BUILTIN_COMPONENTS if s.domain in selected_domains)
+
+    processor = component_core.app[PROCESSOR_SERVICE_KEY]
+    search_service = component_core.app[SEARCH_SERVICE_KEY]
+    wiki_compiler = component_core.app[WIKI_COMPILER_KEY]
+    modules_by_type = {m.task_type: m for m in processor.task_graph.modules}
+
+    assert modules_by_type[TaskType.PNG_CONVERSION].enabled is False
+    assert modules_by_type[TaskType.OCR_EXTRACTION].enabled is False
+    assert modules_by_type[TaskType.SUMMARY_OCR].enabled is False
+    assert modules_by_type[TaskType.SUMMARY_GENERATION].enabled is False
+    assert modules_by_type[TaskType.EMBEDDING_GENERATION].enabled is False
+    assert search_service.embedding_model is None
+    assert wiki_compiler._text_model is None
+
+    service = ConfigService(core=component_core, loader=loader, specs=specs)
+    statuses = {s.domain: s for s in await service.list_component_statuses()}
+    assert statuses["ai"].runtime_configurable is True
+    await service.update_component_config(
+        "ai",
+        {
+            "ocr": {"provider": "fake_ai", "model": "fake-ocr-v2"},
+            "summary": {"provider": "fake_ai", "model": "fake-summary-v2"},
+            "embedding": {"provider": "fake_ai", "model": "fake-embed-v2"},
+            "text": {"provider": "fake_ai", "model": "fake-text-v2"},
+        },
+    )
+
+    ocr_model = component_core.app[OCR_MODEL_KEY]
+    summary_model = component_core.app[SUMMARY_MODEL_KEY]
+    embedding_model = component_core.app[EMBEDDING_MODEL_KEY]
+    text_model = component_core.app[TEXT_MODEL_KEY]
+    assert ocr_model is not None and ocr_model.model_id == "fake-ocr-v2"
+    assert summary_model is not None and summary_model.model_id == "fake-summary-v2"
+    assert embedding_model is not None and embedding_model.model_id == "fake-embed-v2"
+    assert text_model is not None and text_model.model_id == "fake-text-v2"
+
+    assert modules_by_type[TaskType.PNG_CONVERSION].enabled is True
+    assert modules_by_type[TaskType.OCR_EXTRACTION].enabled is True
+    assert modules_by_type[TaskType.SUMMARY_OCR].enabled is True
+    assert modules_by_type[TaskType.SUMMARY_GENERATION].enabled is True
+    assert modules_by_type[TaskType.EMBEDDING_GENERATION].enabled is True
+    assert processor.task_graph.is_effectively_enabled(TaskType.OCR_EXTRACTION) is True
+    assert search_service.embedding_model is embedding_model
+    assert wiki_compiler._text_model is text_model
+
+    # Clearing `text` falls back to `summary` live.
+    await service.update_component_config("ai", {"text": None})
+    fallback_text_model = component_core.app[TEXT_MODEL_KEY]
+    assert (
+        fallback_text_model is not None
+        and fallback_text_model.model_id == "fake-summary-v2"
+    )
+    assert wiki_compiler._text_model is fallback_text_model
+
+    # Invalid provider fails with 400 and leaves live models intact.
+    with pytest.raises(InvalidInputError, match="Unsupported OCR model provider type"):
+        await service.update_component_config(
+            "ai", {"ocr": {"provider": "missing_provider", "model": "bad"}}
+        )
+    still_ocr = component_core.app[OCR_MODEL_KEY]
+    assert still_ocr is not None and still_ocr.model_id == "fake-ocr-v2"
+
+
+async def test_webhook_secret_redaction_preserves_identity_on_delete_and_rejects_new_placeholder(
+    component_core: ServerCore,
+) -> None:
+    """Deleting/reordering webhook endpoints matches secrets by identity and rejects unresolved '***'."""
+    loader = ComponentLoader()
+    loader.register(EventsComponent())
+    await loader.async_setup_all(component_core, {"events": {"enabled": True}})
+    await loader.async_start_all(component_core)
+    specs = (_WEBHOOKS_SPEC,)
+    service = ConfigService(core=component_core, loader=loader, specs=specs)
+
+    created = await service.update_component_config(
+        "webhooks",
+        {
+            "enabled": True,
+            "endpoints": [
+                {
+                    "url": "https://a.example/hook",
+                    "user": "a@example.com",
+                    "secret": "secret-a",
+                },
+                {
+                    "url": "https://b.example/hook",
+                    "user": "b@example.com",
+                    "secret": "secret-b",
+                },
+            ],
+        },
+    )
+    assert created.config["endpoints"][0]["secret"] == "***"
+    assert created.config["endpoints"][1]["secret"] == "***"
+
+    # Delete endpoint A and save endpoint B with its redacted placeholder — must keep secret-b, never secret-a.
+    await service.update_component_config(
+        "webhooks",
+        {
+            "enabled": True,
+            "endpoints": [created.config["endpoints"][1]],
+        },
+    )
+    resolved = (await service.resolve_all())["webhooks"]
+    assert resolved.config["endpoints"] == [
+        {
+            "url": "https://b.example/hook",
+            "user": "b@example.com",
+            "secret": "secret-b",
+            "events": [],
+        }
+    ]
+
+    # Sending '***' for a brand-new endpoint must be rejected instead of storing literal '***'.
+    with pytest.raises(InvalidInputError, match="redacted placeholder"):
+        await service.update_component_config(
+            "webhooks",
+            {
+                "enabled": True,
+                "endpoints": [
+                    {
+                        "url": "https://c.example/hook",
+                        "user": "c@example.com",
+                        "secret": "***",
+                    }
+                ],
+            },
+        )
+    await loader.async_stop_all(component_core)
+
+
+async def test_ai_live_reconfiguration_prompts_dir_set_and_clear(
+    component_core: ServerCore,
+    load_components: LoadComponents,
+    tmp_path: Path,
+) -> None:
+    """Setting and clearing `prompts_dir` live-updates and resets `PROMPT_LOADER`."""
+    loader = await load_components("ai", "fake_ai")
+    specs = tuple(s for s in BUILTIN_COMPONENTS if s.domain in {"ai", "fake_ai"})
+    service = ConfigService(core=component_core, loader=loader, specs=specs)
+
+    custom_dir = tmp_path / "custom_prompts"
+    custom_dir.mkdir()
+    try:
+        await service.update_component_config("ai", {"prompts_dir": str(custom_dir)})
+        assert PROMPT_LOADER.resources_dir == custom_dir
+
+        await service.update_component_config("ai", {"prompts_dir": None})
+        assert PROMPT_LOADER.resources_dir == RESOURCES_DIR
+    finally:
+        PROMPT_LOADER.configure(RESOURCES_DIR)
+
+
+async def test_ai_live_reconfiguration_rejects_unconfigured_provider_and_rolls_back_db_failure(
+    component_core: ServerCore,
+    load_components: LoadComponents,
+) -> None:
+    """Factory returning `None` raises 400, and DB save failure rolls back live AI models."""
+    loader = await load_components("ai", "fake_ai")
+    specs = tuple(s for s in BUILTIN_COMPONENTS if s.domain in {"ai", "fake_ai"})
+    service = ConfigService(core=component_core, loader=loader, specs=specs)
+
+    ai_comp = loader.get("ai")
+    assert isinstance(ai_comp, AiComponent)
+    # Register a provider whose factory returns None (simulating missing credentials).
+    ai_comp.get_platform_registrar().register_ocr("unready", lambda _m, _p: None)
+    with pytest.raises(InvalidInputError, match="not configured for OCR model"):
+        await service.update_component_config(
+            "ai", {"ocr": {"provider": "unready", "model": "m1"}}
+        )
+
+    # Seed a valid OCR model, then simulate a DB save failure and verify rollback.
+    await service.update_component_config(
+        "ai", {"ocr": {"provider": "fake_ai", "model": "fake-ocr-v1"}}
+    )
+    with (
+        patch(
+            "supernote.server.components.config.service.async_save_component_config",
+            side_effect=RuntimeError("db write failed"),
+        ),
+        pytest.raises(RuntimeError, match="db write failed"),
+    ):
+        await service.update_component_config(
+            "ai", {"ocr": {"provider": "fake_ai", "model": "fake-ocr-v2"}}
+        )
+    rolled_back = component_core.app[OCR_MODEL_KEY]
+    assert rolled_back is not None and rolled_back.model_id == "fake-ocr-v1"
+
+
+async def test_ai_yaml_providers_only_keeps_roles_editable_and_rejects_provider_mutations(
+    component_core: ServerCore,
+    tmp_path: Path,
+) -> None:
+    """YAML `ai.providers` / `gemini_api_key` pins provider components without locking `ai`, while `PUT` rejects provider edits."""
+    cfg_path = tmp_path / "config.yaml"
+    cfg_path.write_text(
+        yaml.safe_dump(
+            {
+                "gemini_api_key": "yaml-key-123",
+                "ai": {
+                    "providers": {
+                        "local": {
+                            "type": "openai",
+                            "base_url": "http://localhost:11434/v1",
+                        }
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    with patch.dict(os.environ, {}, clear=True):
+        server_config = ServerConfig.load(str(tmp_path))
+
+    core = replace(component_core, config=server_config)
+    service = ConfigService(
+        core=core,
+        loader=ComponentLoader(),
+        specs=tuple(
+            s for s in BUILTIN_COMPONENTS if s.domain in {"ai", "gemini", "openai"}
+        ),
+    )
+    statuses = {s.domain: s for s in await service.list_component_statuses()}
+    assert statuses["gemini"].source is ComponentConfigSource.YAML
+    assert statuses["openai"].source is ComponentConfigSource.YAML
+    assert statuses["ai"].source is ComponentConfigSource.DEFAULT
+    assert statuses["ai"].read_only is False
+
+    # Runtime edits to roles succeed, while direct edits to `ai.providers` are rejected.
+    updated = await service.update_component_config(
+        "ai",
+        {"summary": {"provider": "local", "model": "llama3"}},
+    )
+    assert updated.config["summary"]["model"] == "llama3"
+
+    with pytest.raises(InvalidInputError, match="config.yaml or environment variables"):
+        await service.update_component_config(
+            "ai",
+            {
+                "providers": {
+                    "other": {"type": "openai", "base_url": "http://localhost:8000/v1"}
+                }
+            },
+        )
+
+
+async def test_ai_startup_survives_removed_provider_and_echoed_get_with_null_api_key(
+    component_core: ServerCore,
+    tmp_path: Path,
+) -> None:
+    """Startup degrades gracefully when a DB-referenced provider is removed, and echoing GET config with null api_key succeeds."""
+    cfg_path = tmp_path / "config.yaml"
+    cfg_path.write_text(
+        yaml.safe_dump(
+            {
+                "openai": {
+                    "enabled": True,
+                    "providers": {
+                        "local": {
+                            "base_url": "http://localhost:11434/v1",
+                            "api_key": None,
+                        }
+                    },
+                },
+                "gemini": {"enabled": False, "api_key": "disabled-key"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    with patch.dict(os.environ, {}, clear=True):
+        server_config = ServerConfig.load(str(tmp_path))
+
+    core = replace(component_core, config=server_config)
+    service = ConfigService(
+        core=core,
+        loader=ComponentLoader(),
+        specs=tuple(
+            s for s in BUILTIN_COMPONENTS if s.domain in {"ai", "gemini", "openai"}
+        ),
+    )
+    statuses = {s.domain: s for s in await service.list_component_statuses()}
+    # Disabled provider must not leak into `ai.config.providers`.
+    assert "gemini" not in statuses["ai"].config.get("providers", {})
+    assert "local" in statuses["ai"].config["providers"]
+
+    # Echoing the full GET `ai.config` (with `api_key: None`) back on PUT must not falsely reject `providers`.
+    echoed = await service.update_component_config(
+        "ai",
+        {
+            **statuses["ai"].config,
+            "ocr": {"provider": "local", "model": "llama3"},
+        },
+    )
+    assert echoed.config["ocr"]["model"] == "llama3"
+
+    # Simulate removing `openai` from config.yaml and booting `AiComponent` with stale DB role.
+    cfg_path.write_text("{}", encoding="utf-8")
+    with patch.dict(os.environ, {}, clear=True):
+        removed_cfg = ServerConfig.load(str(tmp_path))
+    resolved = await async_resolve_component_configs(removed_cfg, core.coordination)
+    ai_comp = AiComponent()
+    boot_loader = ComponentLoader()
+    boot_loader.register(ai_comp)
+    await boot_loader.async_setup_all(
+        replace(component_core, config=removed_cfg),
+        {"ai": resolved["ai"].config},
+    )
+    # Startup succeeds with OCR unbound (None) instead of crashing boot.
+    assert component_core.app[OCR_MODEL_KEY] is None
+
+
+async def test_legacy_gemini_model_yaml_pins_ai_and_partial_db_materializes_defaults(
+    coordination_service: CoordinationService,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Legacy `gemini_ocr_model` in YAML logs deprecation, migrates to `ai`, pins `ai` as YAML, and partial DB materializes defaults."""
+    cfg_path = tmp_path / "config.yaml"
+    cfg_path.write_text(
+        yaml.safe_dump(
+            {
+                "gemini_api_key": "yaml-key",
+                "gemini_ocr_model": "gemini-2.5-pro",
+            }
+        ),
+        encoding="utf-8",
+    )
+    with (
+        caplog.at_level("WARNING", logger="supernote.server.config"),
+        patch.dict(os.environ, {}, clear=True),
+    ):
+        server_config = ServerConfig.load(str(tmp_path))
+    assert server_config.component_sources["ai"] is ComponentConfigSource.YAML
+    assert server_config.ai.ocr is not None
+    assert server_config.ai.ocr.model == "gemini-2.5-pro"
+    assert "Deprecated config.yaml key(s) gemini_ocr_model" in caplog.text
+
+    # Partial DB config on a schema-backed component materializes schema defaults.
+    await async_save_component_config(
+        coordination_service, "events", {"enabled": False}
+    )
+    resolved = await async_resolve_component_configs(
+        ServerConfig(), coordination_service
+    )
+    assert resolved["events"].config["enabled"] is False
+    assert resolved["events"].config["retention_days"] == 90

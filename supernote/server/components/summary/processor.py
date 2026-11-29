@@ -30,7 +30,7 @@ from supernote.models.summary import (
 )
 from supernote.server.ai.models.summary import SummaryModel
 from supernote.server.ai.prompts import format_summary_prompt
-from supernote.server.components.ai import SUMMARY_MODEL_KEY
+from supernote.server.components.ai import SUMMARY_MODEL_KEY, AiModelsUpdatedEvent
 from supernote.server.components.processor import (
     ProcessorModule,
     ProcessorRegistrar,
@@ -332,7 +332,8 @@ class SummaryModule(ProcessorModule):
         **kwargs: object,
     ) -> None:
         """Aggregate OCR text in memory and upsert the notebook's AI summary record."""
-        if self.summary_model is None:
+        summary_model = self.summary_model
+        if summary_model is None:
             raise ValueError("Summary model not configured")
 
         logger.info(f"Starting summary generation for file_id={file_id}")
@@ -421,7 +422,7 @@ class SummaryModule(ProcessorModule):
                 if candidate_cache and not self._all_chunks_cached(
                     chunks,
                     candidate_cache,
-                    model_id=self.summary_model.model_id,
+                    model_id=summary_model.model_id,
                     custom_type=custom_type,
                 ):
                     cached_chunks = candidate_cache
@@ -435,7 +436,7 @@ class SummaryModule(ProcessorModule):
             effective_prior = prior_context if self.config.carry_over_context else None
             chunk_hash = compute_chunk_hash(
                 chunk,
-                model_id=self.summary_model.model_id,
+                model_id=summary_model.model_id,
                 custom_type=custom_type,
                 prior_context=effective_prior,
             )
@@ -448,7 +449,7 @@ class SummaryModule(ProcessorModule):
                     custom_type=custom_type,
                     prior_context=effective_prior,
                 )
-                summary_response = await self.summary_model.summarize(prompt)
+                summary_response = await summary_model.summarize(prompt)
                 chunk_segments = normalize_segments(summary_response.segments)
 
             chunk_segment_lists.append(chunk_segments)
@@ -483,7 +484,7 @@ class SummaryModule(ProcessorModule):
             file_id=file_id,
             summary_uuid=summary_uuid,
             content=ai_summary,
-            data_source=self.summary_model.model_id,
+            data_source=summary_model.model_id,
             source_path=source_path,
             metadata=metadata_str,
         )
@@ -610,11 +611,15 @@ async def async_setup_processor(
     registrar: ProcessorRegistrar,
 ) -> None:
     """Register `SummaryModule` with the `"processor"` platform."""
-    registrar.register_module(
-        SummaryModule(
-            file_service=core.file_service,
-            summary_service=core.app[SUMMARY_SERVICE_KEY],
-            summary_model=core.app.get(SUMMARY_MODEL_KEY),
-            config=core.app.get(SUMMARY_CONFIG_KEY),
-        )
+    module = SummaryModule(
+        file_service=core.file_service,
+        summary_service=core.app[SUMMARY_SERVICE_KEY],
+        summary_model=core.app.get(SUMMARY_MODEL_KEY),
+        config=core.app.get(SUMMARY_CONFIG_KEY),
     )
+
+    async def _on_ai_models_updated(event: AiModelsUpdatedEvent) -> None:
+        module.summary_model = event.summary_model
+
+    core.event_bus.subscribe(AiModelsUpdatedEvent, _on_ai_models_updated, inline=True)
+    registrar.register_module(module)

@@ -34,7 +34,12 @@ from supernote.server.components import (
     load_component_from_spec,
 )
 from supernote.server.config import ServerConfig
-from supernote.server.core import ComponentError, ComponentLoader, ServerCore
+from supernote.server.core import (
+    ComponentError,
+    ComponentLoader,
+    LiveConfigurable,
+    ServerCore,
+)
 from supernote.server.exceptions import (
     InvalidInputError,
     SupernoteError,
@@ -66,6 +71,68 @@ _AI_PROVIDER_DOMAINS: frozenset[str] = frozenset(
 _PROTECTED_DYNAMIC_DOMAINS: frozenset[str] = frozenset(
     {"config", "fake_ai", "http", "web_ui"}
 )
+_SECRET_FIELD_NAMES: frozenset[str] = frozenset({"api_key", "secret"})
+_REDACTED_SECRET = "***"
+
+
+def _redact_secrets(value: Any) -> Any:
+    """Return a copy of ``value`` with secret string fields replaced by ``'***'``."""
+    if isinstance(value, Mapping):
+        return {
+            k: (
+                _REDACTED_SECRET
+                if k in _SECRET_FIELD_NAMES and isinstance(v, str) and v
+                else _redact_secrets(v)
+            )
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_redact_secrets(item) for item in value]
+    return value
+
+
+def _list_item_identity(item: Any) -> tuple[str, str | None] | None:
+    """Return a stable identity key for list-of-mapping entries (e.g. webhook endpoints)."""
+    if not isinstance(item, Mapping):
+        return None
+    url = item.get("url")
+    if not isinstance(url, str) or not url:
+        return None
+    user = item.get("user")
+    return (url, user if isinstance(user, str) else None)
+
+
+def _restore_redacted_secrets(incoming: Any, existing: Any) -> Any:
+    """Replace ``'***'`` secret placeholders in ``incoming`` with matching values from ``existing``."""
+    if isinstance(incoming, Mapping):
+        existing_map = existing if isinstance(existing, Mapping) else {}
+        result: dict[str, Any] = {}
+        for k, v in incoming.items():
+            if k in _SECRET_FIELD_NAMES and v == _REDACTED_SECRET:
+                existing_val = existing_map.get(k)
+                if not isinstance(existing_val, str) or not existing_val:
+                    raise InvalidInputError(
+                        f"Cannot preserve redacted placeholder for secret field {k!r} with no existing value."
+                    )
+                result[k] = existing_val
+            else:
+                result[k] = _restore_redacted_secrets(v, existing_map.get(k))
+        return result
+    if isinstance(incoming, list):
+        existing_list = existing if isinstance(existing, list) else []
+        by_identity: dict[tuple[str, str | None], list[Mapping[str, Any]]] = {}
+        for existing_item in existing_list:
+            ident = _list_item_identity(existing_item)
+            if ident is not None:
+                by_identity.setdefault(ident, []).append(existing_item)
+        restored_list: list[Any] = []
+        for item in incoming:
+            ident = _list_item_identity(item)
+            matches = by_identity.get(ident, []) if ident is not None else []
+            matched_existing = matches[0] if len(matches) == 1 else None
+            restored_list.append(_restore_redacted_secrets(item, matched_existing))
+        return restored_list
+    return incoming
 
 
 class ConfigurationConflictError(SupernoteError):
@@ -80,7 +147,11 @@ class ConfigurationConflictError(SupernoteError):
 
 
 def _configured_ai_provider_domains(server_config: ServerConfig) -> set[str]:
-    return server_config.ai.active_provider_types & _AI_PROVIDER_DOMAINS
+    declared = {
+        server_config.ai.provider_type(name).strip().lower()
+        for name in server_config.ai.providers
+    }
+    return (server_config.ai.active_provider_types | declared) & _AI_PROVIDER_DOMAINS
 
 
 def _bridge_ai_provider_configs(
@@ -117,7 +188,7 @@ def _bridge_ai_provider_configs(
                 **legacy_entries,
             }
         raw_providers = domain_cfg.get("providers")
-        if isinstance(raw_providers, dict):
+        if domain_cfg["enabled"] and isinstance(raw_providers, dict):
             ai_providers = dict(configs["ai"].get("providers") or {})
             for p_name, p_val in raw_providers.items():
                 if isinstance(p_val, dict):
@@ -127,6 +198,17 @@ def _bridge_ai_provider_configs(
                     )
             if ai_providers:
                 configs["ai"]["providers"] = ai_providers
+        elif not domain_cfg["enabled"] and isinstance(
+            configs["ai"].get("providers"), dict
+        ):
+            configs["ai"]["providers"] = {
+                p_name: p_val
+                for p_name, p_val in configs["ai"]["providers"].items()
+                if (p_val.get("type", p_name) if isinstance(p_val, dict) else p_name)
+                .strip()
+                .lower()
+                != domain
+            }
         configs[domain] = domain_cfg
 
 
@@ -140,9 +222,8 @@ def _resolve_static_component_sources(
     domains (`apple`, `fake_ai`, `gemini`, `openai`).
     """
     sources = dict(server_config.component_sources)
-    if "ai" in sources:
-        for domain in _configured_ai_provider_domains(server_config):
-            sources.setdefault(domain, sources["ai"])
+    for domain in _configured_ai_provider_domains(server_config):
+        sources.setdefault(domain, sources.get("ai", ComponentConfigSource.YAML))
     return sources
 
 
@@ -216,7 +297,7 @@ class ResolvedComponentConfig:
     config: dict[str, Any]
     """Effective configuration dictionary passed to `Component.async_setup`."""
     enabled: bool
-    """Whether the component is enabled after resolving all priority tiers."""
+    """Whether the component is configured as enabled after resolving all priority tiers."""
     source: ComponentConfigSource
     """Winning configuration tier (`ENV`, `YAML`, `DATABASE`, or `DEFAULT`)."""
 
@@ -314,12 +395,6 @@ async def async_resolve_component_configs(
         if static_source is not None and static_source.is_static:
             enabled = is_component_enabled(spec, static_cfg)
             static_cfg["enabled"] = enabled
-            logger.debug(
-                "Resolved component %r from %s (enabled=%s)",
-                domain,
-                static_source,
-                enabled,
-            )
             resolved[domain] = ResolvedComponentConfig(
                 domain=domain,
                 config=static_cfg,
@@ -339,18 +414,15 @@ async def async_resolve_component_configs(
                     raise ValueError("Persisted component config must be a JSON object")
                 if "enabled" in parsed and not isinstance(parsed["enabled"], bool):
                     raise ValueError("Component 'enabled' field must be a boolean")
+                if domain == "ai" and "providers" in static_cfg:
+                    parsed["providers"] = copy.deepcopy(static_cfg["providers"])
                 if schema_cls is not None:
-                    schema_cls.from_dict(parsed)
+                    parsed = schema_cls.from_dict(parsed).to_dict()
                 enabled = is_component_enabled(spec, parsed)
-                db_cfg = {**static_cfg, **parsed, "enabled": enabled}
-                logger.debug(
-                    "Resolved component %r from database (enabled=%s)",
-                    domain,
-                    enabled,
-                )
+                parsed["enabled"] = enabled
                 resolved[domain] = ResolvedComponentConfig(
                     domain=domain,
-                    config=db_cfg,
+                    config=parsed,
                     enabled=enabled,
                     source=ComponentConfigSource.DATABASE,
                 )
@@ -370,15 +442,10 @@ async def async_resolve_component_configs(
                 )
 
         enabled = is_component_enabled(spec, static_cfg)
-        default_cfg = {**static_cfg, "enabled": enabled}
-        logger.debug(
-            "Resolved component %r from default (enabled=%s)",
-            domain,
-            enabled,
-        )
+        static_cfg["enabled"] = enabled
         resolved[domain] = ResolvedComponentConfig(
             domain=domain,
-            config=default_cfg,
+            config=static_cfg,
             enabled=enabled,
             source=ComponentConfigSource.DEFAULT,
         )
@@ -446,16 +513,20 @@ class ConfigService:
         entry: ResolvedComponentConfig,
     ) -> ComponentStatusVO:
         running = self._loader.is_running(spec.domain)
-        read_only = entry.source.is_static or spec.domain in _PROTECTED_DYNAMIC_DOMAINS
         return ComponentStatusVO(
             domain=spec.domain,
             enabled=entry.enabled,
             running=running,
             source=entry.source,
-            read_only=read_only,
-            runtime_configurable=spec.runtime_configurable,
+            read_only=(
+                entry.source.is_static or spec.domain in _PROTECTED_DYNAMIC_DOMAINS
+            ),
+            runtime_configurable=(
+                spec.runtime_configurable
+                or isinstance(self._loader.get(spec.domain), LiveConfigurable)
+            ),
             restart_required=(entry.enabled != running),
-            config=dict(entry.config),
+            config=_redact_secrets(entry.config),
             fields=extract_component_field_specs(spec),
         )
 
@@ -523,14 +594,17 @@ class ConfigService:
                     f"Component '{domain}' is managed by {current_entry.source} configuration and is read-only."
                 )
 
+            restored_updates: dict[str, Any] = _restore_redacted_secrets(
+                updates, current_entry.config
+            )
             merged_config: dict[str, Any] = {
                 **current_entry.config,
-                **dict(updates),
+                **restored_updates,
             }
 
             field_specs = extract_component_field_specs(spec)
             allowed_keys = {f.name for f in field_specs}
-            extra_keys = set(updates.keys()) - allowed_keys
+            extra_keys = set(restored_updates.keys()) - allowed_keys
             if extra_keys:
                 raise InvalidInputError(
                     f"Unexpected configuration field(s) for component '{domain}': "
@@ -564,11 +638,25 @@ class ConfigService:
                         f"Invalid configuration for component '{domain}': {err}"
                     ) from err
 
+            if domain == "ai" and "providers" in restored_updates:
+                normalized_current_providers = (
+                    schema_cls.from_dict(current_entry.config)
+                    .to_dict()
+                    .get("providers")
+                    if schema_cls is not None
+                    else current_entry.config.get("providers")
+                )
+                if merged_config.get("providers") != normalized_current_providers:
+                    raise InvalidInputError(
+                        "AI providers must be configured in config.yaml or environment variables."
+                    )
+
             merged_config["enabled"] = is_component_enabled(spec, merged_config)
             self._validate_dependency_graph(
                 domain, bool(merged_config["enabled"]), resolved
             )
 
+            live_updated_comp: LiveConfigurable | None = None
             if spec.runtime_configurable:
                 was_running = self._loader.is_running(domain)
                 comp_instance = load_component_from_spec(spec)
@@ -590,8 +678,40 @@ class ConfigService:
                     raise InvalidInputError(
                         f"Failed to reconfigure component '{domain}': {err}"
                     ) from err
+            elif merged_config["enabled"] and self._loader.is_running(domain):
+                existing_comp = self._loader.get(domain)
+                if isinstance(existing_comp, LiveConfigurable):
+                    try:
+                        await existing_comp.async_update_config(
+                            self._core, merged_config
+                        )
+                    except (ValueError, TypeError) as err:
+                        raise InvalidInputError(
+                            f"Failed to reconfigure component '{domain}': {err}"
+                        ) from err
+                    live_updated_comp = existing_comp
 
-            await async_save_component_config(self._coordination, domain, merged_config)
+            db_payload = (
+                {k: v for k, v in merged_config.items() if k != "providers"}
+                if domain == "ai"
+                else merged_config
+            )
+            try:
+                await async_save_component_config(
+                    self._coordination, domain, db_payload
+                )
+            except Exception:
+                if live_updated_comp is not None:
+                    try:
+                        await live_updated_comp.async_update_config(
+                            self._core, current_entry.config
+                        )
+                    except Exception:
+                        logger.exception(
+                            "Failed to roll back live config for component %r after DB save error",
+                            domain,
+                        )
+                raise
             updated_entry = ResolvedComponentConfig(
                 domain=domain,
                 config=merged_config,
