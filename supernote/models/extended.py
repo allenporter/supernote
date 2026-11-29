@@ -689,3 +689,144 @@ class WebNoteMetadataVO(BaseResponse):
 
     class Config(BaseConfig):
         serialize_by_alias = True
+
+
+@dataclass
+class WebEpubMetadataRequestDTO(DataClassJSONMixin):
+    """Request DTO for an EPUB's package metadata, spine and navigation.
+
+    Used by: POST /api/extended/file/epub/metadata
+    """
+
+    file_id: int = field(metadata=field_options(alias="fileId", serialize=str))
+    """The unique ID of the `.epub` file."""
+
+    class Config(BaseConfig):
+        serialize_by_alias = True
+
+
+@dataclass
+class EpubSpineItemVO(DataClassJSONMixin):
+    """One EPUB spine document, matching digest `document_location_data.chapter`."""
+
+    spine_index: int = field(metadata=field_options(alias="spineIndex"))
+    """0-based spine index (the device's digest `chapter`)."""
+
+    href: str
+    """Spine document path relative to the OPF."""
+
+    title: str | None = None
+    """Nearest TOC entry at or before this spine item, or `None` before the first one."""
+
+    text_length: int = field(metadata=field_options(alias="textLength"), default=0)
+    """Visible text length (whitespace collapsed), comparable to digest character offsets."""
+
+    class Config(BaseConfig):
+        serialize_by_alias = True
+
+
+@dataclass
+class EpubNavItemVO(DataClassJSONMixin):
+    """One entry of an EPUB navigation list (TOC, page list, or landmarks)."""
+
+    title: str
+    """Entry label; for the page list, the print page number (e.g. `"xii"`, `"42"`)."""
+
+    href: str
+    """Target path relative to the OPF, keeping any `#fragment`."""
+
+    spine_index: int | None = field(
+        metadata=field_options(alias="spineIndex"), default=None
+    )
+    """Spine index of the target document, or `None` if it is not in the spine."""
+
+    level: int = 0
+    """Nesting depth, 0 for top-level entries."""
+
+    type: str | None = None
+    """Landmark type (e.g. `"bodymatter"`, `"toc"`); `None` for TOC and page-list entries."""
+
+    class Config(BaseConfig):
+        serialize_by_alias = True
+
+
+@dataclass
+class EpubCreatorVO(DataClassJSONMixin):
+    """An EPUB creator or contributor."""
+
+    name: str
+    role: str | None = None
+    """MARC relator code, e.g. `"aut"`, `"edt"`, `"trl"`."""
+
+    file_as: str | None = field(metadata=field_options(alias="fileAs"), default=None)
+    """Sort form of the name, e.g. `"Hormozi, Alex"`."""
+
+    class Config(BaseConfig):
+        serialize_by_alias = True
+
+
+@dataclass
+class EpubIdentifierVO(DataClassJSONMixin):
+    """An EPUB identifier such as an ISBN or UUID."""
+
+    value: str
+    scheme: str | None = None
+    """Declared identifier scheme (e.g. `"ISBN"`, `"uuid"`, ONIX code `"15"`)."""
+
+    class Config(BaseConfig):
+        serialize_by_alias = True
+
+
+@dataclass
+class WebEpubMetadataVO(BaseResponse):
+    """Response VO for an EPUB's package metadata, spine and navigation.
+
+    Used by: POST /api/extended/file/epub/metadata
+    """
+
+    file_id: int = field(
+        metadata=field_options(alias="fileId", serialize=str), default=0
+    )
+    version: str | None = None
+    """EPUB package version, e.g. `"2.0"` or `"3.0"`."""
+    title: str | None = None
+    creators: list[EpubCreatorVO] = field(default_factory=list)
+    contributors: list[EpubCreatorVO] = field(default_factory=list)
+    languages: list[str] = field(default_factory=list)
+    identifiers: list[EpubIdentifierVO] = field(default_factory=list)
+    unique_identifier: str | None = field(
+        metadata=field_options(alias="uniqueIdentifier"), default=None
+    )
+    """Value of the package's unique identifier."""
+    publisher: str | None = None
+    published: str | None = None
+    """Publication date as written in the book (`dc:date`), often `YYYY` or ISO 8601."""
+    modified: str | None = None
+    """Last modification timestamp (`dcterms:modified`)."""
+    description: str | None = None
+    subjects: list[str] = field(default_factory=list)
+    rights: str | None = None
+    series: str | None = None
+    series_index: float | None = field(
+        metadata=field_options(alias="seriesIndex"), default=None
+    )
+    cover_href: str | None = field(
+        metadata=field_options(alias="coverHref"), default=None
+    )
+    """Cover image path relative to the OPF."""
+    layout: str | None = None
+    """`rendition:layout`, e.g. `"reflowable"` or `"pre-paginated"`."""
+    page_progression_direction: str | None = field(
+        metadata=field_options(alias="pageProgressionDirection"), default=None
+    )
+    """Spine reading direction, `"ltr"` or `"rtl"`."""
+    spine: list[EpubSpineItemVO] = field(default_factory=list)
+    toc: list[EpubNavItemVO] = field(default_factory=list)
+    page_list: list[EpubNavItemVO] = field(
+        metadata=field_options(alias="pageList"), default_factory=list
+    )
+    """Print page numbers mapped to spine positions, when the book provides them."""
+    landmarks: list[EpubNavItemVO] = field(default_factory=list)
+
+    class Config(BaseConfig):
+        serialize_by_alias = True

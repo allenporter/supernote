@@ -5,12 +5,14 @@ from __future__ import annotations
 import io
 from pathlib import Path
 
+import pytest
 from aiohttp.test_utils import TestClient
 from PIL import Image
 from sqlalchemy import delete
 from yarl import URL
 
 from supernote.client.extended import ExtendedClient
+from supernote.server.components.note_metadata import NOTE_METADATA_SERVICE_KEY
 from supernote.server.components.note_metadata.processor import NoteMetadataModule
 from supernote.server.constants import USER_DATA_BUCKET
 from supernote.server.db.models.file import UserFileDO
@@ -21,6 +23,7 @@ from supernote.server.db.models.note_processing import (
 from supernote.server.db.models.user import UserDO
 from supernote.server.db.session import DatabaseSessionManager
 from supernote.server.keys import BLOB_STORAGE_KEY, FILE_SERVICE_KEY
+from tests.server.components.note_metadata.test_epub import make_epub
 
 HEADING_NOTE_PATH = (
     Path(__file__).parents[3]
@@ -200,3 +203,110 @@ async def test_title_image_not_found_for_deleted_signed_user(
         "success": False,
         "errorMsg": "Title image not found",
     }
+
+
+async def _seed_file(
+    client: TestClient,
+    session_manager: DatabaseSessionManager,
+    user_id: int,
+    file_id: int,
+    file_name: str,
+    content: bytes,
+) -> None:
+    assert client.app is not None
+    storage_key = f"note_metadata_http_{file_id}"
+    await client.app[BLOB_STORAGE_KEY].put(USER_DATA_BUCKET, storage_key, content)
+    async with session_manager.session() as session:
+        session.add(
+            UserFileDO(
+                id=file_id,
+                user_id=user_id,
+                storage_key=storage_key,
+                file_name=file_name,
+                directory_id=0,
+            )
+        )
+        await session.commit()
+
+
+async def test_extended_epub_metadata(
+    client: TestClient,
+    session_manager: DatabaseSessionManager,
+    test_user_id: int,
+    auth_headers: dict[str, str],
+) -> None:
+    """Verify POST /api/extended/file/epub/metadata returns book metadata and rejects bad input."""
+    book = make_epub(nav=False)
+    await _seed_file(client, session_manager, test_user_id, 9301, "Book.epub", book)
+    await _seed_file(client, session_manager, test_user_id, 9302, "Book.note", book)
+    await _seed_file(
+        client, session_manager, test_user_id, 9303, "Bad.epub", b"not a zip"
+    )
+
+    resp = await client.post(
+        "/api/extended/file/epub/metadata",
+        json={"fileId": "9301"},
+        headers=auth_headers,
+    )
+    assert resp.status == 200
+    body = await resp.json()
+    assert body["fileId"] == "9301"
+    assert body["version"] == "2.0"
+    assert body["title"] == "Book"
+    assert body["creators"] == [
+        {"name": "Ann Author", "role": "aut", "fileAs": "Author, Ann"}
+    ]
+    assert body["pageList"] == [
+        {
+            "title": "1",
+            "href": "text/a.html#p1",
+            "spineIndex": 0,
+            "level": 0,
+            "type": None,
+        }
+    ]
+    assert body["spine"][2] == {
+        "spineIndex": 2,
+        "href": "text/c.html",
+        "title": "1. Chapter",
+        "textLength": 10,
+    }
+
+    # A repeat lookup is served from the storage_key cache with the same body.
+    resp = await client.post(
+        "/api/extended/file/epub/metadata", json={"fileId": 9301}, headers=auth_headers
+    )
+    assert await resp.json() == body
+
+    for file_id, status in ((9302, 400), (9303, 400), (9399, 404)):
+        resp = await client.post(
+            "/api/extended/file/epub/metadata",
+            json={"fileId": file_id},
+            headers=auth_headers,
+        )
+        assert resp.status == status
+
+    resp = await client.post(
+        "/api/extended/file/epub/metadata", json={}, headers=auth_headers
+    )
+    assert resp.status == 400
+
+
+async def test_extended_epub_metadata_unexpected_error_returns_500(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify unexpected EPUB metadata failures are reported as a 500 error response."""
+    assert client.app is not None
+
+    async def boom(*_args: object) -> None:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(
+        client.app[NOTE_METADATA_SERVICE_KEY], "get_epub_metadata", boom
+    )
+    resp = await client.post(
+        "/api/extended/file/epub/metadata", json={"fileId": 1}, headers=auth_headers
+    )
+    assert resp.status == 500

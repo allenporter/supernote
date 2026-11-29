@@ -2,6 +2,7 @@
 
 Mounts onto the main `aiohttp` application via `async_setup_http`:
 - User endpoint: `POST /api/extended/file/note/metadata`
+- User endpoint: `POST /api/extended/file/epub/metadata`
 - Signed download (`@public_route`): `GET /api/oss/title/{file_id}/{bitmap_md5}`
 """
 
@@ -13,7 +14,11 @@ from http import HTTPStatus
 from aiohttp import web
 
 from supernote.models.base import create_error_response
-from supernote.models.extended import WebNoteMetadataRequestDTO, WebNoteMetadataVO
+from supernote.models.extended import (
+    WebEpubMetadataRequestDTO,
+    WebNoteMetadataRequestDTO,
+    WebNoteMetadataVO,
+)
 from supernote.server.components.http import (
     HttpRegistrar,
     parse_json_dto,
@@ -91,6 +96,27 @@ async def handle_extended_note_metadata(request: web.Request) -> web.Response:
                 single_use=False,
             )
             title.image_url = f"{base_url}{signed_path}"
+    return web.json_response(metadata_vo.to_dict())
+
+
+@routes.post("/api/extended/file/epub/metadata")
+async def handle_extended_epub_metadata(request: web.Request) -> web.Response:
+    """Return an EPUB's package metadata, spine and navigation lists."""
+    try:
+        req_dto = await parse_json_dto(request, WebEpubMetadataRequestDTO)
+    except InvalidInputError as err:
+        return err.to_response()
+
+    user_service: UserService = request.app[USER_SERVICE_KEY]
+    metadata_service: NoteMetadataService = request.app[NOTE_METADATA_SERVICE_KEY]
+    try:
+        user_id = await user_service.get_user_id(request[REQUEST_USER_KEY])
+        metadata_vo = await metadata_service.get_epub_metadata(user_id, req_dto.file_id)
+    except SupernoteError as err:
+        return err.to_response()
+    except Exception as err:
+        logger.exception("Error reading EPUB metadata")
+        return SupernoteError.uncaught(err).to_response()
     return web.json_response(metadata_vo.to_dict())
 
 

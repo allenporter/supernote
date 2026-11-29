@@ -21,6 +21,7 @@ from supernote.server.db.session import DatabaseSessionManager
 from supernote.server.services.blob import BlobStorage
 from supernote.server.services.file import FileService
 from supernote.server.utils.paths import get_title_png_path
+from tests.server.components.note_metadata.test_epub import make_epub
 
 HEADING_NOTE_PATH = (
     Path(__file__).parents[3]
@@ -290,3 +291,42 @@ async def test_get_note_metadata_exposes_mark_document_pages(
     assert meta.total_pages == 2
     assert [(p.page_index, p.document_page) for p in meta.pages] == [(0, 1), (1, 7)]
     assert all(p.page_id for p in meta.pages)
+
+
+async def test_get_epub_metadata_cache_is_bounded_lru(
+    note_metadata_service: NoteMetadataService,
+    session_manager: DatabaseSessionManager,
+    blob_storage: BlobStorage,
+    test_user_id: int,
+) -> None:
+    """EPUB metadata is cached per storage_key, evicting the least recently used entry."""
+    book = make_epub(nav=True)
+    async with session_manager.session() as session:
+        for file_id in (8501, 8502, 8503):
+            await blob_storage.put(USER_DATA_BUCKET, f"book_{file_id}.epub", book)
+            session.add(
+                UserFileDO(
+                    id=file_id,
+                    user_id=test_user_id,
+                    storage_key=f"book_{file_id}.epub",
+                    file_name="Book.epub",
+                    directory_id=0,
+                )
+            )
+        await session.commit()
+
+    cache = note_metadata_service._epub_metadata_cache
+    with patch(
+        "supernote.server.components.note_metadata.service.EPUB_METADATA_CACHE_SIZE", 2
+    ):
+        first = await note_metadata_service.get_epub_metadata(test_user_id, 8501)
+        assert first.file_id == 8501
+        assert first.title == "Book"
+        await note_metadata_service.get_epub_metadata(test_user_id, 8502)
+        assert (
+            await note_metadata_service.get_epub_metadata(test_user_id, 8501) == first
+        )
+        await note_metadata_service.get_epub_metadata(test_user_id, 8503)
+    assert list(cache) == ["book_8501.epub", "book_8503.epub"]
+    # Cached entries carry no file ID; it is stamped onto each returned copy.
+    assert cache["book_8501.epub"].file_id == 0

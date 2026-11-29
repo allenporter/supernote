@@ -141,6 +141,12 @@ The summary must belong to the caller and have `handwriteInnerName` set, otherwi
 ### Book Margin Ink Pages
 Book margin ink lives in `<book>.epub.mark`, whose footer keys pages by the annotated book page (`PAGE72`, `PAGE73`, ...). `POST /api/extended/file/note/metadata` returns that number as `documentPage` on each `pages` entry for `.mark` files (`null` for `.note` files), so `pageIndex` maps the 0-based `pageNo` of `/api/file/note/to/png` and `/api/file/note/to/pdf` to the book page. `.mark` footers are parsed on demand, not persisted.
 
+### EPUB Metadata
+EPUB digests store `document_location_data` as `[{"chapter", "page", "startPosition", "endPosition"}]`, where `chapter` is the **0-based spine index**. To resolve it to a chapter title, call the server's extended endpoint with `{"fileId": <epubFileId>}`:
+*   `POST /api/extended/file/epub/metadata` -> `{"title": "...", "creators": [...], "spine": [{"spineIndex": 0, "href": "...", "title": "...", "textLength": 0}], "toc": [...], "pageList": [...], "landmarks": [...]}`
+
+Each `spine` entry inherits the nearest TOC title at or before it, so split chapter files share their chapter's title. `textLength` approximates the device's character offsets. The response also includes the book's package metadata (title, creators, identifiers, publisher, dates, series, cover). Python clients can use `ExtendedClient.get_epub_metadata`.
+
 ### Timestamp Precision
 All `Time` fields (`creationTime`, `lastModifiedTime`, `createTime`, `updateTime`) follow the standard Supernote convention of using **Unix timestamps in milliseconds**.
 
