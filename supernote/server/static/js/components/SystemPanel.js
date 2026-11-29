@@ -109,7 +109,7 @@ export default {
                 <!-- Storage Quota -->
                 <div class="md:col-span-5 bg-stone-50/80 border border-stone-200/80 p-4 rounded-xl flex flex-col justify-center">
                     <div class="flex items-center justify-between mb-2.5">
-                        <span class="text-xs font-bold uppercase tracking-wider text-stone-500">Storage</span>
+                        <span class="text-xs font-bold uppercase tracking-wider text-stone-500">Storage Usage</span>
                         <span v-if="capacity" class="text-xs font-mono font-semibold text-slate-700 tabular-nums">
                             {{ usagePercent.toFixed(1) }}%
                         </span>
