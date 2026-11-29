@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import functools
 import hashlib
 import io
 import json
@@ -88,6 +89,17 @@ def _render_title_pngs(path: str) -> dict[str, bytes]:
     return pngs
 
 
+@functools.lru_cache(maxsize=128)
+def _mark_pages(path: str) -> tuple[tuple[str, int | None], ...]:
+    """Return `(page_id, document_page)` per page of a `.mark` file, parsing metadata only.
+
+    Cached by blob path; storage keys are per upload, so an edited `.mark` gets a new path.
+    """
+    with open(path, "rb") as stream:
+        notebook = Notebook(parse_metadata(stream, policy="loose"))
+    return tuple((page.page_id or "", page.document_page) for page in notebook.pages)
+
+
 class NoteMetadataService:
     """Queries persisted `.note` structural metadata and caches on-demand title crop PNGs."""
 
@@ -141,7 +153,7 @@ class NoteMetadataService:
         user_id: int,
         file_id: int,
     ) -> WebNoteMetadataVO | None:
-        """Return structured notebook and per-page metadata for an active `.note` file owned by `user_id`."""
+        """Return structured notebook and per-page metadata for an active `.note` or `.mark` file owned by `user_id`."""
         async with self.session_manager.session() as session:
             file_row = (
                 await session.execute(
@@ -154,6 +166,8 @@ class NoteMetadataService:
             ).scalar_one_or_none()
             if file_row is None:
                 return None
+            if file_row.file_name.lower().endswith(".mark"):
+                return await self._get_mark_metadata(file_id, file_row.storage_key)
 
             meta_do = await session.get(NoteMetadataDO, (user_id, file_id))
             if meta_do is None:
@@ -352,6 +366,29 @@ class NoteMetadataService:
             ],
             links=link_vos,
             pages=page_vos,
+        )
+
+    async def _get_mark_metadata(
+        self, file_id: int, storage_key: str | None
+    ) -> WebNoteMetadataVO | None:
+        """Parse a `.mark` file's pages on demand; the processor only persists `.note` files."""
+        if not storage_key:
+            return None
+        path = self.blob_storage.get_blob_path(USER_DATA_BUCKET, storage_key)
+        try:
+            pages = await asyncio.to_thread(_mark_pages, str(path))
+        except (notebook_exceptions.SupernoteLibException, FileNotFoundError) as err:
+            logger.warning(f"Failed to parse .mark file {file_id}: {err}")
+            return None
+        return WebNoteMetadataVO(
+            file_id=file_id,
+            total_pages=len(pages),
+            pages=[
+                NotePageMetadataVO(
+                    page_index=idx, page_id=page_id, document_page=document_page
+                )
+                for idx, (page_id, document_page) in enumerate(pages)
+            ],
         )
 
     async def get_title_png_key(

@@ -351,3 +351,20 @@ def test_load_title_bitmaps_populates_without_loading_page_layers() -> None:
     assert all(
         layer.content is None for page in lightweight.pages for layer in page.layers
     )
+
+
+def test_mark_pages_expose_document_page() -> None:
+    """`.mark` pages carry the footer `PAGE<N>` document page; `.note` pages do not."""
+    testdata = Path("tests/testdata/nelinory")
+    mark = (testdata / "A5X_TestNote.pdf.mark").read_bytes()
+    # Same-length footer rewrite to a sparse key, like a book `.mark` (PAGE72, PAGE73...).
+    sparse = mark.replace(b"<PAGE2:", b"<PAGE7:", 1)
+    note = (testdata / "A5X_TestNote_2.15.29.note").read_bytes()
+
+    def pages(data: bytes) -> list[int | None]:
+        metadata = parse_metadata(io.BytesIO(data), policy="loose")
+        return [p.document_page for p in fileformat.Notebook(metadata).pages]
+
+    assert pages(mark) == [1, 2]
+    assert pages(sparse) == [1, 7]
+    assert set(pages(note)) == {None}
