@@ -9,7 +9,7 @@ description: >-
 
 # Server Web UI Iteration Skill
 
-Use this workflow whenever adding, modifying, debugging, or reviewing any Web UI feature across `supernote/server/static/` and supporting server routes (`supernote/server/routes/`). For reusable Playwright harnesses, selector pitfalls, hard-won CSS/DOM/routing lessons, and the 7-point hostile UI review rubric, see [`references/ui-review-and-testing.md`](references/ui-review-and-testing.md).
+Use this workflow whenever adding, modifying, debugging, or reviewing any Web UI feature across `supernote/server/static/` and supporting server routes (`supernote/server/routes/`). Follow [`.agent/rules/ui-design-principles.md`](../../rules/ui-design-principles.md) for UX restraint and information architecture, and see [`references/ui-review-and-testing.md`](references/ui-review-and-testing.md) for reusable Playwright harnesses, selector pitfalls, hard-won CSS/DOM/routing lessons, and the 8-point hostile UI review rubric.
 
 ## 1. Frontend Architecture & Conventions
 
@@ -44,7 +44,7 @@ Use this workflow whenever adding, modifying, debugging, or reviewing any Web UI
 
 ## 3. Fast Visual & Behavioral Verification Loop (Playwright)
 
-Whenever you make a user-visible Web UI change, batch all visual captures and behavioral assertions inside a single `ephemeral_ui_session(seed="full")` server run, inspect every `@2x` PNG in `<artifacts_dir>/` with `read_file`, and audit your diff against the 7-point rubric in [`references/ui-review-and-testing.md`](references/ui-review-and-testing.md).
+Whenever you make a user-visible Web UI change, batch all visual captures and behavioral assertions inside a single `ephemeral_ui_session(seed="full")` server run, inspect every `@2x` PNG in `<artifacts_dir>/` with `read_file`, and audit your diff against the 8-point rubric in [`references/ui-review-and-testing.md`](references/ui-review-and-testing.md).
 
 ### Step 3.1: Capture Screenshots via [`scripts/capture_ui.py`](scripts/capture_ui.py)
 
@@ -80,5 +80,5 @@ For full multi-view E2E, mobile, and ES-module unit verification in one fast pas
 
 ### Step 3.2: Inspect & Audit Before Presenting
 1. Call `read_file` on every generated `@2x` desktop and mobile PNG in `<artifacts_dir>/` to visually verify layout, alignment, contrast, and loading states.
-2. Run the 7-point adversarial UI review checklist in [`references/ui-review-and-testing.md`](references/ui-review-and-testing.md).
+2. Run the 8-point adversarial UI review checklist in [`references/ui-review-and-testing.md`](references/ui-review-and-testing.md).
 3. Embed the screenshot(s) in a markdown artifact in `<artifacts_dir>/` when presenting the UI change or PR to the user.
