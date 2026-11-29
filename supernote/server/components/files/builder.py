@@ -31,6 +31,7 @@ from __future__ import annotations
 import io
 import re
 import xml.etree.ElementTree as ET
+import zlib
 from dataclasses import dataclass
 from enum import StrEnum
 from html.parser import HTMLParser
@@ -666,7 +667,7 @@ def append_markdown_to_note(
             max_pages=max_pages,
         )
         updated_bytes = author.to_bytes()
-    except SupernoteLibException as err:
+    except (SupernoteLibException, OSError, EOFError, zlib.error) as err:
         raise ValueError(f"Unable to parse or update notebook: {err}") from err
     pages_added = len(added)
     return updated_bytes, pages_added, before_pages + pages_added

@@ -35,7 +35,6 @@ from supernote.server.core import ServerCore
 from supernote.server.events import bind_event_actor
 from supernote.server.exceptions import (
     FileAlreadyExists,
-    FileConflict,
     FileNotFound,
     InvalidInputError,
     InvalidPath,
@@ -258,6 +257,12 @@ async def async_setup_http(core: ServerCore, registrar: HttpRegistrar) -> None:
                 ErrorCode.BAD_REQUEST,
                 HTTPStatus.BAD_REQUEST,
             )
+        if file_id <= 0:
+            return _error_response(
+                f"Invalid file_id: {raw_file_id!r}.",
+                ErrorCode.BAD_REQUEST,
+                HTTPStatus.BAD_REQUEST,
+            )
 
         try:
             dto = await parse_json_dto(request, AppendNotePagesRequestDTO)
@@ -283,8 +288,6 @@ async def async_setup_http(core: ServerCore, registrar: HttpRegistrar) -> None:
             )
         except FileNotFound as err:
             return _error_response(str(err), ErrorCode.NOT_FOUND, HTTPStatus.NOT_FOUND)
-        except FileConflict as err:
-            return _error_response(str(err), ErrorCode.CONFLICT, HTTPStatus.CONFLICT)
         except QuotaExceeded as err:
             return _error_response(
                 str(err), ErrorCode.QUOTA_EXCEEDED, HTTPStatus.INSUFFICIENT_STORAGE

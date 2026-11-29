@@ -165,6 +165,7 @@ async def commit_bytes_upload(
     overwrite: bool,
     md5: str | None = None,
     expected_existing_md5: str | None = None,
+    expected_file_id: int | None = None,
     cause_seq: str | None = None,
     reason: str | None = None,
 ) -> FileEntity:
@@ -186,6 +187,7 @@ async def commit_bytes_upload(
                 inner_name=inner_name,
                 overwrite=overwrite,
                 expected_existing_md5=expected_existing_md5,
+                expected_file_id=expected_file_id,
             )
     except SupernoteError:
         if inner_name is not None:

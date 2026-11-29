@@ -260,10 +260,14 @@ def test_append_markdown_to_note_preserves_existing_pages_and_appends() -> None:
     assert updated_nb.pages[0].page_id == original_page_id
 
 
-def test_append_markdown_to_note_rejects_empty_and_corrupt_inputs() -> None:
-    """Blank Markdown or invalid `.note` bytes raise `ValueError`."""
+def test_append_markdown_to_note_rejects_empty_markdown() -> None:
+    """Blank Markdown raises `ValueError`."""
     base_bytes = build_note("Journal", "# Day 1\n\nHello.\n")
     with pytest.raises(ValueError, match="non-empty"):
         append_markdown_to_note(base_bytes, "   \n")
+
+
+def test_append_markdown_to_note_rejects_corrupt_note_bytes() -> None:
+    """Invalid `.note` bytes raise `ValueError`."""
     with pytest.raises(ValueError, match="Unable to parse"):
         append_markdown_to_note(b"not-a-note-file", "# Day 2\n")

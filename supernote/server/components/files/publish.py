@@ -35,6 +35,7 @@ from .upload import (
 
 __all__ = [
     "DEFAULT_PUBLISH_DIRECTORY",
+    "MAX_APPEND_NOTE_BYTES",
     "MAX_MARKDOWN_BYTES",
     "MAX_NOTE_MARKDOWN_BYTES",
     "AppendedNoteResult",
@@ -48,6 +49,7 @@ __all__ = [
 DEFAULT_PUBLISH_DIRECTORY = "/INBOX"
 MAX_MARKDOWN_BYTES = 2 * 1024 * 1024  # 2 MiB of Markdown text (EPUB/PDF)
 MAX_NOTE_MARKDOWN_BYTES = 256 * 1024  # 256 KiB of Markdown text (.note raster pages)
+MAX_APPEND_NOTE_BYTES = 50 * 1024 * 1024  # 50 MiB ceiling for in-memory .note append
 
 
 @dataclass(frozen=True)
@@ -234,9 +236,6 @@ class AppendedNoteResult:
     """Total number of pages in the notebook after appending."""
 
 
-_MAX_APPEND_ATTEMPTS = 2
-
-
 async def append_note_pages(
     file_service: FileService,
     blob_storage: BlobStorage,
@@ -249,13 +248,12 @@ async def append_note_pages(
     cause_seq: str | None = None,
     reason: str | None = None,
 ) -> AppendedNoteResult:
-    """Append Markdown page(s) to an existing cloud `.note` with automatic conflict protection.
+    """Append Markdown page(s) to an existing cloud `.note` with optimistic concurrency protection.
 
     Preserves existing handwriting strokes, `PAGEID`s, recognition data, titles,
     keywords, and links via `NotebookAuthor.from_notebook()`. Records the file's
-    `md5` on read and enforces it on commit; when no caller `expected_md5` is
-    pinned, retries once automatically if a concurrent tablet sync updated the
-    file during rendering.
+    `md5` and `id` on read and enforces both on commit, aborting with
+    `FileConflict` if the notebook is modified, moved, or renamed concurrently.
     """
     if (file_id is None) == (path is None):
         raise ValueError("Exactly one of file_id or path must be provided.")
@@ -268,70 +266,66 @@ async def append_note_pages(
     if md5_err is not None:
         raise ValueError(md5_err)
 
-    max_attempts = 1 if normalized_md5 is not None else _MAX_APPEND_ATTEMPTS
-    for attempt in range(max_attempts):
-        if file_id is not None:
-            existing = await file_service.get_file_info_by_id(email, file_id)
-            target_label = str(file_id)
-        else:
-            assert path is not None
-            existing = await file_service.get_file_info(email, path)
-            target_label = path
+    if file_id is not None:
+        existing = await file_service.get_file_info_by_id(email, file_id)
+        target_label = str(file_id)
+    else:
+        assert path is not None
+        existing = await file_service.get_file_info(email, path)
+        target_label = path
 
-        if existing is None:
-            raise FileNotFound(f"Notebook not found: {target_label}")
-        if existing.is_folder:
-            raise InvalidPath(
-                f"Target path is a directory, not a .note file: {target_label}"
-            )
-        if not existing.name.lower().endswith(".note"):
-            raise ValueError(
-                f"Cannot append pages to non-.note file {existing.name!r}."
-            )
-        if not existing.storage_key:
-            raise FileNotFound(f"Notebook content blob not found: {existing.name}")
-        if normalized_md5 is not None and existing.md5 != normalized_md5:
-            raise FileConflict(
-                f"Notebook {existing.name!r} has md5 {existing.md5}, expected {normalized_md5}."
-            )
-
-        try:
-            raw_bytes = await blob_storage.get_bytes(
-                USER_DATA_BUCKET, existing.storage_key
-            )
-        except FileNotFoundError as err:
-            raise FileNotFound(
-                f"Notebook content blob missing: {existing.name}"
-            ) from err
-
-        updated_bytes, pages_added, total_pages = await asyncio.to_thread(
-            append_markdown_to_note,
-            raw_bytes,
-            content,
+    if existing is None:
+        raise FileNotFound(f"Notebook not found: {target_label}")
+    if existing.is_folder:
+        raise InvalidPath(
+            f"Target path is a directory, not a .note file: {target_label}"
+        )
+    if not existing.name.lower().endswith(".note"):
+        raise ValueError(f"Cannot append pages to non-.note file {existing.name!r}.")
+    if not existing.storage_key:
+        raise FileNotFound(f"Notebook content blob not found: {existing.name}")
+    if not existing.md5:
+        raise ValueError(f"Notebook {existing.name!r} is missing an MD5 digest.")
+    if existing.size > MAX_APPEND_NOTE_BYTES:
+        raise ValueError(
+            f"Notebook {existing.name!r} exceeds {MAX_APPEND_NOTE_BYTES} bytes append limit."
+        )
+    if normalized_md5 is not None and existing.md5 != normalized_md5:
+        raise FileConflict(
+            f"Notebook {existing.name!r} has md5 {existing.md5}, expected {normalized_md5}."
         )
 
-        try:
-            committed = await commit_bytes_upload(
-                file_service,
-                blob_storage,
-                email=email,
-                directory_id=existing.parent_id,
-                file_name=existing.name,
-                raw_bytes=updated_bytes,
-                overwrite=True,
-                expected_existing_md5=existing.md5,
-                cause_seq=cause_seq,
-                reason=reason,
-            )
-        except FileConflict:
-            if attempt + 1 < max_attempts:
-                continue
-            raise
-
-        return AppendedNoteResult(
-            entity=committed,
-            pages_added=pages_added,
-            total_pages=total_pages,
+    try:
+        raw_bytes = await blob_storage.get_bytes(
+            USER_DATA_BUCKET,
+            existing.storage_key,
+            max_bytes=MAX_APPEND_NOTE_BYTES,
         )
+    except FileNotFoundError as err:
+        raise FileNotFound(f"Notebook content blob missing: {existing.name}") from err
 
-    raise FileConflict("Notebook was modified concurrently; please retry.")
+    updated_bytes, pages_added, total_pages = await asyncio.to_thread(
+        append_markdown_to_note,
+        raw_bytes,
+        content,
+    )
+
+    committed = await commit_bytes_upload(
+        file_service,
+        blob_storage,
+        email=email,
+        directory_id=existing.parent_id,
+        file_name=existing.name,
+        raw_bytes=updated_bytes,
+        overwrite=True,
+        expected_existing_md5=existing.md5,
+        expected_file_id=existing.id,
+        cause_seq=cause_seq,
+        reason=reason,
+    )
+
+    return AppendedNoteResult(
+        entity=committed,
+        pages_added=pages_added,
+        total_pages=total_pages,
+    )
