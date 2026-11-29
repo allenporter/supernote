@@ -478,6 +478,13 @@ test('client.js: fetchAiModels unwraps provider discovery list and returns [] on
 
         globalThis.fetch = async () => new Response('Forbidden', { status: 403 });
         assert.deepEqual(await fetchAiModels(), []);
+
+        globalThis.fetch = async () =>
+            new Response(JSON.stringify({ errorMsg: 'boom' }), { status: 500 });
+        await assert.rejects(
+            () => fetchAiModels(),
+            (err) => err instanceof ApiError && err.status === 500,
+        );
     } finally {
         await logout({ reload: false });
         globalThis.fetch = origFetch;
