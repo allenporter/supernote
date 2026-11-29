@@ -88,6 +88,7 @@ BUILTIN_COMPONENTS: tuple[BuiltinComponentSpec, ...] = (
         import_path="supernote.server.components.gemini:GeminiComponent",
         default_enabled=False,
         config_schema_path="supernote.server.components.gemini.config:GeminiConfig",
+        runtime_configurable=True,
     ),
     BuiltinComponentSpec(
         domain="http",
@@ -127,6 +128,7 @@ BUILTIN_COMPONENTS: tuple[BuiltinComponentSpec, ...] = (
         import_path="supernote.server.components.openai:OpenAIComponent",
         default_enabled=False,
         config_schema_path="supernote.server.components.openai.config:OpenAIConfig",
+        runtime_configurable=True,
     ),
     BuiltinComponentSpec(
         domain="processor",

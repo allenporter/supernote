@@ -158,17 +158,11 @@ def _bridge_ai_provider_configs(
     server_config: ServerConfig,
     configs: dict[str, dict[str, Any]],
 ) -> None:
-    """Synchronize legacy `ai.providers` entries with per-provider component configs (`apple`, `fake_ai`, `gemini`, `openai`).
+    """Copy legacy `ai.providers` entries one-way into per-provider component configs (`apple`, `fake_ai`, `gemini`, `openai`).
 
-    Supports configuring AI providers either under legacy `ai.providers` or under
-    their own root `<provider>:` component section in `config.yaml`:
-    - Legacy `ai.providers` entries of type `<domain>` are copied into
-      `configs[domain]["providers"]` and implicitly enable `<domain>` unless
-      `configs[domain]["enabled"]` is explicitly set.
-    - Root `configs[domain]["providers"]` entries are registered back into
-      `configs["ai"]["providers"]` with `type: <domain>` so
-      `AiComponentConfig.provider_type()` can route named providers (such as
-      `ollama` -> `openai`) to the right platform.
+    Each provider component owns its own `providers` configuration; legacy `ai.providers`
+    entries of type `<domain>` are copied into `configs[domain]["providers"]` and implicitly
+    enable `<domain>` unless `configs[domain]["enabled"]` is explicitly set.
     """
     ai_domains = _configured_ai_provider_domains(server_config)
     for domain in _AI_PROVIDER_DOMAINS:
@@ -187,29 +181,8 @@ def _bridge_ai_provider_configs(
                 **domain_cfg.get("providers", {}),
                 **legacy_entries,
             }
-        raw_providers = domain_cfg.get("providers")
-        if domain_cfg["enabled"] and isinstance(raw_providers, dict):
-            ai_providers = dict(configs["ai"].get("providers") or {})
-            for p_name, p_val in raw_providers.items():
-                if isinstance(p_val, dict):
-                    ai_providers.setdefault(
-                        p_name,
-                        {**p_val, "type": p_val.get("type") or domain},
-                    )
-            if ai_providers:
-                configs["ai"]["providers"] = ai_providers
-        elif not domain_cfg["enabled"] and isinstance(
-            configs["ai"].get("providers"), dict
-        ):
-            configs["ai"]["providers"] = {
-                p_name: p_val
-                for p_name, p_val in configs["ai"]["providers"].items()
-                if (p_val.get("type", p_name) if isinstance(p_val, dict) else p_name)
-                .strip()
-                .lower()
-                != domain
-            }
         configs[domain] = domain_cfg
+    configs["ai"].pop("providers", None)
 
 
 def _resolve_static_component_sources(
@@ -414,8 +387,6 @@ async def async_resolve_component_configs(
                     raise ValueError("Persisted component config must be a JSON object")
                 if "enabled" in parsed and not isinstance(parsed["enabled"], bool):
                     raise ValueError("Component 'enabled' field must be a boolean")
-                if domain == "ai" and "providers" in static_cfg:
-                    parsed["providers"] = copy.deepcopy(static_cfg["providers"])
                 if schema_cls is not None:
                     parsed = schema_cls.from_dict(parsed).to_dict()
                 enabled = is_component_enabled(spec, parsed)
@@ -601,6 +572,20 @@ class ConfigService:
                 **current_entry.config,
                 **restored_updates,
             }
+            # Reconcile top-level `api_key`/`base_url` shortcuts with `providers[domain]`
+            # so live rotation, clearing, or switching to named providers never resurrects stale values.
+            if domain in {"openai", "gemini"}:
+                if "providers" in restored_updates:
+                    if "api_key" not in restored_updates:
+                        merged_config.pop("api_key", None)
+                    if "base_url" not in restored_updates:
+                        merged_config.pop("base_url", None)
+                elif "api_key" in restored_updates or "base_url" in restored_updates:
+                    existing_providers = merged_config.get("providers")
+                    if isinstance(existing_providers, Mapping):
+                        merged_config["providers"] = {
+                            k: v for k, v in existing_providers.items() if k != domain
+                        }
 
             field_specs = extract_component_field_specs(spec)
             allowed_keys = {f.name for f in field_specs}
@@ -638,18 +623,13 @@ class ConfigService:
                         f"Invalid configuration for component '{domain}': {err}"
                     ) from err
 
-            if domain == "ai" and "providers" in restored_updates:
-                normalized_current_providers = (
-                    schema_cls.from_dict(current_entry.config)
-                    .to_dict()
-                    .get("providers")
-                    if schema_cls is not None
-                    else current_entry.config.get("providers")
-                )
-                if merged_config.get("providers") != normalized_current_providers:
+            if domain == "ai":
+                if restored_updates.get("providers"):
                     raise InvalidInputError(
-                        "AI providers must be configured in config.yaml or environment variables."
+                        "AI providers are configured on individual provider components (`openai`, `gemini`)."
                     )
+                if not merged_config.get("providers"):
+                    merged_config.pop("providers", None)
 
             merged_config["enabled"] = is_component_enabled(spec, merged_config)
             self._validate_dependency_graph(
@@ -657,8 +637,9 @@ class ConfigService:
             )
 
             live_updated_comp: LiveConfigurable | None = None
+            reconfigured_runtime = False
+            was_running = self._loader.is_running(domain)
             if spec.runtime_configurable:
-                was_running = self._loader.is_running(domain)
                 comp_instance = load_component_from_spec(spec)
                 try:
                     await self._loader.async_reconfigure(
@@ -678,7 +659,8 @@ class ConfigService:
                     raise InvalidInputError(
                         f"Failed to reconfigure component '{domain}': {err}"
                     ) from err
-            elif merged_config["enabled"] and self._loader.is_running(domain):
+                reconfigured_runtime = True
+            elif merged_config["enabled"] and was_running:
                 existing_comp = self._loader.get(domain)
                 if isinstance(existing_comp, LiveConfigurable):
                     try:
@@ -691,17 +673,24 @@ class ConfigService:
                         ) from err
                     live_updated_comp = existing_comp
 
-            db_payload = (
-                {k: v for k, v in merged_config.items() if k != "providers"}
-                if domain == "ai"
-                else merged_config
-            )
             try:
                 await async_save_component_config(
-                    self._coordination, domain, db_payload
+                    self._coordination, domain, merged_config
                 )
             except Exception:
-                if live_updated_comp is not None:
+                if reconfigured_runtime:
+                    try:
+                        await self._loader.async_reconfigure(
+                            self._core,
+                            load_component_from_spec(spec),
+                            {**current_entry.config, "enabled": was_running},
+                        )
+                    except Exception:
+                        logger.exception(
+                            "Failed to roll back runtime reconfiguration for component %r after DB save error",
+                            domain,
+                        )
+                elif live_updated_comp is not None:
                     try:
                         await live_updated_comp.async_update_config(
                             self._core, current_entry.config

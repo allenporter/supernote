@@ -10,7 +10,9 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from supernote.server.ai.models.ocr import OcrModel
+from supernote.server.keys import COMPONENT_LOADER_KEY
 
+from . import AppleComponent
 from .backend import AppleVisionBackend, RecognitionLevel, create_apple_backend
 
 if TYPE_CHECKING:
@@ -77,5 +79,11 @@ async def async_setup_ocr(core: ServerCore, registrar: AiRegistrar) -> None:
     async def _list_models(_provider: str) -> list[str]:
         return sorted(SUPPORTED_APPLE_OCR_MODELS)
 
+    def _provider_names() -> tuple[str, ...]:
+        comp = core.app[COMPONENT_LOADER_KEY].get("apple")
+        return comp.provider_names if isinstance(comp, AppleComponent) else ()
+
     registrar.register_ocr("apple", _create)
-    registrar.register_model_lister("apple", _list_models, singleton=True)
+    registrar.register_model_lister(
+        "apple", _list_models, singleton=True, provider_names=_provider_names
+    )

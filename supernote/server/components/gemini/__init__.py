@@ -41,6 +41,11 @@ class GeminiComponent:
         """Shared `aiohttp.ClientSession` owned by this component, if set up."""
         return self._session
 
+    @property
+    def provider_names(self) -> tuple[str, ...]:
+        """Configured provider names owned by this component."""
+        return tuple(sorted(self._config.providers))
+
     def get_backend(self, provider: str) -> GeminiBackend | None:
         """Return a shared `GeminiBackend` for ``provider`` backed by this component's session."""
         if provider in self._backends:
@@ -79,5 +84,4 @@ class GeminiComponent:
 def resolve_gemini_backend(core: ServerCore, provider: str) -> GeminiBackend | None:
     """Resolve a `GeminiBackend` for ``provider`` from the loaded `GeminiComponent`."""
     comp = core.app[COMPONENT_LOADER_KEY].get("gemini")
-    assert isinstance(comp, GeminiComponent)
-    return comp.get_backend(provider)
+    return comp.get_backend(provider) if isinstance(comp, GeminiComponent) else None

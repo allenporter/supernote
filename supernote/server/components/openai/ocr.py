@@ -6,8 +6,9 @@ import base64
 from typing import TYPE_CHECKING
 
 from supernote.server.ai.models.ocr import OcrModel
+from supernote.server.keys import COMPONENT_LOADER_KEY
 
-from . import resolve_openai_backend
+from . import OpenAIComponent, resolve_openai_backend
 from .backend import OpenAIBackend
 
 if TYPE_CHECKING:
@@ -67,5 +68,11 @@ async def async_setup_ocr(core: ServerCore, registrar: AiRegistrar) -> None:
         backend = resolve_openai_backend(core, provider)
         return await backend.list_models() if backend is not None else None
 
+    def _provider_names() -> tuple[str, ...]:
+        comp = core.app[COMPONENT_LOADER_KEY].get("openai")
+        return comp.provider_names if isinstance(comp, OpenAIComponent) else ()
+
     registrar.register_ocr("openai", _create)
-    registrar.register_model_lister("openai", _list_models)
+    registrar.register_model_lister(
+        "openai", _list_models, provider_names=_provider_names
+    )

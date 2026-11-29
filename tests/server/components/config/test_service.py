@@ -11,6 +11,8 @@ from unittest.mock import patch
 
 import pytest
 import yaml
+from aiohttp import web
+from pytest_aiohttp import AiohttpServer
 
 from supernote.models.base import TaskType
 from supernote.models.config import (
@@ -611,10 +613,7 @@ async def test_ai_and_provider_root_yaml_compatibility(
     assert resolved["ai"].enabled is False
     assert resolved["ai"].source == ComponentConfigSource.YAML
     assert resolved["ai"].config["prompts_dir"] == "/root/prompts"
-    assert resolved["ai"].config["providers"]["ollama"] == {
-        "base_url": "http://localhost:11434/v1",
-        "type": "openai",
-    }
+    assert "providers" not in resolved["ai"].config
 
     with patch.dict(os.environ, {"SUPERNOTE_GEMINI_API_KEY": "env-gemini-key"}):
         env_resolved = await async_resolve_component_configs(
@@ -643,7 +642,7 @@ async def test_ai_provider_config_does_not_lock_roles_and_role_clearing_persists
     ai_status = initial_statuses["ai"]
     assert ai_status.read_only is False
     assert ai_status.source is ComponentConfigSource.DEFAULT
-    assert ai_status.config["providers"]["gemini"]["api_key"] == "***"
+    assert "providers" not in ai_status.config
     assert initial_statuses["gemini"].source is ComponentConfigSource.ENV
     assert initial_statuses["gemini"].config["api_key"] == "***"
 
@@ -668,15 +667,15 @@ async def test_ai_provider_config_does_not_lock_roles_and_role_clearing_persists
     raw_db = await core.coordination.get_value(f"{_COMPONENT_CONFIG_KEY_PREFIX}ai")
     assert raw_db is not None
     persisted = json.loads(raw_db)
-    assert "providers" not in persisted
+    assert not persisted.get("providers")
     assert "embedding" not in persisted
     assert persisted["ocr"]["model"] == "gemini-2.5-pro"
 
     # Re-resolving preserves cleared embedding instead of resurrecting legacy Gemini defaults.
-    re_resolved = (await service.resolve_all())["ai"]
-    assert re_resolved.config["ocr"]["model"] == "gemini-2.5-pro"
-    assert "embedding" not in re_resolved.config
-    assert re_resolved.config["providers"]["gemini"]["api_key"] == "secret-gemini-key"
+    re_resolved = await service.resolve_all()
+    assert re_resolved["ai"].config["ocr"]["model"] == "gemini-2.5-pro"
+    assert "embedding" not in re_resolved["ai"].config
+    assert re_resolved["gemini"].config["api_key"] == "secret-gemini-key"
 
     # Pinning SUPERNOTE_GEMINI_OCR_MODEL marks `ai` as ENV-managed (whole-component read-only).
     with patch.dict(
@@ -991,7 +990,7 @@ async def test_ai_yaml_providers_only_keeps_roles_editable_and_rejects_provider_
     )
     assert updated.config["summary"]["model"] == "llama3"
 
-    with pytest.raises(InvalidInputError, match="config.yaml or environment variables"):
+    with pytest.raises(InvalidInputError, match="individual provider components"):
         await service.update_component_config(
             "ai",
             {
@@ -1037,9 +1036,9 @@ async def test_ai_startup_survives_removed_provider_and_echoed_get_with_null_api
         ),
     )
     statuses = {s.domain: s for s in await service.list_component_statuses()}
-    # Disabled provider must not leak into `ai.config.providers`.
-    assert "gemini" not in statuses["ai"].config.get("providers", {})
-    assert "local" in statuses["ai"].config["providers"]
+    # Provider configs live exclusively on their provider components, never on `ai`.
+    assert "providers" not in statuses["ai"].config
+    assert "local" in statuses["openai"].config["providers"]
 
     # Echoing the full GET `ai.config` (with `api_key: None`) back on PUT must not falsely reject `providers`.
     echoed = await service.update_component_config(
@@ -1102,3 +1101,111 @@ async def test_legacy_gemini_model_yaml_pins_ai_and_partial_db_materializes_defa
     )
     assert resolved["events"].config["enabled"] is False
     assert resolved["events"].config["retention_days"] == 90
+
+
+async def test_openai_live_reconfiguration_enables_discovery_and_role_assignment(
+    component_core: ServerCore,
+    load_components: LoadComponents,
+    aiohttp_server: AiohttpServer,
+) -> None:
+    """Enabling `openai` with a provider at runtime wires platforms, discovers models, binds roles, and cleanly unbinds on disable."""
+
+    async def _handle_models(_req: web.Request) -> web.Response:
+        return web.json_response({"data": [{"id": "qwen2.5-vl:7b"}]})
+
+    ollama_app = web.Application()
+    ollama_app.router.add_get("/v1/models", _handle_models)
+    ollama_server = await aiohttp_server(ollama_app)
+    ollama_url = f"http://{ollama_server.host}:{ollama_server.port}/v1"
+
+    loader = await load_components("ai")
+    ai_comp = loader.get("ai")
+    assert isinstance(ai_comp, AiComponent)
+    assert not loader.is_running("openai")
+
+    specs = tuple(s for s in BUILTIN_COMPONENTS if s.domain in {"ai", "openai"})
+    service = ConfigService(core=component_core, loader=loader, specs=specs)
+
+    # Enable openai dynamically with an `ollama` endpoint (zero restart).
+    openai_status = await service.update_component_config(
+        "openai",
+        {
+            "enabled": True,
+            "providers": {"ollama": {"base_url": ollama_url}},
+        },
+    )
+    assert openai_status.running is True
+    assert openai_status.restart_required is False
+
+    # Discovery immediately sees `ollama` and its models.
+    discovered = await ai_comp.discover_models()
+    assert len(discovered) == 1
+    assert discovered[0].name == "ollama"
+    assert discovered[0].provider_type == "openai"
+    assert discovered[0].models == ["qwen2.5-vl:7b"]
+
+    # Assigning OCR to `ollama` routes to OpenAI and binds live; second echoed PUT succeeds.
+    ai_updated = await service.update_component_config(
+        "ai", {"ocr": {"provider": "ollama", "model": "qwen2.5-vl:7b"}}
+    )
+    assert "providers" not in ai_updated.config
+    ocr_model = component_core.app[OCR_MODEL_KEY]
+    assert ocr_model is not None
+    assert ocr_model.provider == "ollama"
+    assert ocr_model.model_id == "qwen2.5-vl:7b"
+
+    second_put = await service.update_component_config("ai", ai_updated.config)
+    assert second_put.config["ocr"]["model"] == "qwen2.5-vl:7b"
+
+    # DB save failure rolls back runtime `openai` disable and keeps OCR bound.
+    with (
+        patch(
+            "supernote.server.components.config.service.async_save_component_config",
+            side_effect=RuntimeError("db write failed"),
+        ),
+        pytest.raises(RuntimeError, match="db write failed"),
+    ):
+        await service.update_component_config("openai", {"enabled": False})
+    assert loader.is_running("openai") is True
+    assert component_core.app[OCR_MODEL_KEY] is not None
+
+    # Disabling `openai` live stops it, unbinds OCR, and removes it from discovery.
+    disabled = await service.update_component_config("openai", {"enabled": False})
+    assert disabled.running is False
+    assert component_core.app[OCR_MODEL_KEY] is None
+    assert await ai_comp.discover_models() == []
+
+
+async def test_gemini_live_api_key_rotation_redaction_and_clearing(
+    component_core: ServerCore,
+    load_components: LoadComponents,
+) -> None:
+    """`PUT` on `gemini` rotates top-level `api_key`, preserves redacted `'***'`, and clears cleanly."""
+    loader = await load_components("ai")
+    specs = tuple(s for s in BUILTIN_COMPONENTS if s.domain in {"ai", "gemini"})
+    service = ConfigService(core=component_core, loader=loader, specs=specs)
+
+    created = await service.update_component_config(
+        "gemini", {"enabled": True, "api_key": "sk-old"}
+    )
+    assert created.running is True
+    assert created.config["api_key"] == "***"
+    assert (await service.resolve_all())["gemini"].config["providers"]["gemini"][
+        "api_key"
+    ] == "sk-old"
+
+    # Rotating `api_key` updates `providers["gemini"].api_key` instead of keeping `sk-old`.
+    await service.update_component_config("gemini", {"api_key": "sk-new"})
+    resolved = (await service.resolve_all())["gemini"].config
+    assert resolved["api_key"] == "sk-new"
+    assert resolved["providers"]["gemini"]["api_key"] == "sk-new"
+
+    # Echoing redacted `'***'` preserves `sk-new`.
+    await service.update_component_config("gemini", {"enabled": True, "api_key": "***"})
+    assert (await service.resolve_all())["gemini"].config["api_key"] == "sk-new"
+
+    # Clearing `api_key` to `None` removes the old key instead of resurrecting it.
+    await service.update_component_config("gemini", {"api_key": None})
+    cleared = (await service.resolve_all())["gemini"].config
+    assert "api_key" not in cleared
+    assert "gemini" not in cleared.get("providers", {})

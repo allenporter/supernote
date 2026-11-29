@@ -5,6 +5,9 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from supernote.server.ai.models.ocr import OcrModel
+from supernote.server.keys import COMPONENT_LOADER_KEY
+
+from . import FakeAiComponent
 
 if TYPE_CHECKING:
     from supernote.server.components.ai import AiRegistrar
@@ -51,8 +54,14 @@ async def async_setup_ocr(core: ServerCore, registrar: AiRegistrar) -> None:
     async def _list_models(_provider: str) -> list[str]:
         return ["fake-embed", "fake-ocr", "fake-summary", "fake-text"]
 
+    def _provider_names() -> tuple[str, ...]:
+        comp = core.app[COMPONENT_LOADER_KEY].get("fake_ai")
+        return comp.provider_names if isinstance(comp, FakeAiComponent) else ()
+
     registrar.register_ocr(
         "fake_ai",
         lambda provider, model: FakeOcrModel(model_id=model, provider=provider),
     )
-    registrar.register_model_lister("fake_ai", _list_models, singleton=True)
+    registrar.register_model_lister(
+        "fake_ai", _list_models, singleton=True, provider_names=_provider_names
+    )

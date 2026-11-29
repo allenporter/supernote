@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
@@ -129,12 +129,12 @@ class _UnsupportedProviderError(ValueError):
 def _instantiate_raw_model(
     registry: Mapping[str, Callable[[str, str], _ModelT | None]],
     capability: str,
-    config: AiComponentConfig,
     model_cfg: ModelConfig | None,
+    provider_type_resolver: Callable[[str], str],
 ) -> tuple[_ModelT, ModelConfig] | None:
     if model_cfg is None:
         return None
-    raw_provider_type = config.provider_type(model_cfg.provider)
+    raw_provider_type = provider_type_resolver(model_cfg.provider)
     key = raw_provider_type.strip().lower()
     factory = registry.get(key)
     if factory is None:
@@ -156,6 +156,7 @@ class AiRegistrar:
         self._embedding_factories: dict[str, EmbeddingModelFactory] = {}
         self._text_factories: dict[str, TextModelFactory] = {}
         self._model_listers: dict[str, ModelLister] = {}
+        self._provider_names: dict[str, Callable[[], Sequence[str]]] = {}
         self._singleton_providers: set[str] = set()
 
     @property
@@ -191,14 +192,24 @@ class AiRegistrar:
         lister: ModelLister,
         *,
         singleton: bool = False,
+        provider_names: Callable[[], Sequence[str]] | None = None,
     ) -> None:
         """Register an async model discovery callback for ``provider_type``."""
         key = _normalize_provider_type(provider_type)
         if key in self._model_listers:
             raise ValueError(f"Model lister for provider {key!r} is already registered")
         self._model_listers[key] = lister
+        if provider_names is not None:
+            self._provider_names[key] = provider_names
         if singleton:
             self._singleton_providers.add(key)
+
+    def resolve_provider_type(self, config: AiComponentConfig, provider: str) -> str:
+        """Resolve the backend provider type for ``provider`` from live provider components or ``config``."""
+        for p_type in sorted(self._provider_names):
+            if provider in self._provider_names[p_type]():
+                return p_type
+        return config.provider_type(provider)
 
     def capabilities_for(self, provider_type: str) -> list[str]:
         """Return the ordered list of AI roles supported by ``provider_type``."""
@@ -217,13 +228,22 @@ class AiRegistrar:
         """Discover available model IDs across all configured and singleton AI providers."""
         targets: list[tuple[str, str]] = []
         seen_names_lower: set[str] = set()
+        for p_type in sorted(self._provider_names):
+            if not self.capabilities_for(p_type):
+                continue
+            for name in sorted(self._provider_names[p_type]()):
+                norm = name.strip().lower()
+                if norm and norm not in seen_names_lower:
+                    targets.append((name, p_type))
+                    seen_names_lower.add(norm)
         for name in sorted(config.providers):
+            norm = name.strip().lower()
             p_type = config.provider_type(name).strip().lower()
-            if not p_type:
+            if not p_type or norm in seen_names_lower:
                 continue
             if self.capabilities_for(p_type):
                 targets.append((name, p_type))
-                seen_names_lower.add(name.strip().lower())
+                seen_names_lower.add(norm)
         for singleton_type in sorted(self._singleton_providers):
             if singleton_type not in seen_names_lower and self.capabilities_for(
                 singleton_type
@@ -297,7 +317,10 @@ class AiRegistrar:
     def create_ocr_model(self, config: AiComponentConfig) -> OcrModel | None:
         """Instantiate the configured OCR model wrapped with telemetry and concurrency limiting."""
         resolved = _instantiate_raw_model(
-            self._ocr_factories, "OCR", config, config.ocr
+            self._ocr_factories,
+            "OCR",
+            config.ocr,
+            lambda p: self.resolve_provider_type(config, p),
         )
         if resolved is None:
             return None
@@ -312,7 +335,10 @@ class AiRegistrar:
     def create_summary_model(self, config: AiComponentConfig) -> SummaryModel | None:
         """Instantiate the configured summary model wrapped with telemetry and concurrency limiting."""
         resolved = _instantiate_raw_model(
-            self._summary_factories, "summary", config, config.summary
+            self._summary_factories,
+            "summary",
+            config.summary,
+            lambda p: self.resolve_provider_type(config, p),
         )
         if resolved is None:
             return None
@@ -327,7 +353,10 @@ class AiRegistrar:
     ) -> EmbeddingModel | None:
         """Instantiate the configured embedding model with validation, telemetry, and concurrency limiting."""
         resolved = _instantiate_raw_model(
-            self._embedding_factories, "embedding", config, config.embedding
+            self._embedding_factories,
+            "embedding",
+            config.embedding,
+            lambda p: self.resolve_provider_type(config, p),
         )
         if resolved is None:
             return None
@@ -345,16 +374,20 @@ class AiRegistrar:
         When ``config.text`` is unset, falls back to ``config.summary`` if its
         provider supports structured text generation.
         """
+
+        def _resolve_provider(provider: str) -> str:
+            return self.resolve_provider_type(config, provider)
+
         if config.text is not None:
             resolved = _instantiate_raw_model(
-                self._text_factories, "text", config, config.text
+                self._text_factories, "text", config.text, _resolve_provider
             )
         elif config.summary is not None:
-            key = config.provider_type(config.summary.provider).strip().lower()
+            key = _resolve_provider(config.summary.provider).strip().lower()
             if key not in self._text_factories:
                 return None
             resolved = _instantiate_raw_model(
-                self._text_factories, "text", config, config.summary
+                self._text_factories, "text", config.summary, _resolve_provider
             )
         else:
             return None
@@ -422,16 +455,6 @@ class AiRegistrar:
         app[EMBEDDING_MODEL_KEY] = models.embedding_model
         app[TEXT_MODEL_KEY] = models.text_model
 
-    def apply_to_app(
-        self,
-        app: web.Application,
-        config: AiComponentConfig,
-    ) -> tuple[OcrModel | None, SummaryModel | None, EmbeddingModel | None]:
-        """Instantiate configured AI models and bind them onto ``app``."""
-        models = self.resolve_models(config)
-        self.bind_to_app(app, models)
-        return models.ocr_model, models.summary_model, models.embedding_model
-
 
 class AiComponent:
     """Platform host component for AI model providers (OCR, summary, embedding, text)."""
@@ -462,8 +485,11 @@ class AiComponent:
         self._registrar = AiRegistrar()
 
     async def async_finalize_platforms(self, core: ServerCore) -> None:
-        """Instantiate configured AI models and bind them onto ``core.app``."""
-        self.get_platform_registrar().apply_to_app(core.app, self._config)
+        """Instantiate configured AI models, bind them onto ``core.app``, and notify subscribers."""
+        registrar = self.get_platform_registrar()
+        models = registrar.resolve_models(self._config)
+        registrar.bind_to_app(core.app, models)
+        await core.event_bus.publish(models)
 
     async def async_update_config(
         self, core: ServerCore, config: Mapping[str, Any]
