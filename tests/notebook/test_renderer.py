@@ -165,3 +165,18 @@ def test_renderer_max_pages_enforces_exact_boundary() -> None:
 
     with pytest.raises(ValueError, match="maximum of 2 pages"):
         renderer.render("# Page 1\n\n---\n\n# Page 2\n\n---\n\n# Page 3\n")
+
+
+def test_renderer_ignores_inline_pagebreak_mentions() -> None:
+    """Only standalone `<!-- pagebreak -->` lines trigger page breaks; inline/table mentions stay literal."""
+    md = (
+        "# Brief\n\n"
+        "| Format | Syntax |\n"
+        "| :--- | :--- |\n"
+        "| note | `<!-- pagebreak -->` |\n\n"
+        "Use `<!-- pagebreak -->` on its own line.\n\n"
+        "<!-- pagebreak -->\n\n"
+        "# Page 2\n"
+    )
+    pages = MarkdownRenderer().render(md)
+    assert len(pages) == 2

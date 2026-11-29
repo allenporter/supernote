@@ -435,7 +435,12 @@ def _extract_signifier(text: str) -> tuple[str, str]:
 def _parse_markdown_blocks(markdown: str) -> list[_DocBlock]:
     """Parse Markdown & Bullet Journal Rapid-Logging shorthand into layout blocks."""
     normalized = markdown.replace("\r\n", "\n").replace("\f", "\n---\n")
-    normalized = re.sub(r"<!--\s*pagebreak\s*-->", "\n---\n", normalized, flags=re.I)
+    normalized = re.sub(
+        r"^[ \t]*<!--\s*pagebreak\s*-->[ \t]*$",
+        "---",
+        normalized,
+        flags=re.I | re.M,
+    )
     lines = normalized.split("\n")
 
     blocks: list[_DocBlock] = []
