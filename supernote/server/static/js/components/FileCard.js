@@ -287,10 +287,10 @@ export default {
             </div>
         </div>
 
-        <!-- File Format Pill Badge (Top Right) -->
-        <div class="absolute top-3 right-3 z-20 pointer-events-none">
-            <span class="px-2 py-0.5 rounded-md text-[10px] font-mono font-semibold uppercase tracking-wider bg-white/90 backdrop-blur-sm text-stone-600 border border-stone-200/80 shadow-sm">
-                {{ fileExt || 'FILE' }}
+        <!-- File Format Pill Badge (non-.note formats only; .note covers speak for themselves) -->
+        <div v-if="fileExt && fileExt !== 'note'" class="absolute top-3 right-3 z-20 pointer-events-none">
+            <span class="px-1.5 py-0.5 rounded-md text-[10px] font-mono font-semibold uppercase tracking-wider bg-white/90 backdrop-blur-sm text-stone-600 border border-stone-200/80 shadow-sm">
+                {{ fileExt }}
             </span>
         </div>
 
@@ -348,8 +348,8 @@ export default {
         <!-- Card Footer -->
         <div class="p-3 bg-white flex justify-between items-start gap-2">
             <div class="min-w-0 flex-1">
-                <h3 class="font-semibold text-slate-900 truncate text-xs sm:text-[13px] leading-snug" :title="file.name">{{ file.name }}</h3>
-                <p class="text-[11px] font-mono text-stone-500 mt-0.5 truncate tabular-nums" :title="formattedDate || undefined">
+                <h3 class="font-semibold text-slate-900 line-clamp-2 break-words text-xs sm:text-[13px] leading-snug" :title="file.name">{{ file.name }}</h3>
+                <p class="text-[11px] font-mono text-stone-500 mt-1 truncate tabular-nums" :title="formattedDate || undefined">
                     <template v-if="formattedSize && compactDate">{{ formattedSize }}<span class="hidden sm:inline"> · {{ compactDate }}</span></template>
                     <template v-else-if="formattedSize">{{ formattedSize }}</template>
                     <template v-else-if="compactDate">{{ compactDate }}</template>

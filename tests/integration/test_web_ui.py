@@ -254,8 +254,14 @@ async def test_web_ui_desktop_and_mobile_smoke(
 
             await page.get_by_role("button", name="Back to files").click()
 
-            # New Document E2E: author Markdown -> convert to EPUB in current folder -> verify in grid
-            await page.get_by_role("button", name="New Document").click()
+            # New Document E2E: open consolidated + New menu -> author Markdown -> convert to EPUB
+            await page.locator("[data-files-new-menu-trigger]").click()
+            await page.locator("[data-files-new-menu]").wait_for(state="visible")
+            await page.keyboard.press("Escape")
+            await page.locator("[data-files-new-menu]").wait_for(state="hidden")
+
+            await page.locator("[data-files-new-menu-trigger]").click()
+            await page.get_by_role("menuitem", name="New Document").click()
             doc_dialog = page.get_by_role("dialog", name="New Document")
             await doc_dialog.wait_for(state="visible")
             await doc_dialog.locator("#doc-title-input").fill("Smoke Guide")
@@ -270,7 +276,8 @@ async def test_web_ui_desktop_and_mobile_smoke(
             ).first.wait_for(state="visible")
 
             # Recycle Bin E2E: create folder -> soft-delete -> open #/recycle -> restore -> delete again -> empty
-            await page.get_by_role("button", name="New Folder").click()
+            await page.locator("[data-files-new-menu-trigger]").click()
+            await page.get_by_role("menuitem", name="New Folder").click()
             await page.get_by_placeholder("Folder name").fill("RecycleSmokeFolder")
             await page.get_by_role("button", name="Create Folder").click()
             await page.get_by_text("RecycleSmokeFolder").first.wait_for(state="visible")
