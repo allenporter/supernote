@@ -137,11 +137,6 @@ markers = [
 core = "sysmon"
 disable_warnings = ["no-sysmon"]
 
-[tool.ty.src]
-exclude = [
-    "supernote/cli/",
-]
-
 [tool.ty.rules]
 unused-type-ignore-comment = "ignore"
 import-not-found = "ignore"

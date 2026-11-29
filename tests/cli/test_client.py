@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy import select
 
 from supernote.cli.client import (
+    _format_socket_event_item,
     add_parser,
     api_key_override,
     async_cloud_append,
@@ -24,6 +25,7 @@ from supernote.cli.client import (
     async_cloud_mkdir,
     async_cloud_rm,
     async_cloud_search,
+    async_cloud_seed,
     async_cloud_socket,
     async_cloud_upload,
     async_cloud_upload_document,
@@ -49,6 +51,11 @@ from supernote.cli.client import (
     subcommand_cloud_wiki_dry_run,
 )
 from supernote.client.auth import ConstantAuth, FileCacheAuth
+from supernote.models.socket import (
+    DigestMessageTemplate,
+    ScheduleMessageTemplate,
+    SocketIoMessageTemplate,
+)
 from supernote.models.summary import AddSummaryDTO
 from supernote.server.components.summary import SUMMARY_SERVICE_KEY, SummaryService
 from supernote.server.db.models.file import UserFileDO
@@ -777,3 +784,87 @@ def test_cloud_append_parser_parses_args() -> None:
     assert args.remote_path == "/NOTE/Daily.note"
     assert args.local_path == "-"
     assert args.func.__name__ == "subcommand_cloud_append"
+
+
+def test_format_socket_event_item_all_templates() -> None:
+    """`_format_socket_event_item` handles file, schedule, and digest push templates."""
+    file_lines = _format_socket_event_item(
+        SocketIoMessageTemplate(
+            message_type="ADDFILE",
+            equipment_no="SN123",
+            id=42,
+            file_type="FILE",
+            new_name="notes.note",
+            new_path="/NOTE/notes.note",
+        )
+    )
+    assert file_lines == [
+        "  - Action: ADDFILE",
+        "    Equipment: SN123",
+        "    Item ID: 42",
+        "    File Type: FILE",
+        "    File Name: notes.note",
+        "    File Path: /NOTE/notes.note",
+    ]
+
+    fallback_file_lines = _format_socket_event_item(
+        SocketIoMessageTemplate(
+            original_name="old.note",
+            original_path="/NOTE/old.note",
+        )
+    )
+    assert fallback_file_lines == [
+        "  - Action: UNKNOWN",
+        "    File Name: old.note",
+        "    File Path: /NOTE/old.note",
+    ]
+
+    schedule_lines = _format_socket_event_item(
+        ScheduleMessageTemplate(
+            message_type="QUERY",
+            equipment_no="SN123",
+            task_list_id="group-1",
+            task_id="task-9",
+        )
+    )
+    assert schedule_lines == [
+        "  - Action: QUERY",
+        "    Equipment: SN123",
+        "    Task List ID: group-1",
+        "    Task ID: task-9",
+    ]
+
+    digest_lines = _format_socket_event_item(
+        DigestMessageTemplate(
+            message_type="ADD_DIGEST",
+            data_type="2",
+            id=7,
+            summary_group_id="sg-1",
+            summary_id="sum-2",
+            file_id=99,
+        )
+    )
+    assert digest_lines == [
+        "  - Action: ADD_DIGEST",
+        "    Data Type: 2",
+        "    Item ID: 7",
+        "    Summary Group ID: sg-1",
+        "    Summary ID: sum-2",
+        "    File ID: 99",
+    ]
+
+
+async def test_async_cloud_seed_registers_new_user_and_seeds_tasks(
+    cli_env: CliServerEnv,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`async_cloud_seed` registers a missing user via `AdminClient(Client(...))` and seeds tasks."""
+    await async_cloud_seed(
+        url=cli_env.url,
+        email="seed-user@example.com",
+        password="seedpassword123",
+    )
+    out = capsys.readouterr().out
+    assert "attempting registration via AdminClient" in out
+    assert "✓ Logged in as seed-user@example.com" in out
+    assert "Created Group: Work & Projects" in out

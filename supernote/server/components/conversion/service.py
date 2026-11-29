@@ -175,11 +175,11 @@ def _convert_note_to_pdf_sync(
 def _convert_note_to_png_pages_sync(blob_content: bytes) -> list[bytes]:
     """Helper to parse a note file and render every page to PNG in a synchronous context."""
     note = load_notebook(BytesIO(blob_content), policy="loose")
-    converter = PngConverter(note)  # type: ignore[no-untyped-call]
+    converter = PngConverter(note)
     pages = []
     for page_no in range(note.total_pages):
         buf = BytesIO()
-        converter.convert(page_no).save(buf, format="PNG")  # type: ignore[no-untyped-call]
+        converter.convert(page_no).save(buf, format="PNG")
         pages.append(buf.getvalue())
     return pages
 

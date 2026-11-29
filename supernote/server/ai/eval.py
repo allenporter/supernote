@@ -556,12 +556,12 @@ def load_eval_case_input(case: OcrEvalCase, base_dir: Path) -> LoadedEvalPage:
             )
         page = notebook.page(case.page_index)
         page_id = page.page_id or f"page_{case.page_index}"
-        img = ImageConverter(notebook).convert(case.page_index)  # type: ignore[no-untyped-call]
+        img = ImageConverter(notebook).convert(case.page_index)
         buf = io.BytesIO()
         img.save(buf, format="PNG", compress_level=PNG_COMPRESS_LEVEL)
         png_data = buf.getvalue()
 
-        raw_rtr = TextConverter(notebook).convert(case.page_index)  # type: ignore[no-untyped-call]
+        raw_rtr = TextConverter(notebook).convert(case.page_index)
         device_rtr_text = raw_rtr.strip() if raw_rtr else None
     elif suffix == ".png":
         png_data = asset_path.read_bytes()
