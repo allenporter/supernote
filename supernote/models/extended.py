@@ -914,3 +914,34 @@ class UploadDocumentResponseVO(BaseResponse):
 
     media_type: str | None = None
     """MIME media type for rendered formats."""
+
+
+@dataclass
+class AppendNotePagesRequestDTO(DataClassJSONMixin):
+    """Request body for `POST /api/extended/files/{file_id}/pages`."""
+
+    content: str
+    """Markdown content to render and append as one or more new `.note` pages."""
+
+    expected_md5: str | None = None
+    """Optional 32-char hex MD5 precondition; omit for automatic server-side conflict protection."""
+
+    cause_seq: str | None = None
+    """Optional causal domain event sequence ID for provenance tracking."""
+
+    reason: str | None = None
+    """Optional human-readable reason for appending pages."""
+
+
+@dataclass
+class AppendNotePagesResponseVO(BaseResponse):
+    """Response VO for `POST /api/extended/files/{file_id}/pages`."""
+
+    file: UploadedFileVO | None = None
+    """Updated VFS file metadata."""
+
+    pages_added: int = 0
+    """Number of pages appended."""
+
+    total_pages: int = 0
+    """Total number of pages in the notebook after appending."""

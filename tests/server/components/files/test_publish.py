@@ -3,18 +3,24 @@
 from __future__ import annotations
 
 import hashlib
+import io
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
+from supernote.notebook import load
 from supernote.server.components.files.builder import DocumentFormat
 from supernote.server.components.files.publish import (
     MAX_MARKDOWN_BYTES,
     MAX_NOTE_MARKDOWN_BYTES,
+    append_note_pages,
+    commit_bytes_upload,
     parse_document_format,
     publish_markdown_document,
 )
-from supernote.server.exceptions import FileAlreadyExists, FileNotFound
+from supernote.server.constants import USER_DATA_BUCKET
+from supernote.server.exceptions import FileAlreadyExists, FileConflict, FileNotFound
 from supernote.server.keys import BLOB_STORAGE_KEY, FILE_SERVICE_KEY
 
 
@@ -222,4 +228,94 @@ async def test_publish_markdown_rejects_oversized_note_markdown(
             title="Too Big",
             markdown="x" * (MAX_NOTE_MARKDOWN_BYTES + 1),
             fmt=DocumentFormat.NOTE,
+        )
+
+
+async def test_append_note_pages_retries_once_on_concurrent_update(
+    client: Any,
+    test_user_id: int,
+    test_users: list[str],
+) -> None:
+    """When no `expected_md5` is pinned, a concurrent file update triggers one automatic retry."""
+    _ = test_user_id
+    file_service = client.app[FILE_SERVICE_KEY]
+    blob_storage = client.app[BLOB_STORAGE_KEY]
+
+    entity, _ = await publish_markdown_document(
+        file_service,
+        blob_storage,
+        email=test_users[0],
+        title="Daily Log",
+        markdown="# Page 1\n\nInitial.\n",
+        fmt=DocumentFormat.NOTE,
+    )
+
+    real_commit = commit_bytes_upload
+    append_commits = 0
+
+    async def flaky_commit(*args: Any, **kwargs: Any) -> Any:
+        nonlocal append_commits
+        if kwargs.get("expected_existing_md5") is not None:
+            append_commits += 1
+            if append_commits == 1:
+                # Simulate a concurrent tablet sync updating the same `.note` before commit.
+                await publish_markdown_document(
+                    file_service,
+                    blob_storage,
+                    email=test_users[0],
+                    title="Daily Log",
+                    markdown="# Page 1\n\nTablet edit.\n\n<!-- pagebreak -->\n\n# Page 2\n\nTablet page 2.\n",
+                    fmt=DocumentFormat.NOTE,
+                    overwrite=True,
+                )
+        return await real_commit(*args, **kwargs)
+
+    with patch(
+        "supernote.server.components.files.publish.commit_bytes_upload",
+        side_effect=flaky_commit,
+    ):
+        result = await append_note_pages(
+            file_service,
+            blob_storage,
+            email=test_users[0],
+            file_id=entity.id,
+            content="# Page 3\n\nAppended after retry.\n",
+        )
+
+    assert append_commits == 2
+    assert result.pages_added == 1
+    assert result.total_pages == 3
+    assert result.entity.storage_key is not None
+    stored = await blob_storage.get_bytes(USER_DATA_BUCKET, result.entity.storage_key)
+    nb = load(io.BytesIO(stored))
+    assert nb.total_pages == 3
+
+
+async def test_append_note_pages_rejects_mismatched_expected_md5(
+    client: Any,
+    test_user_id: int,
+    test_users: list[str],
+) -> None:
+    """Explicit `expected_md5` mismatch raises `FileConflict` without retrying."""
+    _ = test_user_id
+    file_service = client.app[FILE_SERVICE_KEY]
+    blob_storage = client.app[BLOB_STORAGE_KEY]
+
+    entity, _ = await publish_markdown_document(
+        file_service,
+        blob_storage,
+        email=test_users[0],
+        title="Pinned Note",
+        markdown="# Page 1\n\nInitial.\n",
+        fmt=DocumentFormat.NOTE,
+    )
+
+    with pytest.raises(FileConflict):
+        await append_note_pages(
+            file_service,
+            blob_storage,
+            email=test_users[0],
+            file_id=entity.id,
+            content="# Page 2\n\nShould fail.\n",
+            expected_md5="0" * 32,
         )

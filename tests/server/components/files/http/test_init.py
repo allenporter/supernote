@@ -450,3 +450,83 @@ async def test_http_upload_document_note_format(
     assert payload["file"]["name"] == "Field Notes.note"
     assert payload["file"]["path"] == "/INBOX/Field Notes.note"
     assert payload["file"]["size"] > 0
+
+
+async def test_http_append_note_pages_success_and_error_cases(
+    client: Any,
+    auth_headers: dict[str, str],
+) -> None:
+    """`POST /api/extended/files/{file_id}/pages` appends pages and enforces validation/409/404."""
+    create_resp = await client.post(
+        "/api/extended/files/upload",
+        headers=auth_headers,
+        json={
+            "title": "Running Log",
+            "content": "# Entry 1\n\nFirst entry.\n",
+            "format": "note",
+        },
+    )
+    assert create_resp.status == 200
+    created = await create_resp.json()
+    file_id = created["file"]["file_id"]
+    initial_md5 = created["file"]["md5"]
+
+    append_resp = await client.post(
+        f"/api/extended/files/{file_id}/pages",
+        headers=auth_headers,
+        json={
+            "content": "# Entry 2\n\nSecond entry.\n\n<!-- pagebreak -->\n\n# Entry 3\n\nThird entry.\n"
+        },
+    )
+    assert append_resp.status == 200
+    appended = await append_resp.json()
+    assert appended["success"] is True
+    assert appended["pages_added"] == 2
+    assert appended["total_pages"] == 3
+    assert appended["file"]["file_id"] == file_id
+    assert appended["file"]["md5"] != initial_md5
+
+    # Stale expected_md5 -> 409 Conflict
+    conflict_resp = await client.post(
+        f"/api/extended/files/{file_id}/pages",
+        headers=auth_headers,
+        json={"content": "# Entry 4\n", "expected_md5": initial_md5},
+    )
+    assert conflict_resp.status == 409
+    assert (await conflict_resp.json())["errorCode"] == ErrorCode.CONFLICT
+
+    # Non-.note file -> 400 Bad Request
+    txt_resp = await client.post(
+        "/api/extended/files/upload",
+        headers=auth_headers,
+        json={"file_name": "readme.txt", "content": "plain text"},
+    )
+    assert txt_resp.status == 200
+    txt_id = (await txt_resp.json())["file"]["file_id"]
+    non_note = await client.post(
+        f"/api/extended/files/{txt_id}/pages",
+        headers=auth_headers,
+        json={"content": "# Nope\n"},
+    )
+    assert non_note.status == 400
+
+    # Invalid file_id -> 400, missing file_id -> 404, unauthenticated -> 401
+    bad_id = await client.post(
+        "/api/extended/files/not-an-int/pages",
+        headers=auth_headers,
+        json={"content": "# Hi\n"},
+    )
+    assert bad_id.status == 400
+
+    missing = await client.post(
+        "/api/extended/files/999999999/pages",
+        headers=auth_headers,
+        json={"content": "# Hi\n"},
+    )
+    assert missing.status == 404
+
+    unauth = await client.post(
+        f"/api/extended/files/{file_id}/pages",
+        json={"content": "# Hi\n"},
+    )
+    assert unauth.status == 401
