@@ -728,3 +728,143 @@ async def test_files_mcp_upload_document_rendered_note(
     assert res["file"]["name"] == "Daily Focus.note"
     assert res["file"]["path"] == "/NOTE/Daily Focus.note"
     assert res["file"]["size"] > 0
+
+
+async def test_files_mcp_append_notebook_pages_by_path(
+    client: Any,
+    mcp_url: str,
+    auth_headers: dict[str, str],
+    test_users: list[str],
+) -> None:
+    """`append_notebook_pages` appends Markdown pages by VFS `path`."""
+    file_service = client.app[FILE_SERVICE_KEY]
+    await file_service.create_directory(test_users[0], "/NOTE")
+
+    async with mcp_session(mcp_url, auth_headers) as session:
+        created = await call_mcp_tool(
+            session,
+            "upload_document",
+            {
+                "title": "Journal",
+                "content": "# Day 1\n\nFirst entry.\n",
+                "directory_path": "/NOTE",
+                "format": "note",
+            },
+        )
+        assert created["success"] is True
+
+        appended = await call_mcp_tool(
+            session,
+            "append_notebook_pages",
+            {
+                "path": "/NOTE/Journal.note",
+                "content": "# Day 2\n\nSecond entry.\n\n<!-- pagebreak -->\n\n# Day 3\n\nThird entry.\n",
+                "reason": "append daily journal",
+            },
+        )
+
+    assert appended["success"] is True
+    assert appended["pages_added"] == 2
+    assert appended["total_pages"] == 3
+    assert appended["file"]["file_id"] == created["file"]["file_id"]
+    assert appended["file"]["md5"] != created["file"]["md5"]
+
+
+async def test_files_mcp_append_notebook_pages_by_file_id(
+    client: Any,
+    mcp_url: str,
+    auth_headers: dict[str, str],
+) -> None:
+    """`append_notebook_pages` appends Markdown pages by `file_id`."""
+    _ = client
+    async with mcp_session(mcp_url, auth_headers) as session:
+        created = await call_mcp_tool(
+            session,
+            "upload_document",
+            {
+                "title": "Scratchpad",
+                "content": "# Page 1\n\nInitial.\n",
+                "format": "note",
+            },
+        )
+        assert created["success"] is True
+
+        appended = await call_mcp_tool(
+            session,
+            "append_notebook_pages",
+            {
+                "file_id": created["file"]["file_id"],
+                "content": "# Page 2\n\nAppended by ID.\n",
+            },
+        )
+
+    assert appended["success"] is True
+    assert appended["pages_added"] == 1
+    assert appended["total_pages"] == 2
+    assert appended["file"]["file_id"] == created["file"]["file_id"]
+
+
+async def test_files_mcp_append_notebook_pages_missing_returns_not_found(
+    client: Any,
+    mcp_url: str,
+    auth_headers: dict[str, str],
+) -> None:
+    """Missing target path returns `ErrorCode.NOT_FOUND`."""
+    _ = client
+    async with mcp_session(mcp_url, auth_headers) as session:
+        res = await call_mcp_tool(
+            session,
+            "append_notebook_pages",
+            {"path": "/NOTE/Missing.note", "content": "# Hi\n"},
+        )
+
+    assert res["success"] is False
+    assert res["errorCode"] == ErrorCode.NOT_FOUND
+
+
+@pytest.mark.parametrize("bad_id", ["abc", "0", "-1"])
+async def test_files_mcp_append_notebook_pages_rejects_invalid_file_id(
+    client: Any,
+    mcp_url: str,
+    auth_headers: dict[str, str],
+    bad_id: str,
+) -> None:
+    """Non-numeric or non-positive `file_id` returns `ErrorCode.BAD_REQUEST`."""
+    _ = client
+    async with mcp_session(mcp_url, auth_headers) as session:
+        res = await call_mcp_tool(
+            session,
+            "append_notebook_pages",
+            {"file_id": bad_id, "content": "# Hi\n"},
+        )
+
+    assert res["success"] is False
+    assert res["errorCode"] == ErrorCode.BAD_REQUEST
+
+
+async def test_files_mcp_append_notebook_pages_rejects_non_note_file(
+    client: Any,
+    mcp_url: str,
+    auth_headers: dict[str, str],
+    test_users: list[str],
+) -> None:
+    """Appending to a non-`.note` file returns `ErrorCode.BAD_REQUEST`."""
+    file_service = client.app[FILE_SERVICE_KEY]
+    await file_service.create_directory(test_users[0], "/INBOX")
+
+    async with mcp_session(mcp_url, auth_headers) as session:
+        created = await call_mcp_tool(
+            session,
+            "upload_document",
+            {"file_name": "notes.txt", "content": "plain text"},
+        )
+        assert created["success"] is True
+
+        res = await call_mcp_tool(
+            session,
+            "append_notebook_pages",
+            {"file_id": created["file"]["file_id"], "content": "# Nope\n"},
+        )
+
+    assert res["success"] is False
+    assert res["errorCode"] == ErrorCode.BAD_REQUEST
