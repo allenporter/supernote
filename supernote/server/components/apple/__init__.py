@@ -35,8 +35,20 @@ class AppleComponent:
     dependencies: tuple[str, ...] = ("ai",)
     platforms: tuple[str, ...] = ("ocr",)
 
+    def __init__(self) -> None:
+        self._provider_names: tuple[str, ...] = ()
+
+    @property
+    def provider_names(self) -> tuple[str, ...]:
+        """Named Apple Vision provider aliases configured for this component."""
+        return self._provider_names
+
     async def async_setup(self, core: ServerCore, config: Mapping[str, Any]) -> None:
-        """No-op; the Apple Vision OCR factory registers via the `ocr` platform."""
+        """Record any configured Apple Vision provider aliases."""
+        raw_providers = config.get("providers")
+        self._provider_names = (
+            tuple(sorted(raw_providers)) if isinstance(raw_providers, Mapping) else ()
+        )
 
     async def async_start(self, core: ServerCore) -> None:
         """No-op; Apple Vision runs on demand with no background tasks."""

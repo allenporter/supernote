@@ -38,6 +38,11 @@ class OpenAIComponent:
         """Shared `aiohttp.ClientSession` owned by this component, if set up."""
         return self._session
 
+    @property
+    def provider_names(self) -> tuple[str, ...]:
+        """Configured provider names owned by this component."""
+        return tuple(sorted(self._config.providers))
+
     def get_backend(self, provider: str) -> OpenAIBackend | None:
         """Create an `OpenAIBackend` for ``provider`` backed by this component's session."""
         return create_openai_backend(
@@ -64,5 +69,4 @@ class OpenAIComponent:
 def resolve_openai_backend(core: ServerCore, provider: str) -> OpenAIBackend | None:
     """Resolve an `OpenAIBackend` for ``provider`` from the loaded `OpenAIComponent`."""
     comp = core.app[COMPONENT_LOADER_KEY].get("openai")
-    assert isinstance(comp, OpenAIComponent)
-    return comp.get_backend(provider)
+    return comp.get_backend(provider) if isinstance(comp, OpenAIComponent) else None

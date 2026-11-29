@@ -176,6 +176,7 @@ class ComponentLoader:
     def __init__(self) -> None:
         self._components: dict[str, Component] = {}
         self._initialized: list[Component] = []
+        self._platforms_loaded: set[tuple[str, str]] = set()
         self._state = _LifecycleState.IDLE
         self._reconfigure_lock = asyncio.Lock()
 
@@ -281,6 +282,31 @@ class ComponentLoader:
         """Return initialized components declaring ``platform``, in topological order."""
         return tuple(comp for comp in self._initialized if platform in comp.platforms)
 
+    async def _async_setup_component_platform(
+        self,
+        comp: Component,
+        platform: str,
+        core: ServerCore,
+        registrar: Any,
+    ) -> None:
+        """Import and invoke ``async_setup_<platform>(core, registrar)`` for one component."""
+        setup_attr = f"async_setup_{platform}"
+        comp_module = sys.modules.get(comp.__class__.__module__)
+        pkg = (
+            comp_module.__package__
+            if comp_module is not None and comp_module.__package__
+            else comp.__class__.__module__
+        )
+        module_name = f"{pkg}.{platform}"
+        module = importlib.import_module(module_name)
+        setup_fn = getattr(module, setup_attr, None)
+        if setup_fn is None:
+            raise ComponentError(
+                f"Platform module {module_name!r} must define {setup_attr!r}"
+            )
+        await setup_fn(core, registrar)
+        self._platforms_loaded.add((comp.domain, platform))
+
     async def async_load_platform(
         self,
         platform: str,
@@ -293,22 +319,8 @@ class ComponentLoader:
                 f"Cannot load platform {platform!r} in state {self._state.value!r}; "
                 "components must complete async_setup_all first"
             )
-        setup_attr = f"async_setup_{platform}"
         for comp in self.iter_platform_components(platform):
-            comp_module = sys.modules.get(comp.__class__.__module__)
-            pkg = (
-                comp_module.__package__
-                if comp_module is not None and comp_module.__package__
-                else comp.__class__.__module__
-            )
-            module_name = f"{pkg}.{platform}"
-            module = importlib.import_module(module_name)
-            setup_fn = getattr(module, setup_attr, None)
-            if setup_fn is None:
-                raise ComponentError(
-                    f"Platform module {module_name!r} must define {setup_attr!r}"
-                )
-            await setup_fn(core, registrar)
+            await self._async_setup_component_platform(comp, platform, core, registrar)
 
     async def async_load_all_platforms(self, core: ServerCore) -> None:
         """Load and finalize every platform declared by initialized `PlatformHost` components."""
@@ -385,9 +397,18 @@ class ComponentLoader:
                 self._initialized.remove(existing)
                 await _best_effort_stop((existing,), core)
 
+            affected_hosts = [
+                host
+                for host in self._initialized
+                if isinstance(host, PlatformHost)
+                and any(p in component.platforms for p in host.hosted_platforms)
+            ]
+
             if not enabled:
                 logger.info("Component %r disabled at runtime", domain)
                 self._components.pop(domain, None)
+                for host in affected_hosts:
+                    await host.async_finalize_platforms(core)
                 return
 
             self._components[domain] = component
@@ -395,8 +416,20 @@ class ComponentLoader:
             try:
                 await component.async_setup(core, config)
                 setup_succeeded = True
+                for host in affected_hosts:
+                    registrar = host.get_platform_registrar()
+                    for platform in host.hosted_platforms:
+                        if (
+                            platform in component.platforms
+                            and (domain, platform) not in self._platforms_loaded
+                        ):
+                            await self._async_setup_component_platform(
+                                component, platform, core, registrar
+                            )
                 await component.async_start(core)
                 self._initialized.append(component)
+                for host in affected_hosts:
+                    await host.async_finalize_platforms(core)
                 logger.info("Component %r reconfigured and started at runtime", domain)
             except BaseException:
                 logger.debug(
