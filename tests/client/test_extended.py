@@ -362,3 +362,66 @@ async def test_extended_client_oauth_grant_methods(
         ("GET", "/api/extended/oauth/grants"),
         ("DELETE", "/api/extended/oauth/grants/g1"),
     ]
+
+
+async def test_upload_document(aiohttp_client: Any) -> None:
+    """`ExtendedClient.upload_document` posts `UploadDocumentRequestDTO` and parses `UploadDocumentResponseVO`."""
+    received: dict[str, Any] = {}
+
+    async def handle_csrf(_request: web.Request) -> web.Response:
+        return web.Response(headers={"X-XSRF-TOKEN": "csrf-tok"})
+
+    async def handle_upload(request: web.Request) -> web.Response:
+        received.update(await request.json())
+        return web.json_response(
+            {
+                "success": True,
+                "format": "epub",
+                "media_type": "application/epub+zip",
+                "file": {
+                    "file_id": "42",
+                    "parent_id": "10",
+                    "name": "Weekly Brief.epub",
+                    "path": "/INBOX/Weekly Brief.epub",
+                    "is_folder": False,
+                    "size": 2048,
+                    "md5": "d41d8cd98f00b204e9800998ecf8427e",
+                    "create_time": 1000,
+                    "update_time": 1000,
+                },
+            }
+        )
+
+    app = web.Application()
+    app.router.add_get("/api/csrf", handle_csrf)
+    app.router.add_post("/api/extended/files/upload", handle_upload)
+    test_client = await aiohttp_client(app)
+
+    base_client = Client(
+        test_client.session,
+        host=str(test_client.make_url("")),
+        auth=ConstantAuth("token-123"),
+    )
+    ext = ExtendedClient(base_client)
+
+    res = await ext.upload_document(
+        "# Highlights\n\nShipped CLI.",
+        directory_path="/INBOX",
+        format="epub",
+        title="Weekly Brief",
+        author="Ada",
+        overwrite=True,
+    )
+
+    assert received["content"] == "# Highlights\n\nShipped CLI."
+    assert received["directory_path"] == "/INBOX"
+    assert received["format"] == "epub"
+    assert received["title"] == "Weekly Brief"
+    assert received["author"] == "Ada"
+    assert received["overwrite"] is True
+    assert res.success is True
+    assert res.format == "epub"
+    assert res.media_type == "application/epub+zip"
+    assert res.file is not None
+    assert res.file.path == "/INBOX/Weekly Brief.epub"
+    assert res.file.size == 2048

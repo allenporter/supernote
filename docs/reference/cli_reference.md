@@ -315,23 +315,31 @@ supernote cloud ls /NOTE/Note
 
 ### `supernote cloud upload`
 
-Upload a local file to the server using the 3-step `apply -> OSS upload -> finish` protocol (`supernote.client.device.DeviceClient.upload_content`).
+Upload a local file to the server — either as raw binary bytes via `DeviceClient.upload_content` (default), or as UTF-8 text/Markdown rendered on the server into an e-ink `.epub`, A5 `.pdf`, or editable `.note` notebook via `ExtendedClient.upload_document` (`POST /api/extended/files/upload`) when `--format` or stdin (`-`) is used.
 
 ```bash
-supernote cloud upload <local_path> [remote_path] [--url URL] [--api-key KEY] [-v]
+supernote cloud upload <local_path | -> [remote_path] \
+  [--format {raw,epub,pdf,note}] [--title TITLE] [--author AUTHOR] [--overwrite] \
+  [--url URL] [--api-key KEY] [-v]
 ```
 
-- If `remote_path` is omitted, the file is uploaded to `/<basename>`.
-- If `remote_path` ends with `/`, the local filename is appended to that folder path.
+- **Binary mode (no `--format`)**: If `remote_path` is omitted, uploads to `/<basename>`. If `remote_path` ends with `/`, appends the local filename to that folder.
+- **Rendered / text mode (`--format` or `-`)**: Defaults to `/INBOX` when `remote_path` is omitted. For `epub`/`pdf`/`note`, `--title` defaults to the local filename stem; place `<!-- pagebreak -->` on its own line for explicit page breaks.
 
 **Examples:**
 
 ```bash
-# Upload to root (/Meeting.note)
+# Upload a binary file to root (/Meeting.note)
 supernote cloud upload ./Meeting.note
 
 # Upload into a specific remote directory
 supernote cloud upload ./Meeting.note /NOTE/Note/
+
+# Render a Markdown file into an e-ink EPUB in /INBOX
+supernote cloud upload ./brief.md --format epub --title "Weekly Brief"
+
+# Render Markdown from stdin into an editable .note in /NOTE
+cat daily_plan.md | supernote cloud upload - /NOTE/ --format note --title "Daily Plan" --overwrite
 ```
 
 ---

@@ -1,6 +1,7 @@
 """Tests for supernote.cli.client against a real in-process Supernote server."""
 
 import argparse
+import io
 import json
 import os
 from pathlib import Path
@@ -24,6 +25,7 @@ from supernote.cli.client import (
     async_cloud_search,
     async_cloud_socket,
     async_cloud_upload,
+    async_cloud_upload_document,
     async_cloud_wiki_diagnostics,
     async_cloud_wiki_dry_run,
     create_session,
@@ -75,6 +77,30 @@ def test_add_parser() -> None:
     parsed = parser.parse_args(["cloud", "upload", "local.note", "/remote.note"])
     assert parsed.local_path == "local.note"
     assert parsed.remote_path == "/remote.note"
+    assert parsed.format is None
+    assert parsed.func == subcommand_cloud_upload
+
+    parsed = parser.parse_args(
+        [
+            "cloud",
+            "upload",
+            "brief.md",
+            "/NOTE/",
+            "--format",
+            "note",
+            "--title",
+            "Daily Plan",
+            "--author",
+            "Ada",
+            "--overwrite",
+        ]
+    )
+    assert parsed.local_path == "brief.md"
+    assert parsed.remote_path == "/NOTE/"
+    assert parsed.format == "note"
+    assert parsed.title == "Daily Plan"
+    assert parsed.author == "Ada"
+    assert parsed.overwrite is True
     assert parsed.func == subcommand_cloud_upload
 
     parsed = parser.parse_args(["cloud", "download", "/remote.note", "local.note"])
@@ -607,3 +633,58 @@ async def test_cloud_wiki_diagnostics_and_dry_run_cli(
         await async_cloud_wiki_dry_run(start_date="not-a-date")
     assert exc_info.value.code == 1
     assert "Error:" in capsys.readouterr().out
+
+
+async def test_async_cloud_upload_document_markdown_to_epub(
+    cli_env: CliServerEnv,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`async_cloud_upload_document` renders a local Markdown file to EPUB in `/INBOX`."""
+    _ = cli_env
+    md_file = tmp_path / "weekly-brief.md"
+    md_file.write_text("# Highlights\n\n- Shipped CLI upload\n", encoding="utf-8")
+
+    await async_cloud_upload_document(str(md_file), format="epub")
+    out = capsys.readouterr().out
+    assert "✓ Uploaded /INBOX/weekly-brief.epub" in out
+
+
+async def test_async_cloud_upload_document_stdin_to_note(
+    cli_env: CliServerEnv,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`async_cloud_upload_document` reads Markdown from stdin (`-`) and renders a `.note`."""
+    _ = cli_env
+    await async_cloud_mkdir("/NOTE")
+    capsys.readouterr()
+
+    with patch("sys.stdin", io.StringIO("# Focus\n\n- [ ] Test CLI\n")):
+        await async_cloud_upload_document(
+            "-",
+            "/NOTE/",
+            format="note",
+            title="Daily Focus",
+            overwrite=True,
+        )
+    out = capsys.readouterr().out
+    assert "✓ Uploaded /NOTE/Daily Focus.note" in out
+
+
+def test_subcommand_cloud_upload_rejects_format_flags_without_format(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Passing `--title`, `--author`, or `--overwrite` without `--format` exits with code 2."""
+    args = argparse.Namespace(
+        local_path="brief.md",
+        remote_path=None,
+        format=None,
+        title="Weekly Brief",
+        author=None,
+        overwrite=False,
+        verbose=False,
+    )
+    with pytest.raises(SystemExit) as exc_info:
+        subcommand_cloud_upload(args)
+    assert exc_info.value.code == 2
+    assert "require --format" in capsys.readouterr().out
