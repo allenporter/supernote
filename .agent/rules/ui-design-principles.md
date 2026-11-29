@@ -6,28 +6,28 @@ description: UX design, visual restraint, and information architecture principle
 
 # Web UI Design & Information Architecture Principles
 
-The Supernote Cloud Web UI is a **calm editorial notebook studio**—not a dense admin dashboard. Every addition or revision in `supernote/server/static/` must prioritize simplicity, clear hierarchy, and visual restraint over bolting controls onto existing bars.
+The Supernote Cloud Web UI is a **calm editorial workspace**, not a dense admin dashboard. Every new feature or refinement in `supernote/server/static/` must fit into a coherent information architecture rather than bolting controls onto the nearest bar.
 
-## 1. Content First, Chrome Recedes (Chrome & Above-the-Fold Budget)
-- **Eliminate stacked bars**: Avoid stacking separate breadcrumb bars, toolbars, and secondary control strips above primary content. Merge navigation context (e.g., `< Note` back link) cleanly into the single workspace header.
-- **Mobile above-the-fold rule (`375×812`)**: Primary content (notebooks, pages, tasks, digests) must appear immediately above the fold. Never stack a full-height filter sidebar or 3-row toolbar above the main list on mobile—collapse secondary filters into a compact horizontal chip strip or popover.
+## 1. Content First, Chrome Recedes
+- **Minimize chrome stacks**: Keep navigation, context, and primary controls within a single calm header rather than stacking multiple horizontal bars above the workspace.
+- **Protect mobile above-the-fold (`375×812`)**: Primary content must be visible immediately on load. Collapse filter sidebars and multi-control toolbars into compact chips, popovers, or drawers so navigation chrome never pushes content off-screen.
 
-## 2. Zero Badge & Pill Inflation
-- **Never repeat obvious context**: Do not render a `NOTE` pill over a `.note` thumbnail, a `NOTE` badge next to a `.note` filename, duplicate category + type pills (`AI Summaries` + `AI Summary`), or redundant `Open →` / `Jump →` / `Viewing` labels on rows that are already obviously clickable.
-- **Reserve badges for genuine signal**: Use pills/chips sparingly for high-signal exceptions or actionable counts (e.g., `High` priority, open lint warnings > 0, active processing/error state). Omit default/neutral states (`Medium` priority, `0` counts, `IDLE` alongside a status message that already says idle).
+## 2. Earned Visual Weight (No Badge or Label Inflation)
+- **Never repeat obvious context**: Every pill, badge, or hint must add non-redundant information. Omit tags that duplicate the container, filename, or sibling labels, as well as redundant affordance text on rows that are already obviously interactive.
+- **Signal over noise**: Reserve badges and color accents for exceptions, warnings, or actionable counts. Omit neutral defaults and zero-value indicators unless their absence would mislead the user.
 
-## 3. Clear Action Hierarchy (One Place for Every Action)
-- **Consolidate toolbars**: Do not add another bordered button to a crowded header when a new feature lands. Group creation actions into a single primary `+ New ▾` menu and tuck secondary/rare utilities (`Recycle Bin`, `Diagnostics`, `Export .ics`, `Export .zip`, `Sign Out`) into an overflow `···` menu, footer link, or account menu.
-- **Never duplicate CTAs**: Every action belongs in one intentional location—never place the same trigger in both a sidebar and a toolbar, or pair a header button with a redundant full-width banner doing the same thing.
+## 3. Clear Action Hierarchy (One Home per Action)
+- **Resist flat toolbars**: Give each view a clear primary action. Group sibling creation flows under one consolidated menu (`+ New ▾`) and move infrequent utilities, exports, and housekeeping actions into overflow menus (`···`) or secondary regions.
+- **Never duplicate triggers**: Every action belongs in one intentional place—avoid repeating the same control across a sidebar and toolbar, or pairing a header button with a redundant banner.
 
-## 4. Thoughtful Information Architecture
-- **Separate navigation from inspection**: Where desktop width permits, keep structural navigation (such as a notebook's extracted-title Outline / Table of Contents) independent from content inspection (OCR Transcript / Summaries) so users can navigate and read simultaneously.
-- **Honest labels & distinct signifiers**: Label triggers for everything they contain (e.g., `Outline & Notes` rather than `Transcript` when a mobile drawer holds Outline, Transcript, and Summaries). Every top-level navigation tab must use a distinct, unambiguous icon.
+## 4. Intentional Information Architecture & Progressive Disclosure
+- **Separate navigation from inspection**: Where screen width allows, keep structural navigation (such as tables of contents or filters) independent from reading or inspection panes rather than forcing mutual exclusion.
+- **Honest labels & distinct signifiers**: Label triggers for everything they reveal, and ensure every top-level destination has a distinct, unambiguous icon.
+- **Hide implementation details**: Keep internal identifiers (model IDs, hardware codes, database enums, raw ranking scores, raw config dumps) out of primary reading and browsing views. Expose technical or operator metadata progressively via info popovers, tooltips, or collapsed disclosure sections.
 
-## 5. Never Leak Internal Implementation Details
-- Keep raw model identifiers (`gemini-3.5-flash-lite`), device firmware codes (`N5`), database enums (`protected_prose`), raw vector similarity scores (`Match: 98%`), and raw config/JSON stubs (`providers: {...}`) out of primary reading and browsing views.
-- Expose technical and operator metadata via **progressive disclosure** (an `i` info popover, tooltip, or collapsed `Advanced` disclosure section).
+## 5. Calm Editorial Surfaces & Scannable Typography
+- **Prefer restraint over heavy framing**: Use whitespace, subtle hairlines, and quiet accent indicators instead of card-in-card nesting, thick selection outlines, or multiple dividers inside a single item.
+- **Let content breathe**: Give titles room to stay legible (prefer natural wrapping over harsh mid-word truncation) and avoid rendering duplicate headings in adjacent header and body regions.
 
-## 6. Calm Editorial Surfaces & Readable Typography
-- **Prefer hairlines and subtle accents over heavy boxes**: Use borderless lists with clean hover states and subtle left-accent indicators (`border-l-2`) rather than card-in-card borders, thick `ring-2` outlines, or multiple horizontal dividers inside a single card.
-- **Let titles breathe**: Use `line-clamp-2` and generous column widths (e.g., 4 columns on desktop) so notebook titles remain legible instead of truncating mid-word; strip duplicate Markdown H1 headings when the page header already renders the exact same title.
+## 6. Prioritize High-Traffic Flows
+- Design defaults, spacing, and ergonomics around everyday reading, browsing, and searching first; keep batch maintenance and power-user diagnostics out of the daily path.
