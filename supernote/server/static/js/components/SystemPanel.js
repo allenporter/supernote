@@ -74,34 +74,56 @@ export default {
     components: { AiModelConfigCard },
     emits: ['open-file'],
     template: `
-        <div class="space-y-6">
-            <!-- 1. Live Queue Status Hero Banner -->
-            <div :class="queueBannerClasses" class="p-4 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors">
-                <div class="flex items-start sm:items-center gap-3 min-w-0">
-                    <span v-if="isQueueWorking" class="relative flex h-3 w-3 shrink-0 mt-1 sm:mt-0">
-                        <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-sky-400 opacity-75"></span>
-                        <span class="relative inline-flex rounded-full h-3 w-3 bg-sky-600"></span>
-                    </span>
-                    <span v-else :class="queueDotClass" class="w-2.5 h-2.5 rounded-full shrink-0 mt-1 sm:mt-0"></span>
-                    <div class="min-w-0">
-                        <div class="flex items-center gap-2 flex-wrap">
-                            <span class="text-sm font-bold text-slate-900">{{ queueHeadline }}</span>
-                            <span v-if="queueBadgeLabel !== 'IDLE'" :class="queueBadgeClass" class="px-2 py-0.5 text-[10px] font-mono font-semibold rounded-md border">
-                                {{ queueBadgeLabel }}
-                            </span>
+        <div class="space-y-5">
+            <!-- 1. Queue Status & Storage Overview -->
+            <div class="grid grid-cols-1 md:grid-cols-12 gap-4">
+                <div :class="queueBannerClasses" class="md:col-span-7 p-4 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors">
+                    <div class="flex items-start sm:items-center gap-3 min-w-0">
+                        <span v-if="isQueueWorking" class="relative flex h-3 w-3 shrink-0 mt-1 sm:mt-0">
+                            <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-sky-400 opacity-75"></span>
+                            <span class="relative inline-flex rounded-full h-3 w-3 bg-sky-600"></span>
+                        </span>
+                        <span v-else :class="queueDotClass" class="w-2.5 h-2.5 rounded-full shrink-0 mt-1 sm:mt-0"></span>
+                        <div class="min-w-0">
+                            <div class="flex items-center gap-2 flex-wrap">
+                                <span class="text-sm font-bold text-slate-900">{{ queueHeadline }}</span>
+                                <span v-if="queueBadgeLabel !== 'IDLE'" :class="queueBadgeClass" class="px-2 py-0.5 text-[10px] font-mono font-semibold rounded-md border">
+                                    {{ queueBadgeLabel }}
+                                </span>
+                            </div>
+                            <p class="text-xs text-stone-600 mt-0.5">{{ queueSubtext }}</p>
                         </div>
-                        <p class="text-xs text-stone-600 mt-0.5">{{ queueSubtext }}</p>
+                    </div>
+                    <div class="flex items-center gap-2 shrink-0">
+                        <button v-if="failedTasks.length > 0" @click="handleRetryFailed(null)" :disabled="retryingFileId !== null" type="button"
+                            class="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white rounded-lg text-xs font-semibold shadow-sm transition-colors">
+                            {{ retryingFileId === 'all' ? 'Retrying...' : 'Retry All Failed' }}
+                        </button>
+                        <button @click="loadData" :disabled="loading || refreshing" type="button"
+                            class="px-3 py-1.5 bg-white hover:bg-stone-50 disabled:opacity-50 border border-stone-200/90 rounded-lg text-xs font-semibold text-slate-700 shadow-sm transition-colors">
+                            {{ refreshing ? 'Refreshing…' : 'Refresh' }}
+                        </button>
                     </div>
                 </div>
-                <div class="flex items-center gap-2 shrink-0">
-                    <button v-if="failedTasks.length > 0" @click="handleRetryFailed(null)" :disabled="retryingFileId !== null" type="button"
-                        class="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white rounded-lg text-xs font-semibold shadow-sm transition-colors">
-                        {{ retryingFileId === 'all' ? 'Retrying...' : 'Retry All Failed' }}
-                    </button>
-                    <button @click="loadData" :disabled="loading" type="button"
-                        class="px-3 py-1.5 bg-white hover:bg-stone-50 border border-stone-200/90 rounded-lg text-xs font-semibold text-slate-700 shadow-sm transition-colors">
-                        Refresh
-                    </button>
+
+                <!-- Storage Quota -->
+                <div class="md:col-span-5 bg-stone-50/80 border border-stone-200/80 p-4 rounded-xl flex flex-col justify-center">
+                    <div class="flex items-center justify-between mb-2.5">
+                        <span class="text-xs font-bold uppercase tracking-wider text-stone-500">Storage</span>
+                        <span v-if="capacity" class="text-xs font-mono font-semibold text-slate-700 tabular-nums">
+                            {{ usagePercent.toFixed(1) }}%
+                        </span>
+                    </div>
+                    <div v-if="capacity" class="space-y-2">
+                        <div class="w-full bg-stone-200/80 rounded-full h-1.5 overflow-hidden">
+                            <div class="bg-slate-900 h-1.5 rounded-full transition-all duration-500" :style="{ width: Math.max(usagePercent, capacity.usedCapacity > 0 ? 1.5 : 0) + '%' }"></div>
+                        </div>
+                        <div class="flex justify-between text-xs font-mono text-stone-500 tabular-nums">
+                            <span class="font-semibold text-slate-900">{{ formatSize(capacity.usedCapacity, '0 B') }} used</span>
+                            <span>{{ formatSize(capacity.totalCapacity, '0 B') }} total</span>
+                        </div>
+                    </div>
+                    <div v-else class="animate-pulse bg-stone-200 h-8 rounded-lg"></div>
                 </div>
             </div>
 
@@ -156,36 +178,13 @@ export default {
                 </ul>
             </section>
 
-            <!-- 3. Storage Quota & AI Pipeline Capabilities -->
-            <div class="space-y-4">
-                <!-- Storage Quota -->
-                <div class="bg-stone-50/80 border border-stone-200/80 p-4 rounded-xl flex flex-col justify-between">
-                    <div class="flex items-center justify-between mb-3">
-                        <span class="text-xs font-bold uppercase tracking-wider text-stone-500">Storage Usage</span>
-                        <span v-if="capacity" class="text-xs font-mono font-semibold text-slate-700 tabular-nums">
-                            {{ usagePercent.toFixed(1) }}%
-                        </span>
-                    </div>
-                    <div v-if="capacity" class="space-y-2.5">
-                        <div class="w-full bg-stone-200/80 rounded-full h-2 overflow-hidden">
-                            <div class="bg-slate-900 h-2 rounded-full transition-all duration-500" :style="{ width: Math.max(usagePercent, capacity.usedCapacity > 0 ? 1.5 : 0) + '%' }"></div>
-                        </div>
-                        <div class="flex justify-between text-xs font-mono text-stone-500 tabular-nums">
-                            <span class="font-semibold text-slate-900">{{ formatSize(capacity.usedCapacity, '0 B') }} used</span>
-                            <span>{{ formatSize(capacity.totalCapacity, '0 B') }} total</span>
-                        </div>
-                    </div>
-                    <div v-else class="animate-pulse bg-stone-200 h-10 rounded-lg"></div>
-                </div>
-
-                <!-- AI Pipeline Status & Admin Role Configuration -->
-                <AiModelConfigCard
-                    v-if="aiEnabled"
-                    :ai-status="aiStatus"
-                    :ai-component="aiComponent"
-                    @updated="handleAiConfigUpdated"
-                />
-            </div>
+            <!-- 3. AI Pipeline Capabilities -->
+            <AiModelConfigCard
+                v-if="aiEnabled"
+                :ai-status="aiStatus"
+                :ai-component="aiComponent"
+                @updated="handleAiConfigUpdated"
+            />
 
             <!-- 3b. Server Components (Admin Only, Progressive Disclosure) -->
             <section v-if="systemComponents.length > 0" aria-labelledby="server-components-heading"
@@ -233,10 +232,13 @@ export default {
                                     @click="handleToggleComponent(comp)"
                                     :disabled="savingComponentDomain !== null"
                                     type="button"
+                                    role="switch"
+                                    :aria-checked="String(comp.enabled)"
                                     :aria-label="(comp.enabled ? 'Disable ' : 'Enable ') + comp.domain"
-                                    :class="comp.enabled ? 'bg-slate-900 text-white border-slate-900 hover:bg-slate-800' : 'bg-white text-slate-700 border-stone-200 hover:bg-stone-50'"
-                                    class="px-2 py-0.5 rounded border text-[10px] font-semibold disabled:opacity-40 transition-colors">
-                                    {{ savingComponentDomain === comp.domain ? '…' : (comp.enabled ? 'On' : 'Off') }}
+                                    :class="comp.enabled ? 'bg-emerald-600' : 'bg-stone-300'"
+                                    class="relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 focus-visible:ring-offset-1">
+                                    <span :class="comp.enabled ? 'translate-x-3.5' : 'translate-x-0.5'"
+                                        class="inline-block h-3 w-3 rounded-full bg-white shadow-sm transition-transform"></span>
                                 </button>
                             </div>
                         </div>
@@ -297,7 +299,7 @@ export default {
                                         class="text-xs sm:text-sm font-bold text-slate-900 hover:underline truncate">
                                         {{ nb.fileName }}
                                     </a>
-                                    <span :class="statusClass(nb.status)" class="px-2 py-0.5 inline-flex text-[10px] font-mono font-semibold rounded-md border">
+                                    <span v-if="nb.status !== 'COMPLETED'" :class="statusClass(nb.status)" class="px-2 py-0.5 inline-flex text-[10px] font-mono font-semibold rounded-md border">
                                         {{ nb.status }}
                                     </span>
                                 </div>
@@ -357,7 +359,11 @@ export default {
                                     </td>
                                     <td class="px-3 py-2.5 whitespace-nowrap">
                                         <div class="flex items-center gap-1.5">
-                                            <span :class="statusClass(task.status)" class="px-2 py-0.5 inline-flex text-[10px] font-mono font-semibold rounded-md border">
+                                            <span v-if="task.status === 'COMPLETED'" class="inline-flex items-center gap-1.5 text-[11px] text-stone-500">
+                                                <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+                                                <span>Completed</span>
+                                            </span>
+                                            <span v-else :class="statusClass(task.status)" class="px-2 py-0.5 inline-flex text-[10px] font-mono font-semibold rounded-md border">
                                                 {{ task.status }}
                                             </span>
                                             <span v-if="task.retryCount > 0" class="text-[10px] font-mono text-stone-500" :title="'Retries: ' + task.retryCount">
@@ -384,6 +390,8 @@ export default {
     `,
     setup() {
         const loading = ref(true);
+        const refreshing = ref(false);
+        const hasLoaded = ref(false);
         /** @type {import('vue').Ref<string | null>} */
         const error = ref(null);
         /** @type {import('vue').Ref<SystemTaskItem[]>} */
@@ -594,6 +602,12 @@ export default {
             return 'All notebooks up to date';
         });
 
+        /**
+         * @param {number} count
+         * @param {string} singular
+         */
+        const pluralize = (count, singular) => `${count} ${singular}${count === 1 ? '' : 's'}`;
+
         const queueSubtext = computed(() => {
             if (!processorEnabled.value) {
                 return 'The processor component is disabled on this server.';
@@ -601,7 +615,7 @@ export default {
             if (loading.value) return 'Loading worker status and recent notebook activity.';
             if (queuePaused.value) {
                 return queueSize.value > 0
-                    ? `${queueSize.value} notebook(s) queued and waiting to resume.`
+                    ? `${pluralize(queueSize.value, 'notebook')} queued and waiting to resume.`
                     : 'New notebook syncs will wait until the queue is resumed.';
             }
             if (isQueueWorking.value) {
@@ -610,15 +624,15 @@ export default {
                     const name = current.fileName || formatShortId(current.fileId);
                     return `Currently running ${formatTaskType(current.taskType)} on ${name} (${formatTaskTarget(current)}).`;
                 }
-                return `${queueSize.value} notebook(s) queued for background processing.`;
+                return `${pluralize(queueSize.value, 'notebook')} queued for background processing.`;
             }
             if (failedTasks.value.length > 0) {
-                return `${failedTasks.value.length} stage(s) failed during background processing. Review errors below or click Retry.`;
+                return `${pluralize(failedTasks.value.length, 'stage')} failed during background processing. Review errors below or click Retry.`;
             }
             if (notebookSummaries.value.length === 0) {
                 return 'Worker queue is idle. Sync a notebook from your Supernote to trigger OCR and summaries.';
             }
-            return `Worker queue is idle. ${notebookSummaries.value.length} recent notebook(s) processed cleanly.`;
+            return `Worker queue is idle. ${pluralize(notebookSummaries.value.length, 'recent notebook')} processed cleanly.`;
         });
 
         const queueBadgeLabel = computed(() => {
@@ -656,7 +670,11 @@ export default {
 
         const loadData = async () => {
             const seq = ++loadSeq;
-            loading.value = true;
+            if (hasLoaded.value) {
+                refreshing.value = true;
+            } else {
+                loading.value = true;
+            }
             error.value = null;
             try {
                 const [overviewResult, capacityResult, aiStatusResult, componentsResult] =
@@ -683,7 +701,9 @@ export default {
                 }
             } finally {
                 if (seq === loadSeq) {
+                    hasLoaded.value = true;
                     loading.value = false;
+                    refreshing.value = false;
                 }
             }
         };
@@ -741,13 +761,17 @@ export default {
          */
         const componentConfigSummary = (comp) => {
             const cfg = comp?.config || {};
-            return Object.entries(cfg)
-                .filter(([key, val]) => key !== 'enabled' && val !== undefined && val !== null)
-                .map(([key, val]) => {
-                    if (Array.isArray(val)) return `${key}: ${val.length}`;
-                    if (typeof val === 'object') return `${key}: {…}`;
-                    return `${key}: ${String(val)}`;
-                });
+            /** @type {string[]} */
+            const summary = [];
+            for (const [key, val] of Object.entries(cfg)) {
+                if (key === 'enabled' || val === undefined || val === null) continue;
+                if (Array.isArray(val)) {
+                    summary.push(`${key}: ${val.length}`);
+                } else if (typeof val !== 'object') {
+                    summary.push(`${key}: ${String(val)}`);
+                }
+            }
+            return summary;
         };
 
         /**
@@ -847,15 +871,20 @@ export default {
 
         onMounted(() => {
             loadData();
-            window.addEventListener('supernote:file-sync', loadData);
+            if (typeof window !== 'undefined') {
+                window.addEventListener('supernote:file-sync', loadData);
+            }
         });
 
         onUnmounted(() => {
-            window.removeEventListener('supernote:file-sync', loadData);
+            if (typeof window !== 'undefined') {
+                window.removeEventListener('supernote:file-sync', loadData);
+            }
         });
 
         return {
             loading,
+            refreshing,
             error,
             processorEnabled,
             aiEnabled,

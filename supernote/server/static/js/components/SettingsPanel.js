@@ -4,7 +4,7 @@
  * - System & Queue tab (`#/system`): storage quota, AI processing pipeline status, and worker queue.
  */
 
-import { nextTick, onMounted, ref } from 'vue';
+import { nextTick, onMounted, ref, watch } from 'vue';
 import {
     createApiKey,
     fetchApiKeys,
@@ -43,17 +43,18 @@ export default {
     },
     emits: ['close', 'open-file', 'switch-section'],
     /**
-     * @param {{ activeSection?: string }} _props
+     * @param {{ activeSection?: string }} props
      * @param {{ emit: (event: string, ...args: any[]) => void }} context
      */
-    setup(_props, { emit }) {
+    setup(props, { emit }) {
         /** @type {import('vue').Ref<HTMLElement | null>} */
         const dialogRef = ref(null);
         /** @type {import('vue').Ref<OAuthGrant[]>} */
         const grants = ref([]);
         /** @type {import('vue').Ref<ApiKeyInfo[]>} */
         const apiKeys = ref([]);
-        const isLoading = ref(true);
+        const isLoading = ref(false);
+        const hasLoadedAccess = ref(false);
 
         const newKeyName = ref('');
         /** @type {import('vue').Ref<number | null>} */
@@ -67,11 +68,13 @@ export default {
         const isRevoking = ref(false);
 
         async function loadAll() {
+            isLoading.value = true;
             try {
                 [grants.value, apiKeys.value] = await Promise.all([
                     fetchOAuthGrants(),
                     fetchApiKeys(),
                 ]);
+                hasLoadedAccess.value = true;
             } catch (e) {
                 showToast(getErrorMessage(e));
             } finally {
@@ -144,8 +147,17 @@ export default {
          */
         const clientHost = (clientId) => describeRedirectTarget(clientId).hostLabel;
 
+        watch(
+            () => props.activeSection,
+            (section) => {
+                if (section !== 'system' && !hasLoadedAccess.value && !isLoading.value) {
+                    loadAll();
+                }
+            },
+            { immediate: true },
+        );
+
         onMounted(() => {
-            loadAll();
             nextTick(() => dialogRef.value?.focus());
         });
 
@@ -174,11 +186,8 @@ export default {
             <div ref="dialogRef" tabindex="-1" role="dialog" aria-modal="true" aria-label="Settings & System"
                 class="bg-white rounded-2xl border border-stone-200 shadow-2xl w-full max-w-4xl max-h-[88vh] flex flex-col overflow-hidden outline-none">
                 <!-- Header -->
-                <div class="shrink-0 flex items-center justify-between px-6 py-4 border-b border-stone-200/80 bg-[#F7F6F2]/60">
-                    <div>
-                        <h2 class="text-base font-bold text-slate-900">Settings &amp; System</h2>
-                        <p class="text-xs text-stone-500">Manage connected MCP clients, personal API keys, AI pipeline configuration, and background tasks</p>
-                    </div>
+                <div class="shrink-0 flex items-center justify-between px-4 sm:px-6 py-3.5 border-b border-stone-200/80 bg-[#F7F6F2]/60">
+                    <h2 class="text-base font-bold text-slate-900">Settings &amp; System</h2>
                     <button @click="$emit('close')" type="button"
                         class="p-1.5 rounded-lg text-stone-500 hover:text-slate-900 hover:bg-stone-200/60 transition-colors"
                         aria-label="Close settings">
@@ -189,8 +198,9 @@ export default {
                 </div>
 
                 <!-- Section Navigation Tabs -->
-                <div class="shrink-0 flex items-center gap-1 px-4 sm:px-6 pt-2.5 border-b border-stone-200/80 bg-white overflow-x-auto">
+                <nav aria-label="Settings sections" class="shrink-0 flex items-center gap-1 px-4 sm:px-6 pt-1.5 border-b border-stone-200/80 bg-white overflow-x-auto">
                     <button @click="$emit('switch-section', 'access')" type="button"
+                        :aria-current="activeSection !== 'system' ? 'page' : undefined"
                         :class="activeSection !== 'system' ? 'border-slate-900 text-slate-900 font-semibold' : 'border-transparent text-stone-500 hover:text-slate-900 font-medium'"
                         class="px-3 py-2.5 text-xs sm:text-sm border-b-2 flex items-center gap-1.5 whitespace-nowrap shrink-0">
                         <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
@@ -199,6 +209,7 @@ export default {
                         <span>Access &amp; API Keys</span>
                     </button>
                     <button @click="$emit('switch-section', 'system')" type="button"
+                        :aria-current="activeSection === 'system' ? 'page' : undefined"
                         :class="activeSection === 'system' ? 'border-slate-900 text-slate-900 font-semibold' : 'border-transparent text-stone-500 hover:text-slate-900 font-medium'"
                         class="px-3 py-2.5 text-xs sm:text-sm border-b-2 flex items-center gap-1.5 whitespace-nowrap shrink-0">
                         <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
@@ -208,13 +219,13 @@ export default {
                         </svg>
                         <span>System &amp; Queue</span>
                     </button>
-                </div>
+                </nav>
 
                 <!-- Content Body -->
-                <div class="flex-1 overflow-y-auto p-6">
+                <div class="flex-1 overflow-y-auto p-4 sm:p-6">
                     <!-- TAB 1: ACCESS & API KEYS -->
-                    <div v-if="activeSection !== 'system'" class="space-y-6">
-                        <section aria-labelledby="api-keys-heading" class="bg-stone-50/70 border border-stone-200/80 rounded-xl p-5 space-y-3.5">
+                    <div v-if="activeSection !== 'system'" class="divide-y divide-stone-200/80">
+                        <section aria-labelledby="api-keys-heading" class="pb-6 space-y-3.5">
                             <div>
                                 <h3 id="api-keys-heading" class="text-sm font-bold text-slate-900">API keys</h3>
                                 <p class="text-xs text-stone-600 mt-0.5">Static <code class="font-mono text-slate-700">sn_</code> Bearer keys for scripts, the CLI, and MCP clients without a browser sign-in. A key cannot manage keys or change your account.</p>
@@ -240,10 +251,11 @@ export default {
                                     <button @click="createdKey = null" type="button" class="shrink-0 px-3 py-2 text-xs font-semibold text-stone-600 hover:text-slate-900">Done</button>
                                 </div>
                             </div>
-                            <div class="bg-white border border-stone-200/90 rounded-xl overflow-hidden shadow-sm">
-                                <p v-if="!isLoading && !apiKeys.length" class="px-4 py-5 text-center text-xs text-stone-500">No API keys.</p>
-                                <ul v-else-if="apiKeys.length" class="divide-y divide-stone-100">
-                                    <li v-for="apiKey in apiKeys" :key="apiKey.id" class="flex items-center justify-between gap-3 px-4 py-3 hover:bg-stone-50/70 transition-colors">
+                            <div class="bg-white border border-stone-200/90 rounded-xl overflow-hidden">
+                                <p v-if="isLoading" class="px-4 py-5 text-center text-xs text-stone-500">Loading...</p>
+                                <p v-else-if="!apiKeys.length" class="px-4 py-5 text-center text-xs text-stone-500">No API keys.</p>
+                                <ul v-else class="divide-y divide-stone-100">
+                                    <li v-for="apiKey in apiKeys" :key="apiKey.id" class="flex items-start sm:items-center justify-between gap-3 px-4 py-3 hover:bg-stone-50/70 transition-colors">
                                         <div class="min-w-0">
                                             <p class="text-xs sm:text-sm font-semibold text-slate-900 truncate">{{ apiKey.name }}</p>
                                             <p class="text-xs text-stone-500 mt-0.5">
@@ -258,16 +270,16 @@ export default {
                             </div>
                         </section>
 
-                        <section aria-labelledby="connected-clients-heading" class="bg-stone-50/70 border border-stone-200/80 rounded-xl p-5 space-y-3.5">
+                        <section aria-labelledby="connected-clients-heading" class="pt-6 space-y-3.5">
                             <div>
                                 <h3 id="connected-clients-heading" class="text-sm font-bold text-slate-900">Connected clients</h3>
                                 <p class="text-xs text-stone-600 mt-0.5">MCP clients you approved to read your notebooks. Disconnecting one ends its access immediately.</p>
                             </div>
-                            <div class="bg-white border border-stone-200/90 rounded-xl overflow-hidden shadow-sm">
+                            <div class="bg-white border border-stone-200/90 rounded-xl overflow-hidden">
                                 <p v-if="isLoading" class="px-4 py-5 text-center text-xs text-stone-500">Loading...</p>
                                 <p v-else-if="!grants.length" class="px-4 py-5 text-center text-xs text-stone-500">No clients connected.</p>
                                 <ul v-else class="divide-y divide-stone-100">
-                                    <li v-for="grant in grants" :key="grant.id" class="flex items-center justify-between gap-3 px-4 py-3 hover:bg-stone-50/70 transition-colors">
+                                    <li v-for="grant in grants" :key="grant.id" class="flex items-start sm:items-center justify-between gap-3 px-4 py-3 hover:bg-stone-50/70 transition-colors">
                                         <div class="min-w-0">
                                             <p class="text-xs sm:text-sm font-semibold text-slate-900 truncate" :title="grant.clientId">{{ clientHost(grant.clientId) }}</p>
                                             <p class="text-xs text-stone-500 mt-0.5">
@@ -286,14 +298,6 @@ export default {
 
                     <!-- TAB 2: SYSTEM & PROCESSING QUEUE -->
                     <system-panel v-else @open-file="$emit('open-file', $event)"></system-panel>
-                </div>
-
-                <!-- Footer -->
-                <div class="shrink-0 px-6 py-3.5 border-t border-stone-200/80 bg-[#F7F6F2]/60 flex justify-end">
-                    <button @click="$emit('close')" type="button"
-                        class="px-5 py-1.5 bg-slate-900 hover:bg-slate-800 rounded-lg text-xs font-semibold text-white shadow-sm transition-colors">
-                        Close
-                    </button>
                 </div>
             </div>
 
