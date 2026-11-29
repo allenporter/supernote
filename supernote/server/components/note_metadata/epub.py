@@ -8,8 +8,10 @@ TOC, page list and landmarks from the EPUB3 nav document, else the EPUB2 NCX/gui
 
 from __future__ import annotations
 
+import math
 import posixpath
 import zipfile
+import zlib
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from io import BytesIO
@@ -26,8 +28,11 @@ from supernote.models.extended import (
 
 __all__ = ["read_epub_metadata"]
 
-# Per-member decompressed size cap, guarding against zip bombs.
+# Per-member and cumulative decompressed size caps, guarding against zip bombs.
 MAX_MEMBER_SIZE = 64 * 1024 * 1024
+MAX_TOTAL_SIZE = 128 * 1024 * 1024
+# Maximum TOC/NCX nesting depth to prevent RecursionError on crafted XML.
+MAX_NAV_DEPTH = 32
 
 _DC = "{http://purl.org/dc/elements/1.1/}"
 _OPF = "{http://www.idpf.org/2007/opf}"
@@ -72,6 +77,7 @@ class _TextLength(HTMLParser):
 def _text_length(html: bytes) -> int:
     parser = _TextLength()
     parser.feed(html.decode("utf-8", errors="replace"))
+    parser.close()
     return len(" ".join("".join(parser.parts).split()))
 
 
@@ -80,22 +86,43 @@ def _text(el: ElementTree.Element) -> str:
     return " ".join("".join(el.itertext()).split())
 
 
-def _read(zf: zipfile.ZipFile, path: str) -> bytes:
-    """Read a zip member, rejecting any whose declared size exceeds `MAX_MEMBER_SIZE`."""
-    if zf.getinfo(path).file_size > MAX_MEMBER_SIZE:
-        raise ValueError(f"EPUB member {path} exceeds {MAX_MEMBER_SIZE} bytes")
-    return zf.read(path)
+class _BoundedZipReader:
+    """Reads zip members with streaming per-member and cumulative byte caps."""
+
+    def __init__(self, zf: zipfile.ZipFile) -> None:
+        self._zf = zf
+        self._remaining = MAX_TOTAL_SIZE
+
+    def read(self, path: str) -> bytes:
+        """Read a zip member, enforcing caps on actual decompressed bytes."""
+        limit = min(MAX_MEMBER_SIZE, self._remaining)
+        try:
+            with self._zf.open(path) as member:
+                data = member.read(limit + 1)
+        except (zlib.error, NotImplementedError, RuntimeError) as err:
+            raise ValueError(f"Failed to decompress EPUB member {path}: {err}") from err
+        if len(data) > MAX_MEMBER_SIZE:
+            raise ValueError(f"EPUB member {path} exceeds {MAX_MEMBER_SIZE} bytes")
+        if len(data) > self._remaining:
+            raise ValueError(
+                f"EPUB decompressed content exceeds {MAX_TOTAL_SIZE} bytes"
+            )
+        self._remaining -= len(data)
+        return data
 
 
 def _resolve(base_dir: str, href: str) -> tuple[str, str]:
     """Resolve an href against its document's directory into `(zip_path, fragment)`."""
     path, _, fragment = href.partition("#")
-    return posixpath.normpath(posixpath.join(base_dir, unquote(path))), fragment
+    resolved = posixpath.normpath(posixpath.join(base_dir, unquote(path))).lstrip("/")
+    return resolved, fragment
 
 
 def _walk_nav_ol(
     ol: ElementTree.Element, level: int, base_dir: str, out: list[_NavEntry]
 ) -> None:
+    if level >= MAX_NAV_DEPTH:
+        return
     for li in ol.findall("{*}li"):
         a = li.find("{*}a")
         if a is not None and (href := a.get("href")):
@@ -133,6 +160,8 @@ def _ncx_lists(root: ElementTree.Element, base_dir: str) -> dict[str, list[_NavE
     toc: list[_NavEntry] = []
 
     def walk(parent: ElementTree.Element, level: int) -> None:
+        if level >= MAX_NAV_DEPTH:
+            return
         for point in parent.findall("{*}navPoint"):
             if entry := _ncx_entry(point, base_dir, level):
                 toc.append(entry)
@@ -149,10 +178,13 @@ def _ncx_lists(root: ElementTree.Element, base_dir: str) -> dict[str, list[_NavE
 
 
 def _parse_float(value: str | None) -> float | None:
+    if not value:
+        return None
     try:
-        return float(value) if value else None
+        parsed = float(value)
     except ValueError:
         return None
+    return parsed if math.isfinite(parsed) else None
 
 
 def read_epub_metadata(data: bytes) -> WebEpubMetadataVO:
@@ -164,11 +196,12 @@ def read_epub_metadata(data: bytes) -> WebEpubMetadataVO:
     a missing or broken navigation file leaves its lists empty. `fileId` is unset.
     """
     with zipfile.ZipFile(BytesIO(data)) as zf:
-        container = ElementTree.fromstring(_read(zf, "META-INF/container.xml"))
+        reader = _BoundedZipReader(zf)
+        container = ElementTree.fromstring(reader.read("META-INF/container.xml"))
         rootfile = container.find(".//{*}rootfile")
         if rootfile is None or not (opf_path := rootfile.get("full-path")):
             raise ValueError("EPUB container has no rootfile")
-        opf = ElementTree.fromstring(_read(zf, opf_path))
+        opf = ElementTree.fromstring(reader.read(opf_path))
         opf_dir = posixpath.dirname(opf_path)
 
         manifest = {
@@ -180,9 +213,9 @@ def read_epub_metadata(data: bytes) -> WebEpubMetadataVO:
         if spine is None:
             raise ValueError("EPUB package has no spine")
 
-        nav_lists = _parse_navigation(zf, opf, opf_dir, manifest, spine)
+        nav_lists = _parse_navigation(reader, opf, opf_dir, manifest, spine)
         spine_items, spine_index_by_path = _parse_spine(
-            zf, opf_dir, manifest, spine, nav_lists.get("toc", [])
+            reader, opf_dir, manifest, spine, nav_lists.get("toc", [])
         )
         return _parse_package_metadata(
             opf, opf_dir, manifest, spine, spine_items, nav_lists, spine_index_by_path
@@ -196,7 +229,7 @@ def _rel_href(opf_dir: str, path: str, fragment: str = "") -> str:
 
 
 def _parse_navigation(
-    zf: zipfile.ZipFile,
+    reader: _BoundedZipReader,
     opf: ElementTree.Element,
     opf_dir: str,
     manifest: dict[str | None, ElementTree.Element],
@@ -224,7 +257,7 @@ def _parse_navigation(
             continue
         path, _ = _resolve(opf_dir, item.get("href") or "")
         try:
-            root = ElementTree.fromstring(_read(zf, path))
+            root = ElementTree.fromstring(reader.read(path))
         except (KeyError, ElementTree.ParseError):
             continue
         for kind, entries in parse(root, posixpath.dirname(path)).items():
@@ -244,7 +277,7 @@ def _parse_navigation(
 
 
 def _parse_spine(
-    zf: zipfile.ZipFile,
+    reader: _BoundedZipReader,
     opf_dir: str,
     manifest: dict[str | None, ElementTree.Element],
     spine: ElementTree.Element,
@@ -257,6 +290,7 @@ def _parse_spine(
 
     spine_items: list[EpubSpineItemVO] = []
     spine_index_by_path: dict[str, int] = {}
+    text_lengths: dict[str, int] = {}
     title: str | None = None
     # Index counts every itemref so it lines up with the device's spine index.
     for spine_index, itemref in enumerate(spine.iterfind(".//{*}itemref")):
@@ -266,10 +300,14 @@ def _parse_spine(
         path, _ = _resolve(opf_dir, item.get("href") or "")
         spine_index_by_path.setdefault(path, spine_index)
         title = titles.get(path, title)
-        try:
-            length = _text_length(_read(zf, path))
-        except KeyError:
-            length = 0
+        if path in text_lengths:
+            length = text_lengths[path]
+        else:
+            try:
+                length = _text_length(reader.read(path))
+            except KeyError:
+                length = 0
+            text_lengths[path] = length
         spine_items.append(
             EpubSpineItemVO(
                 spine_index=spine_index,
