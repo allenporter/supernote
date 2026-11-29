@@ -6,8 +6,6 @@ Mounts `POST /api/extended/search` onto the main `aiohttp` application via
 
 from __future__ import annotations
 
-import logging
-
 from aiohttp import web
 
 from supernote.models.base import create_error_response
@@ -18,7 +16,6 @@ from supernote.models.extended import (
 )
 from supernote.server.components.http import HttpRegistrar, parse_json_dto
 from supernote.server.core import ServerCore
-from supernote.server.exceptions import InvalidInputError, SupernoteError
 from supernote.server.keys import REQUEST_USER_KEY, USER_SERVICE_KEY
 from supernote.server.services.user import UserService
 
@@ -28,7 +25,6 @@ __all__ = [
     "async_setup_http",
 ]
 
-logger = logging.getLogger(__name__)
 routes = web.RouteTableDef()
 
 
@@ -36,10 +32,7 @@ routes = web.RouteTableDef()
 async def handle_extended_search(request: web.Request) -> web.Response:
     """Serve hybrid `#keyword`, transcript, and semantic search (`POST /api/extended/search`)."""
     user_email = request[REQUEST_USER_KEY]
-    try:
-        req_dto = await parse_json_dto(request, WebSearchRequestDTO)
-    except InvalidInputError as err:
-        return err.to_response()
+    req_dto = await parse_json_dto(request, WebSearchRequestDTO)
 
     user_service: UserService = request.app[USER_SERVICE_KEY]
     search_service: SearchService = request.app[SEARCH_SERVICE_KEY]
@@ -49,33 +42,29 @@ async def handle_extended_search(request: web.Request) -> web.Response:
             create_error_response("User not found").to_dict(), status=404
         )
 
-    try:
-        results = await search_service.search_chunks(
-            user_id=user_id,
-            query=req_dto.query,
-            top_n=req_dto.top_n,
-            name_filter=req_dto.name_filter,
-            date_after=req_dto.date_after,
-            date_before=req_dto.date_before,
+    results = await search_service.search_chunks(
+        user_id=user_id,
+        query=req_dto.query,
+        top_n=req_dto.top_n,
+        name_filter=req_dto.name_filter,
+        date_after=req_dto.date_after,
+        date_before=req_dto.date_before,
+    )
+
+    vo_results = [
+        SearchResultVO(
+            file_id=r.file_id,
+            file_name=r.file_name,
+            page_index=r.page_index,
+            page_id=r.page_id,
+            score=r.score,
+            text_preview=r.text_preview,
+            date=r.date,
         )
+        for r in results
+    ]
 
-        vo_results = [
-            SearchResultVO(
-                file_id=r.file_id,
-                file_name=r.file_name,
-                page_index=r.page_index,
-                page_id=r.page_id,
-                score=r.score,
-                text_preview=r.text_preview,
-                date=r.date,
-            )
-            for r in results
-        ]
-
-        return web.json_response(WebSearchResponseVO(results=vo_results).to_dict())
-    except Exception as err:
-        logger.exception("Error performing notebook search")
-        return SupernoteError.uncaught(err).to_response()
+    return web.json_response(WebSearchResponseVO(results=vo_results).to_dict())
 
 
 async def async_setup_http(core: ServerCore, registrar: HttpRegistrar) -> None:

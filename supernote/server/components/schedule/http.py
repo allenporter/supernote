@@ -94,15 +94,15 @@ def _extract_task_updates(
 
 @routes.post("/api/file/schedule/group")
 async def create_group(request: web.Request) -> web.Response:
+    dto = await parse_json_dto(request, AddScheduleTaskGroupDTO)
+    if not dto.title:
+        raise SupernoteError("Title required", status_code=400)
+
+    user = request[REQUEST_USER_KEY]
+    schedule_service: ScheduleService = request.app[SCHEDULE_SERVICE_KEY]
+    user_id = await request.app[USER_SERVICE_KEY].get_user_id(user)
+
     try:
-        dto = await parse_json_dto(request, AddScheduleTaskGroupDTO)
-        if not dto.title:
-            raise SupernoteError("Title required", status_code=400)
-
-        user = request[REQUEST_USER_KEY]
-        schedule_service: ScheduleService = request.app[SCHEDULE_SERVICE_KEY]
-        user_id = await request.app[USER_SERVICE_KEY].get_user_id(user)
-
         group = await schedule_service.create_group(
             user_id,
             dto.title,
@@ -110,157 +110,128 @@ async def create_group(request: web.Request) -> web.Response:
             create_time_ms=dto.create_time,
             last_modified_ms=dto.last_modified,
         )
-        return web.json_response(
-            AddScheduleTaskGroupVO(
-                success=True, task_list_id=group.task_list_id
-            ).to_dict()
-        )
-    except SupernoteError as err:
-        return err.to_response()
     except ValueError as err:
-        return SupernoteError(str(err), status_code=400).to_response()
-    except Exception as err:
-        return SupernoteError.uncaught(err).to_response()
+        raise SupernoteError(str(err), status_code=400) from err
+    return web.json_response(
+        AddScheduleTaskGroupVO(success=True, task_list_id=group.task_list_id).to_dict()
+    )
 
 
 @routes.put("/api/file/schedule/group")
 async def update_group(request: web.Request) -> web.Response:
+    dto = await parse_json_dto(request, UpdateScheduleTaskGroupDTO)
+    if not dto.task_list_id or not dto.title:
+        raise SupernoteError("Missing required fields", status_code=400)
+
+    user = request[REQUEST_USER_KEY]
+    schedule_service: ScheduleService = request.app[SCHEDULE_SERVICE_KEY]
+    user_id = await request.app[USER_SERVICE_KEY].get_user_id(user)
+
     try:
-        dto = await parse_json_dto(request, UpdateScheduleTaskGroupDTO)
-        if not dto.task_list_id or not dto.title:
-            raise SupernoteError("Missing required fields", status_code=400)
-
-        user = request[REQUEST_USER_KEY]
-        schedule_service: ScheduleService = request.app[SCHEDULE_SERVICE_KEY]
-        user_id = await request.app[USER_SERVICE_KEY].get_user_id(user)
-
-        if not await schedule_service.update_group(
+        updated = await schedule_service.update_group(
             user_id,
             dto.task_list_id,
             dto.title,
             last_modified_ms=dto.last_modified,
-        ):
-            raise SupernoteError("Not found", status_code=404)
-        return web.json_response(BaseResponse(success=True).to_dict())
-    except SupernoteError as err:
-        return err.to_response()
+        )
     except ValueError as err:
-        return SupernoteError(str(err), status_code=400).to_response()
-    except Exception as err:
-        return SupernoteError.uncaught(err).to_response()
+        raise SupernoteError(str(err), status_code=400) from err
+    if not updated:
+        raise SupernoteError("Not found", status_code=404)
+    return web.json_response(BaseResponse(success=True).to_dict())
 
 
 @routes.delete("/api/file/schedule/group/{taskListId}")
 async def delete_group(request: web.Request) -> web.Response:
-    try:
-        if not (group_id := request.match_info.get("taskListId")):
-            raise SupernoteError("Missing taskListId", status_code=400)
+    if not (group_id := request.match_info.get("taskListId")):
+        raise SupernoteError("Missing taskListId", status_code=400)
 
-        user = request[REQUEST_USER_KEY]
-        schedule_service: ScheduleService = request.app[SCHEDULE_SERVICE_KEY]
-        user_id = await request.app[USER_SERVICE_KEY].get_user_id(user)
+    user = request[REQUEST_USER_KEY]
+    schedule_service: ScheduleService = request.app[SCHEDULE_SERVICE_KEY]
+    user_id = await request.app[USER_SERVICE_KEY].get_user_id(user)
 
-        if not await schedule_service.delete_group(user_id, group_id):
-            raise SupernoteError("Not found", status_code=404)
+    if not await schedule_service.delete_group(user_id, group_id):
+        raise SupernoteError("Not found", status_code=404)
 
-        return web.json_response(BaseResponse(success=True).to_dict())
-    except SupernoteError as err:
-        return err.to_response()
-    except Exception as err:
-        return SupernoteError.uncaught(err).to_response()
+    return web.json_response(BaseResponse(success=True).to_dict())
 
 
 @routes.get("/api/file/schedule/group/{taskListId}")
 async def get_group(request: web.Request) -> web.Response:
-    try:
-        if not (group_id := request.match_info.get("taskListId")):
-            raise SupernoteError("Missing taskListId", status_code=400)
+    if not (group_id := request.match_info.get("taskListId")):
+        raise SupernoteError("Missing taskListId", status_code=400)
 
-        user = request[REQUEST_USER_KEY]
-        schedule_service: ScheduleService = request.app[SCHEDULE_SERVICE_KEY]
-        user_id = await request.app[USER_SERVICE_KEY].get_user_id(user)
+    user = request[REQUEST_USER_KEY]
+    schedule_service: ScheduleService = request.app[SCHEDULE_SERVICE_KEY]
+    user_id = await request.app[USER_SERVICE_KEY].get_user_id(user)
 
-        if not (group := await schedule_service.get_group(user_id, group_id)):
-            raise SupernoteError("Not found", status_code=404)
+    if not (group := await schedule_service.get_group(user_id, group_id)):
+        raise SupernoteError("Not found", status_code=404)
 
-        return web.json_response(
-            GetScheduleTaskGroupVO(
-                success=True,
-                task_list_id=group.task_list_id,
-                user_id=group.user_id,
-                title=group.title,
-                last_modified=group.update_time or group.create_time,
-                is_deleted=BooleanEnum.NO,
-                create_time=group.create_time,
-            ).to_dict()
-        )
-    except SupernoteError as err:
-        return err.to_response()
-    except Exception as err:
-        return SupernoteError.uncaught(err).to_response()
+    return web.json_response(
+        GetScheduleTaskGroupVO(
+            success=True,
+            task_list_id=group.task_list_id,
+            user_id=group.user_id,
+            title=group.title,
+            last_modified=group.update_time or group.create_time,
+            is_deleted=BooleanEnum.NO,
+            create_time=group.create_time,
+        ).to_dict()
+    )
 
 
 @routes.post("/api/file/schedule/group/clear")
 async def clear_group(request: web.Request) -> web.Response:
-    try:
-        dto = await parse_json_dto(request, ClearScheduleTaskGroupDTO)
-        if not dto.task_list_id:
-            raise SupernoteError("Missing taskListId", status_code=400)
+    dto = await parse_json_dto(request, ClearScheduleTaskGroupDTO)
+    if not dto.task_list_id:
+        raise SupernoteError("Missing taskListId", status_code=400)
 
-        user = request[REQUEST_USER_KEY]
-        schedule_service: ScheduleService = request.app[SCHEDULE_SERVICE_KEY]
-        user_id = await request.app[USER_SERVICE_KEY].get_user_id(user)
+    user = request[REQUEST_USER_KEY]
+    schedule_service: ScheduleService = request.app[SCHEDULE_SERVICE_KEY]
+    user_id = await request.app[USER_SERVICE_KEY].get_user_id(user)
 
-        await schedule_service.clear_group_tasks(user_id, dto.task_list_id)
-        return web.json_response(BaseResponse(success=True).to_dict())
-    except SupernoteError as err:
-        return err.to_response()
-    except Exception as err:
-        return SupernoteError.uncaught(err).to_response()
+    await schedule_service.clear_group_tasks(user_id, dto.task_list_id)
+    return web.json_response(BaseResponse(success=True).to_dict())
 
 
 @routes.post("/api/file/schedule/group/all")
 async def list_groups(request: web.Request) -> web.Response:
-    try:
-        user = request[REQUEST_USER_KEY]
-        schedule_service: ScheduleService = request.app[SCHEDULE_SERVICE_KEY]
-        user_id = await request.app[USER_SERVICE_KEY].get_user_id(user)
+    user = request[REQUEST_USER_KEY]
+    schedule_service: ScheduleService = request.app[SCHEDULE_SERVICE_KEY]
+    user_id = await request.app[USER_SERVICE_KEY].get_user_id(user)
 
-        groups = await schedule_service.list_groups(user_id)
+    groups = await schedule_service.list_groups(user_id)
 
-        items = [
-            ScheduleTaskGroupItem(
-                task_list_id=g.task_list_id,
-                user_id=g.user_id,
-                title=g.title,
-                last_modified=g.update_time or g.create_time,
-                is_deleted=BooleanEnum.NO,
-                create_time=g.create_time,
-            )
-            for g in groups
-        ]
-
-        return web.json_response(
-            ScheduleTaskGroupVO(success=True, schedule_task_group=items).to_dict()
+    items = [
+        ScheduleTaskGroupItem(
+            task_list_id=g.task_list_id,
+            user_id=g.user_id,
+            title=g.title,
+            last_modified=g.update_time or g.create_time,
+            is_deleted=BooleanEnum.NO,
+            create_time=g.create_time,
         )
-    except SupernoteError as err:
-        return err.to_response()
-    except Exception as err:
-        return SupernoteError.uncaught(err).to_response()
+        for g in groups
+    ]
+
+    return web.json_response(
+        ScheduleTaskGroupVO(success=True, schedule_task_group=items).to_dict()
+    )
 
 
 @routes.post("/api/file/schedule/task")
 async def create_task(request: web.Request) -> web.Response:
+    dto = await parse_json_dto(request, AddScheduleTaskDTO)
+
+    if not dto.title:
+        raise SupernoteError("Title is required", status_code=400)
+
+    user = request[REQUEST_USER_KEY]
+    schedule_service: ScheduleService = request.app[SCHEDULE_SERVICE_KEY]
+    user_id = await request.app[USER_SERVICE_KEY].get_user_id(user)
+
     try:
-        dto = await parse_json_dto(request, AddScheduleTaskDTO)
-
-        if not dto.title:
-            raise SupernoteError("Title is required", status_code=400)
-
-        user = request[REQUEST_USER_KEY]
-        schedule_service: ScheduleService = request.app[SCHEDULE_SERVICE_KEY]
-        user_id = await request.app[USER_SERVICE_KEY].get_user_id(user)
-
         task = await schedule_service.create_task(
             user_id=user_id,
             group_id=dto.task_list_id,
@@ -286,213 +257,181 @@ async def create_task(request: web.Request) -> web.Response:
             task_id=dto.task_id,
             last_modified_ms=dto.last_modified,
         )
-        return web.json_response(
-            AddScheduleTaskVO(success=True, task_id=task.task_id).to_dict()
-        )
-    except SupernoteError as err:
-        return err.to_response()
     except ValueError as err:
-        return SupernoteError(str(err), status_code=400).to_response()
-    except Exception as err:
-        return SupernoteError.uncaught(err).to_response()
+        raise SupernoteError(str(err), status_code=400) from err
+    return web.json_response(
+        AddScheduleTaskVO(success=True, task_id=task.task_id).to_dict()
+    )
 
 
 @routes.put("/api/file/schedule/task")
 async def update_task(request: web.Request) -> web.Response:
+    data = await parse_json_object(request)
+    dto = parse_dict_dto(UpdateScheduleTaskDTO, data)
+    if not dto.task_id:
+        raise SupernoteError("Missing taskId", status_code=400)
+
+    user = request[REQUEST_USER_KEY]
+    schedule_service: ScheduleService = request.app[SCHEDULE_SERVICE_KEY]
+    user_id = await request.app[USER_SERVICE_KEY].get_user_id(user)
+
+    updates = _extract_task_updates(dto, raw_data=data)
     try:
-        data = await parse_json_object(request)
-        dto = parse_dict_dto(UpdateScheduleTaskDTO, data)
-        if not dto.task_id:
-            raise SupernoteError("Missing taskId", status_code=400)
-
-        user = request[REQUEST_USER_KEY]
-        schedule_service: ScheduleService = request.app[SCHEDULE_SERVICE_KEY]
-        user_id = await request.app[USER_SERVICE_KEY].get_user_id(user)
-
-        updates = _extract_task_updates(dto, raw_data=data)
-        if not (
-            updated_task := await schedule_service.update_task(
-                user_id, dto.task_id, **updates
-            )
-        ):
-            raise SupernoteError("Not found", status_code=404)
-
-        return web.json_response(
-            UpdateScheduleTaskVO(success=True, task_id=updated_task.task_id).to_dict()
+        updated_task = await schedule_service.update_task(
+            user_id, dto.task_id, **updates
         )
-    except SupernoteError as err:
-        return err.to_response()
     except ValueError as err:
-        return SupernoteError(str(err), status_code=400).to_response()
-    except Exception as err:
-        return SupernoteError.uncaught(err).to_response()
+        raise SupernoteError(str(err), status_code=400) from err
+    if not updated_task:
+        raise SupernoteError("Not found", status_code=404)
+
+    return web.json_response(
+        UpdateScheduleTaskVO(success=True, task_id=updated_task.task_id).to_dict()
+    )
 
 
 @routes.put("/api/file/schedule/task/list")
 async def batch_update_task_list(request: web.Request) -> web.Response:
+    data = await parse_json_object(request)
+    dto = parse_dict_dto(UpdateScheduleTaskListDTO, data)
+
+    user = request[REQUEST_USER_KEY]
+    schedule_service: ScheduleService = request.app[SCHEDULE_SERVICE_KEY]
+    user_id = await request.app[USER_SERVICE_KEY].get_user_id(user)
+
+    raw_items = data.get("updateScheduleTaskList")
+    updates_list: list[dict[str, Any]] = []
+    for idx, item in enumerate(dto.update_schedule_task_list):
+        if item.task_id:
+            raw_item = (
+                raw_items[idx]
+                if isinstance(raw_items, list)
+                and idx < len(raw_items)
+                and isinstance(raw_items[idx], dict)
+                else None
+            )
+            item_updates = _extract_task_updates(item, raw_data=raw_item)
+            item_updates["task_id"] = item.task_id
+            updates_list.append(item_updates)
+
     try:
-        data = await parse_json_object(request)
-        dto = parse_dict_dto(UpdateScheduleTaskListDTO, data)
-
-        user = request[REQUEST_USER_KEY]
-        schedule_service: ScheduleService = request.app[SCHEDULE_SERVICE_KEY]
-        user_id = await request.app[USER_SERVICE_KEY].get_user_id(user)
-
-        raw_items = data.get("updateScheduleTaskList")
-        updates_list: list[dict[str, Any]] = []
-        for idx, item in enumerate(dto.update_schedule_task_list):
-            if item.task_id:
-                raw_item = (
-                    raw_items[idx]
-                    if isinstance(raw_items, list)
-                    and idx < len(raw_items)
-                    and isinstance(raw_items[idx], dict)
-                    else None
-                )
-                item_updates = _extract_task_updates(item, raw_data=raw_item)
-                item_updates["task_id"] = item.task_id
-                updates_list.append(item_updates)
-
         await schedule_service.batch_update_tasks(
             user_id,
             updates_list,
             task_list_id=dto.task_list_id,
         )
-        return web.json_response(BaseResponse(success=True).to_dict())
-    except SupernoteError as err:
-        return err.to_response()
     except ValueError as err:
-        return SupernoteError(str(err), status_code=400).to_response()
-    except Exception as err:
-        return SupernoteError.uncaught(err).to_response()
+        raise SupernoteError(str(err), status_code=400) from err
+    return web.json_response(BaseResponse(success=True).to_dict())
 
 
 @routes.delete("/api/file/schedule/task/{taskId}")
 async def delete_task(request: web.Request) -> web.Response:
-    try:
-        if not (task_id := request.match_info.get("taskId")):
-            raise SupernoteError("Missing taskId", status_code=400)
+    if not (task_id := request.match_info.get("taskId")):
+        raise SupernoteError("Missing taskId", status_code=400)
 
-        user = request[REQUEST_USER_KEY]
-        schedule_service: ScheduleService = request.app[SCHEDULE_SERVICE_KEY]
-        user_id = await request.app[USER_SERVICE_KEY].get_user_id(user)
+    user = request[REQUEST_USER_KEY]
+    schedule_service: ScheduleService = request.app[SCHEDULE_SERVICE_KEY]
+    user_id = await request.app[USER_SERVICE_KEY].get_user_id(user)
 
-        if not await schedule_service.delete_task(user_id, task_id):
-            raise SupernoteError("Not found", status_code=404)
+    if not await schedule_service.delete_task(user_id, task_id):
+        raise SupernoteError("Not found", status_code=404)
 
-        return web.json_response(BaseResponse(success=True).to_dict())
-    except SupernoteError as err:
-        return err.to_response()
-    except Exception as err:
-        return SupernoteError.uncaught(err).to_response()
+    return web.json_response(BaseResponse(success=True).to_dict())
 
 
 @routes.get("/api/file/schedule/task/{taskId}")
 async def get_task(request: web.Request) -> web.Response:
-    try:
-        if not (task_id := request.match_info.get("taskId")):
-            raise SupernoteError("Missing taskId", status_code=400)
+    if not (task_id := request.match_info.get("taskId")):
+        raise SupernoteError("Missing taskId", status_code=400)
 
-        user = request[REQUEST_USER_KEY]
-        schedule_service: ScheduleService = request.app[SCHEDULE_SERVICE_KEY]
-        user_id = await request.app[USER_SERVICE_KEY].get_user_id(user)
+    user = request[REQUEST_USER_KEY]
+    schedule_service: ScheduleService = request.app[SCHEDULE_SERVICE_KEY]
+    user_id = await request.app[USER_SERVICE_KEY].get_user_id(user)
 
-        if not (task := await schedule_service.get_task(user_id, task_id)):
-            raise SupernoteError("Not found", status_code=404)
+    if not (task := await schedule_service.get_task(user_id, task_id)):
+        raise SupernoteError("Not found", status_code=404)
 
-        return web.json_response(
-            ScheduleTaskVO(
-                success=True,
-                task_id=task.task_id,
-                task_list_id=task.task_list_id,
-                title=task.title,
-                detail=task.detail,
-                status=task.status,
-                importance=task.importance,
-                due_time=task.due_time,
-                completed_time=task.completed_time,
-                recurrence=task.recurrence,
-                is_reminder_on=(
-                    BooleanEnum.YES if task.is_reminder_on else BooleanEnum.NO
-                ),
-                is_deleted=BooleanEnum.NO,
-                links=task.links,
-                sort=task.sort,
-                sort_completed=task.sort_completed,
-                planer_sort=task.planer_sort,
-                all_sort=task.all_sort,
-                all_sort_completed=task.all_sort_completed,
-                sort_time=task.sort_time,
-                planer_sort_time=task.planer_sort_time,
-                all_sort_time=task.all_sort_time,
-                last_modified=task.update_time,
-            ).to_dict()
-        )
-    except SupernoteError as err:
-        return err.to_response()
-    except Exception as err:
-        return SupernoteError.uncaught(err).to_response()
+    return web.json_response(
+        ScheduleTaskVO(
+            success=True,
+            task_id=task.task_id,
+            task_list_id=task.task_list_id,
+            title=task.title,
+            detail=task.detail,
+            status=task.status,
+            importance=task.importance,
+            due_time=task.due_time,
+            completed_time=task.completed_time,
+            recurrence=task.recurrence,
+            is_reminder_on=(BooleanEnum.YES if task.is_reminder_on else BooleanEnum.NO),
+            is_deleted=BooleanEnum.NO,
+            links=task.links,
+            sort=task.sort,
+            sort_completed=task.sort_completed,
+            planer_sort=task.planer_sort,
+            all_sort=task.all_sort,
+            all_sort_completed=task.all_sort_completed,
+            sort_time=task.sort_time,
+            planer_sort_time=task.planer_sort_time,
+            all_sort_time=task.all_sort_time,
+            last_modified=task.update_time,
+        ).to_dict()
+    )
 
 
 @routes.post("/api/file/schedule/task/all")
 async def list_tasks(request: web.Request) -> web.Response:
-    try:
-        dto = await parse_json_dto(request, ScheduleTaskDTO, allow_empty=True)
-        group_id = dto.task_list_id or None
+    dto = await parse_json_dto(request, ScheduleTaskDTO, allow_empty=True)
+    group_id = dto.task_list_id or None
 
-        user = request[REQUEST_USER_KEY]
-        schedule_service: ScheduleService = request.app[SCHEDULE_SERVICE_KEY]
-        user_id = await request.app[USER_SERVICE_KEY].get_user_id(user)
+    user = request[REQUEST_USER_KEY]
+    schedule_service: ScheduleService = request.app[SCHEDULE_SERVICE_KEY]
+    user_id = await request.app[USER_SERVICE_KEY].get_user_id(user)
 
-        # Capture sync_start_time before querying to prevent missing concurrent updates.
-        # Note: Backdated timestamps from clock drift or offline devices can cause delta sync races;
-        # production systems resolve this via a monotonically increasing sequence counter (logical clock).
-        sync_start_time = int(time.time() * 1000)
+    # Capture sync_start_time before querying to prevent missing concurrent updates.
+    # Note: Backdated timestamps from clock drift or offline devices can cause delta sync races;
+    # production systems resolve this via a monotonically increasing sequence counter (logical clock).
+    sync_start_time = int(time.time() * 1000)
 
-        tasks_dos = await schedule_service.list_tasks(
-            user_id, group_id, since=dto.next_sync_token
+    tasks_dos = await schedule_service.list_tasks(
+        user_id, group_id, since=dto.next_sync_token
+    )
+
+    tasks_vos = [
+        ScheduleTaskInfo(
+            task_id=t.task_id,
+            task_list_id=t.task_list_id,
+            title=t.title,
+            detail=t.detail,
+            status=t.status,
+            importance=t.importance,
+            due_time=t.due_time or 0,
+            completed_time=t.completed_time or 0,
+            recurrence=t.recurrence,
+            is_reminder_on=(BooleanEnum.YES if t.is_reminder_on else BooleanEnum.NO),
+            is_deleted=BooleanEnum.NO,
+            links=t.links,
+            sort=t.sort if t.sort is not None else 0,
+            sort_completed=t.sort_completed if t.sort_completed is not None else 0,
+            planer_sort=t.planer_sort if t.planer_sort is not None else 0,
+            all_sort=t.all_sort,
+            all_sort_completed=t.all_sort_completed,
+            sort_time=t.sort_time if t.sort_time is not None else 0,
+            planer_sort_time=t.planer_sort_time or 0,
+            all_sort_time=t.all_sort_time,
+            last_modified=t.update_time,
         )
+        for t in tasks_dos
+    ]
 
-        tasks_vos = [
-            ScheduleTaskInfo(
-                task_id=t.task_id,
-                task_list_id=t.task_list_id,
-                title=t.title,
-                detail=t.detail,
-                status=t.status,
-                importance=t.importance,
-                due_time=t.due_time or 0,
-                completed_time=t.completed_time or 0,
-                recurrence=t.recurrence,
-                is_reminder_on=(
-                    BooleanEnum.YES if t.is_reminder_on else BooleanEnum.NO
-                ),
-                is_deleted=BooleanEnum.NO,
-                links=t.links,
-                sort=t.sort if t.sort is not None else 0,
-                sort_completed=t.sort_completed if t.sort_completed is not None else 0,
-                planer_sort=t.planer_sort if t.planer_sort is not None else 0,
-                all_sort=t.all_sort,
-                all_sort_completed=t.all_sort_completed,
-                sort_time=t.sort_time if t.sort_time is not None else 0,
-                planer_sort_time=t.planer_sort_time or 0,
-                all_sort_time=t.all_sort_time,
-                last_modified=t.update_time,
-            )
-            for t in tasks_dos
-        ]
-
-        return web.json_response(
-            ScheduleTaskAllVO(
-                success=True,
-                schedule_task=tasks_vos,
-                next_sync_token=sync_start_time,
-            ).to_dict()
-        )
-    except SupernoteError as err:
-        return err.to_response()
-    except Exception as err:
-        return SupernoteError.uncaught(err).to_response()
+    return web.json_response(
+        ScheduleTaskAllVO(
+            success=True,
+            schedule_task=tasks_vos,
+            next_sync_token=sync_start_time,
+        ).to_dict()
+    )
 
 
 @routes.post("/api/file/schedule/sort")

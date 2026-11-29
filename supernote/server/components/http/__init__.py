@@ -1,8 +1,9 @@
 """HTTP transport platform component (`HttpComponent` and `HttpRegistrar`).
 
-Owns reverse-proxy header setup (`aiohttp_remotes`), `jwt_auth_middleware`,
-middleware ordering, public-prefix / ASGI resource auth exemptions, and deferred
-catch-all resource mounting for components declaring ``platforms = ("http",)``.
+Owns reverse-proxy header setup (`aiohttp_remotes`), `error_handling_middleware`,
+`jwt_auth_middleware`, middleware ordering, public-prefix / ASGI resource auth
+exemptions, and deferred catch-all resource mounting for components declaring
+``platforms = ("http",)``.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from aiohttp.web_urldispatcher import SystemRoute
 from supernote.models.base import create_error_response
 from supernote.server.core import ServerCore
 from supernote.server.events import bind_event_actor
+from supernote.server.exceptions import SupernoteError
 from supernote.server.keys import (
     REQUEST_ACTOR_KEY,
     REQUEST_EQUIPMENT_NO_KEY,
@@ -40,6 +42,7 @@ __all__ = [
     "HTTP_REGISTRAR_KEY",
     "HttpComponent",
     "HttpRegistrar",
+    "error_handling_middleware",
     "jwt_auth_middleware",
     "parse_dict_dto",
     "parse_json_dto",
@@ -48,6 +51,22 @@ __all__ = [
     "stream_blob_response",
     "verify_signed_user",
 ]
+
+
+@web.middleware
+async def error_handling_middleware(
+    request: web.Request,
+    handler: Callable[[web.Request], Awaitable[web.StreamResponse]],
+) -> web.StreamResponse:
+    """Translate `SupernoteError` and uncaught exceptions into JSON error responses."""
+    try:
+        return await handler(request)
+    except web.HTTPException:
+        raise
+    except SupernoteError as err:
+        return err.to_response()
+    except Exception as err:
+        return SupernoteError.uncaught(err).to_response()
 
 
 @web.middleware
@@ -163,6 +182,7 @@ class HttpRegistrar:
         self.mount_resources(app)
         app.middlewares.extend(self._outer_middlewares)
         app.middlewares.append(trace_middleware)
+        app.middlewares.append(error_handling_middleware)
         app.middlewares.append(jwt_auth_middleware)
         app.middlewares.extend(self._inner_middlewares)
 

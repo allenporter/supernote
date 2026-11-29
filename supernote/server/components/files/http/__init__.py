@@ -39,7 +39,6 @@ from supernote.server.exceptions import (
     InvalidInputError,
     InvalidPath,
     QuotaExceeded,
-    SupernoteError,
 )
 from supernote.server.keys import REQUEST_USER_KEY
 from supernote.server.routes.decorators import public_route
@@ -77,10 +76,7 @@ async def async_setup_http(core: ServerCore, registrar: HttpRegistrar) -> None:
     @routes.put("/api/extended/uploads/{upload_id}")
     @public_route
     async def handle_presigned_upload(request: web.Request) -> web.Response:
-        try:
-            signed_email = await verify_signed_user(request, consume=True)
-        except SupernoteError as err:
-            return err.to_response()
+        signed_email = await verify_signed_user(request, consume=True)
 
         upload_id = request.match_info["upload_id"]
         raw_ticket = await coordination.pop_value(f"{UPLOAD_TICKET_PREFIX}{upload_id}")
@@ -173,8 +169,6 @@ async def async_setup_http(core: ServerCore, registrar: HttpRegistrar) -> None:
             return _error_response(
                 str(err), ErrorCode.QUOTA_EXCEEDED, HTTPStatus.INSUFFICIENT_STORAGE
             )
-        except SupernoteError as err:
-            return err.to_response()
 
         return web.json_response({"success": True, "file": serialize_file(entity)})
 
@@ -226,8 +220,6 @@ async def async_setup_http(core: ServerCore, registrar: HttpRegistrar) -> None:
             return _error_response(
                 str(err), ErrorCode.QUOTA_EXCEEDED, HTTPStatus.INSUFFICIENT_STORAGE
             )
-        except SupernoteError as err:
-            return err.to_response()
 
         payload: dict[str, object] = {
             "success": True,
@@ -292,8 +284,6 @@ async def async_setup_http(core: ServerCore, registrar: HttpRegistrar) -> None:
             return _error_response(
                 str(err), ErrorCode.QUOTA_EXCEEDED, HTTPStatus.INSUFFICIENT_STORAGE
             )
-        except SupernoteError as err:
-            return err.to_response()
 
         return web.json_response(
             {

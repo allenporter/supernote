@@ -21,10 +21,7 @@ from supernote.models.base import create_error_response
 from supernote.models.system import FileChunkParams, FileChunkVO, UploadFileVO
 from supernote.server.components.http import stream_blob_response
 from supernote.server.constants import USER_DATA_BUCKET
-from supernote.server.exceptions import (
-    InvalidInputError,
-    SupernoteError,
-)
+from supernote.server.exceptions import InvalidInputError
 from supernote.server.keys import (
     BLOB_STORAGE_KEY,
     FILE_SERVICE_KEY,
@@ -65,10 +62,7 @@ async def handle_oss_upload(request: web.Request) -> web.Response:
     url_signer: UrlSigner = request.app[URL_SIGNER_KEY]
     blob_storage: BlobStorage = request.app[BLOB_STORAGE_KEY]
 
-    try:
-        payload = await url_signer.verify(request.path_qs)
-    except SupernoteError as err:
-        return err.to_response()
+    payload = await url_signer.verify(request.path_qs)
 
     user_email = payload.get("user")
     if not user_email:
@@ -148,10 +142,7 @@ async def handle_oss_upload_part(request: web.Request) -> web.Response:
     if params.total_chunks and params.part_number == params.total_chunks:
         should_consume = True
 
-    try:
-        payload = await url_signer.verify(request.path_qs, consume=should_consume)
-    except SupernoteError as err:
-        return err.to_response()
+    payload = await url_signer.verify(request.path_qs, consume=should_consume)
 
     user_email = payload.get("user")
     if not user_email:
@@ -240,10 +231,7 @@ async def handle_oss_download(request: web.Request) -> web.StreamResponse:
     """
     url_signer: UrlSigner = request.app[URL_SIGNER_KEY]
     file_service: FileService = request.app[FILE_SERVICE_KEY]
-    try:
-        payload = await url_signer.verify(request.path_qs, consume=False)
-    except SupernoteError as err:
-        return err.to_response()
+    payload = await url_signer.verify(request.path_qs, consume=False)
 
     # This takes the place of the authentication middlewhere.
     user_email = payload.get("user")

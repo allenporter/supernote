@@ -14,7 +14,7 @@ from supernote.models.base import (
     create_error_response,
 )
 from supernote.models.user import UpdateUserQuotaDTO, UserRegisterDTO
-from supernote.server.exceptions import InvalidInputError, SupernoteError
+from supernote.server.exceptions import InvalidInputError
 from supernote.server.keys import USER_SERVICE_KEY
 from supernote.server.services.user import UserService
 from supernote.server.utils.request import parse_json_dto, parse_json_object
@@ -48,10 +48,7 @@ async def handle_create_user(request: web.Request) -> web.Response:
 @require_admin
 async def handle_admin_update_password(request: web.Request) -> web.Response:
     """Update any user's password (Admin only)."""
-    try:
-        req_data = await parse_json_object(request)
-    except InvalidInputError as err:
-        return err.to_response()
+    req_data = await parse_json_object(request)
     # We reuse UpdatePasswordDTO but only look at the email and
     # new password fields.
     email = req_data.get("email")
@@ -66,8 +63,6 @@ async def handle_admin_update_password(request: web.Request) -> web.Response:
         await user_service.admin_reset_password(email, password_md5)
     except ValueError as e:
         return web.json_response(create_error_response(str(e)).to_dict(), status=400)
-    except Exception as e:
-        return SupernoteError.uncaught(e).to_response()
 
     return web.json_response(BaseResponse().to_dict())
 
@@ -94,8 +89,6 @@ async def handle_admin_update_quota(request: web.Request) -> web.Response:
         await user_service.admin_set_user_quota(dto.email, dto.total_capacity)
     except ValueError as e:
         return web.json_response(create_error_response(str(e)).to_dict(), status=400)
-    except Exception as e:
-        return SupernoteError.uncaught(e).to_response()
 
     return web.json_response(BaseResponse().to_dict())
 

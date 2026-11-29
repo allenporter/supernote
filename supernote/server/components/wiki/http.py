@@ -27,7 +27,6 @@ from supernote.models.wiki import (
 from supernote.server.ai.base import AIError
 from supernote.server.components.http import HttpRegistrar, parse_json_dto
 from supernote.server.core import ServerCore
-from supernote.server.exceptions import InvalidInputError
 from supernote.server.keys import (
     REQUEST_ACTOR_KEY,
     REQUEST_USER_KEY,
@@ -221,10 +220,7 @@ async def handle_put_wiki_page(request: web.Request) -> web.Response:
             create_error_response("User not found").to_dict(), status=404
         )
 
-    try:
-        req_dto = await parse_json_dto(request, WikiUpsertRequestDTO)
-    except InvalidInputError as err:
-        return err.to_response()
+    req_dto = await parse_json_dto(request, WikiUpsertRequestDTO)
 
     actor = request[REQUEST_ACTOR_KEY]
     author_kind = (
@@ -346,10 +342,7 @@ async def handle_wiki_compile(request: web.Request) -> web.Response:
             create_error_response("User not found").to_dict(), status=404
         )
 
-    try:
-        req_dto = await parse_json_dto(request, WikiCompileRequestDTO, allow_empty=True)
-    except InvalidInputError as err:
-        return err.to_response()
+    req_dto = await parse_json_dto(request, WikiCompileRequestDTO, allow_empty=True)
 
     compiler: WikiCompilerWorker = request.app[WIKI_COMPILER_KEY]
     try:
@@ -435,12 +428,7 @@ async def handle_resolve_wiki_lint(request: web.Request) -> web.Response:
             create_error_response("Invalid issue_id").to_dict(), status=400
         )
 
-    try:
-        req_dto = await parse_json_dto(
-            request, WikiResolveLintRequestDTO, allow_empty=True
-        )
-    except InvalidInputError as err:
-        return err.to_response()
+    req_dto = await parse_json_dto(request, WikiResolveLintRequestDTO, allow_empty=True)
 
     service: WikiService = request.app[WIKI_SERVICE_KEY]
     try:
@@ -513,10 +501,7 @@ async def handle_wiki_dry_run(request: web.Request) -> web.Response:
             create_error_response("User not found").to_dict(), status=404
         )
 
-    try:
-        dto = await parse_json_dto(request, WikiDryRunRequestDTO, allow_empty=True)
-    except InvalidInputError as err:
-        return err.to_response()
+    dto = await parse_json_dto(request, WikiDryRunRequestDTO, allow_empty=True)
 
     compiler: WikiCompilerWorker = request.app[WIKI_COMPILER_KEY]
     try:
