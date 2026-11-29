@@ -484,6 +484,11 @@ class ServerConfig(DataClassYAMLMixin):
         if any(
             getattr(self.ai, role_key) is not None
             for role_key in ("ocr", "summary", "embedding", "text")
+        ) or any(
+            getattr(self, f.name) != f.default
+            for f in fields(self)
+            if f.name
+            in ("gemini_ocr_model", "gemini_embedding_model", "gemini_max_concurrency")
         ):
             self._component_sources.setdefault("ai", ComponentConfigSource.YAML)
 
@@ -641,6 +646,15 @@ class ServerConfig(DataClassYAMLMixin):
                     config._component_sources[comp_meta[0]] = ComponentConfigSource.YAML
         if "gemini_api_key" in raw_yaml_data:
             config._component_sources.setdefault("gemini", ComponentConfigSource.YAML)
+        if any(
+            k in raw_yaml_data
+            for k in (
+                "gemini_ocr_model",
+                "gemini_embedding_model",
+                "gemini_max_concurrency",
+            )
+        ):
+            config._component_sources["ai"] = ComponentConfigSource.YAML
 
         # 4. JWT Secret priority: Env > Config > Database (CoordinationService)
         env_secret = os.getenv("SUPERNOTE_JWT_SECRET")

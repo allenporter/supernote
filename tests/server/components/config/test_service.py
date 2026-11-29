@@ -764,12 +764,15 @@ async def test_ai_live_reconfiguration_propagates_to_consumers(
 
     assert modules_by_type[TaskType.PNG_CONVERSION].enabled is False
     assert modules_by_type[TaskType.OCR_EXTRACTION].enabled is False
+    assert modules_by_type[TaskType.SUMMARY_OCR].enabled is False
     assert modules_by_type[TaskType.SUMMARY_GENERATION].enabled is False
     assert modules_by_type[TaskType.EMBEDDING_GENERATION].enabled is False
     assert search_service.embedding_model is None
     assert wiki_compiler._text_model is None
 
     service = ConfigService(core=component_core, loader=loader, specs=specs)
+    statuses = {s.domain: s for s in await service.list_component_statuses()}
+    assert statuses["ai"].runtime_configurable is True
     await service.update_component_config(
         "ai",
         {
@@ -791,6 +794,7 @@ async def test_ai_live_reconfiguration_propagates_to_consumers(
 
     assert modules_by_type[TaskType.PNG_CONVERSION].enabled is True
     assert modules_by_type[TaskType.OCR_EXTRACTION].enabled is True
+    assert modules_by_type[TaskType.SUMMARY_OCR].enabled is True
     assert modules_by_type[TaskType.SUMMARY_GENERATION].enabled is True
     assert modules_by_type[TaskType.EMBEDDING_GENERATION].enabled is True
     assert processor.task_graph.is_effectively_enabled(TaskType.OCR_EXTRACTION) is True
@@ -996,3 +1000,98 @@ async def test_ai_yaml_providers_only_keeps_roles_editable_and_rejects_provider_
                 }
             },
         )
+
+
+async def test_ai_startup_survives_removed_provider_and_echoed_get_with_null_api_key(
+    component_core: ServerCore,
+    tmp_path: Path,
+) -> None:
+    """Startup degrades gracefully when a DB-referenced provider is removed, and echoing GET config with null api_key succeeds."""
+    cfg_path = tmp_path / "config.yaml"
+    cfg_path.write_text(
+        yaml.safe_dump(
+            {
+                "openai": {
+                    "enabled": True,
+                    "providers": {
+                        "local": {
+                            "base_url": "http://localhost:11434/v1",
+                            "api_key": None,
+                        }
+                    },
+                },
+                "gemini": {"enabled": False, "api_key": "disabled-key"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    with patch.dict(os.environ, {}, clear=True):
+        server_config = ServerConfig.load(str(tmp_path))
+
+    core = replace(component_core, config=server_config)
+    service = ConfigService(
+        core=core,
+        loader=ComponentLoader(),
+        specs=tuple(
+            s for s in BUILTIN_COMPONENTS if s.domain in {"ai", "gemini", "openai"}
+        ),
+    )
+    statuses = {s.domain: s for s in await service.list_component_statuses()}
+    # Disabled provider must not leak into `ai.config.providers`.
+    assert "gemini" not in statuses["ai"].config.get("providers", {})
+    assert "local" in statuses["ai"].config["providers"]
+
+    # Echoing the full GET `ai.config` (with `api_key: None`) back on PUT must not falsely reject `providers`.
+    echoed = await service.update_component_config(
+        "ai",
+        {
+            **statuses["ai"].config,
+            "ocr": {"provider": "local", "model": "llama3"},
+        },
+    )
+    assert echoed.config["ocr"]["model"] == "llama3"
+
+    # Simulate removing `openai` from config.yaml and booting `AiComponent` with stale DB role.
+    cfg_path.write_text("{}", encoding="utf-8")
+    with patch.dict(os.environ, {}, clear=True):
+        removed_cfg = ServerConfig.load(str(tmp_path))
+    resolved = await async_resolve_component_configs(removed_cfg, core.coordination)
+    ai_comp = AiComponent()
+    boot_loader = ComponentLoader()
+    boot_loader.register(ai_comp)
+    await boot_loader.async_setup_all(
+        replace(component_core, config=removed_cfg),
+        {"ai": resolved["ai"].config},
+    )
+    # Startup succeeds with OCR unbound (None) instead of crashing boot.
+    assert component_core.app[OCR_MODEL_KEY] is None
+
+
+async def test_legacy_gemini_model_yaml_pins_ai_and_partial_db_materializes_defaults(
+    coordination_service: CoordinationService,
+    tmp_path: Path,
+) -> None:
+    """Legacy `gemini_ocr_model` in YAML pins `ai` as YAML, and partial DB payloads materialize schema defaults."""
+    cfg_path = tmp_path / "config.yaml"
+    cfg_path.write_text(
+        yaml.safe_dump(
+            {
+                "gemini_api_key": "yaml-key",
+                "gemini_ocr_model": "gemini-2.5-pro",
+            }
+        ),
+        encoding="utf-8",
+    )
+    with patch.dict(os.environ, {}, clear=True):
+        server_config = ServerConfig.load(str(tmp_path))
+    assert server_config.component_sources["ai"] is ComponentConfigSource.YAML
+
+    # Partial DB config on a schema-backed component materializes schema defaults.
+    await async_save_component_config(
+        coordination_service, "events", {"enabled": False}
+    )
+    resolved = await async_resolve_component_configs(
+        ServerConfig(), coordination_service
+    )
+    assert resolved["events"].config["enabled"] is False
+    assert resolved["events"].config["retention_days"] == 90

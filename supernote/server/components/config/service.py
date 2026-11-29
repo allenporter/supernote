@@ -188,7 +188,7 @@ def _bridge_ai_provider_configs(
                 **legacy_entries,
             }
         raw_providers = domain_cfg.get("providers")
-        if isinstance(raw_providers, dict):
+        if domain_cfg["enabled"] and isinstance(raw_providers, dict):
             ai_providers = dict(configs["ai"].get("providers") or {})
             for p_name, p_val in raw_providers.items():
                 if isinstance(p_val, dict):
@@ -198,6 +198,17 @@ def _bridge_ai_provider_configs(
                     )
             if ai_providers:
                 configs["ai"]["providers"] = ai_providers
+        elif not domain_cfg["enabled"] and isinstance(
+            configs["ai"].get("providers"), dict
+        ):
+            configs["ai"]["providers"] = {
+                p_name: p_val
+                for p_name, p_val in configs["ai"]["providers"].items()
+                if (p_val.get("type", p_name) if isinstance(p_val, dict) else p_name)
+                .strip()
+                .lower()
+                != domain
+            }
         configs[domain] = domain_cfg
 
 
@@ -406,7 +417,7 @@ async def async_resolve_component_configs(
                 if domain == "ai" and "providers" in static_cfg:
                     parsed["providers"] = copy.deepcopy(static_cfg["providers"])
                 if schema_cls is not None:
-                    schema_cls.from_dict(parsed)
+                    parsed = schema_cls.from_dict(parsed).to_dict()
                 enabled = is_component_enabled(spec, parsed)
                 parsed["enabled"] = enabled
                 resolved[domain] = ResolvedComponentConfig(
@@ -510,7 +521,10 @@ class ConfigService:
             read_only=(
                 entry.source.is_static or spec.domain in _PROTECTED_DYNAMIC_DOMAINS
             ),
-            runtime_configurable=spec.runtime_configurable,
+            runtime_configurable=(
+                spec.runtime_configurable
+                or isinstance(self._loader.get(spec.domain), LiveConfigurable)
+            ),
             restart_required=(entry.enabled != running),
             config=_redact_secrets(entry.config),
             fields=extract_component_field_specs(spec),
@@ -624,15 +638,18 @@ class ConfigService:
                         f"Invalid configuration for component '{domain}': {err}"
                     ) from err
 
-            if (
-                domain == "ai"
-                and "providers" in restored_updates
-                and merged_config.get("providers")
-                != current_entry.config.get("providers")
-            ):
-                raise InvalidInputError(
-                    "AI providers must be configured in config.yaml or environment variables."
+            if domain == "ai" and "providers" in restored_updates:
+                normalized_current_providers = (
+                    schema_cls.from_dict(current_entry.config)
+                    .to_dict()
+                    .get("providers")
+                    if schema_cls is not None
+                    else current_entry.config.get("providers")
                 )
+                if merged_config.get("providers") != normalized_current_providers:
+                    raise InvalidInputError(
+                        "AI providers must be configured in config.yaml or environment variables."
+                    )
 
             merged_config["enabled"] = is_component_enabled(spec, merged_config)
             self._validate_dependency_graph(
@@ -685,9 +702,15 @@ class ConfigService:
                 )
             except Exception:
                 if live_updated_comp is not None:
-                    await live_updated_comp.async_update_config(
-                        self._core, current_entry.config
-                    )
+                    try:
+                        await live_updated_comp.async_update_config(
+                            self._core, current_entry.config
+                        )
+                    except Exception:
+                        logger.exception(
+                            "Failed to roll back live config for component %r after DB save error",
+                            domain,
+                        )
                 raise
             updated_entry = ResolvedComponentConfig(
                 domain=domain,

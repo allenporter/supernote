@@ -6,13 +6,14 @@ or Apple Vision in one place, each backend registers its supported capabilities
 here during server startup, and this component wraps every model with shared
 Prometheus metrics, concurrency limiting, and embedding vector validation.
 
-Provides `AiComponent`, `AI_PLATFORMS` (``("ocr", "summary", "embedding")``),
+Provides `AiComponent`, `AI_PLATFORMS` (``("ocr", "summary", "embedding", "text")``),
 and `AiRegistrar` (passed into
 ``<component>.<platform>:async_setup_<platform>(core, registrar)``).
 """
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -61,6 +62,8 @@ __all__ = [
     "AiModelsUpdatedEvent",
     "AiRegistrar",
 ]
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -270,10 +273,25 @@ class AiRegistrar:
         strict: bool = False,
     ) -> AiModelsUpdatedEvent:
         """Instantiate all configured AI role models; raise `ValueError` if ``strict`` and a configured provider is unavailable."""
-        ocr_model = self.create_ocr_model(config)
-        summary_model = self.create_summary_model(config)
-        embedding_model = self.create_embedding_model(config)
-        text_model = self.create_text_model(config)
+
+        def _resolve_role(
+            role_name: str,
+            factory: Callable[[AiComponentConfig], _ModelT | None],
+        ) -> _ModelT | None:
+            try:
+                return factory(config)
+            except ValueError as err:
+                if strict:
+                    raise
+                logger.warning(
+                    "Skipping unavailable %s model at startup: %s", role_name, err
+                )
+                return None
+
+        ocr_model = _resolve_role("OCR", self.create_ocr_model)
+        summary_model = _resolve_role("summary", self.create_summary_model)
+        embedding_model = _resolve_role("embedding", self.create_embedding_model)
+        text_model = _resolve_role("text", self.create_text_model)
         if strict:
             for role_name, role_cfg, resolved_model in (
                 ("OCR", config.ocr, ocr_model),
