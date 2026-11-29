@@ -40,6 +40,7 @@ from supernote.server.events import bind_event_provenance
 from supernote.server.exceptions import (
     AccessDenied,
     FileAlreadyExists,
+    FileConflict,
     FileNotFound,
     InvalidPath,
     QuotaExceeded,
@@ -56,7 +57,11 @@ from .fetch import (
     infer_file_name,
     validate_fetch_url,
 )
-from .publish import DEFAULT_PUBLISH_DIRECTORY, upload_text_document
+from .publish import (
+    DEFAULT_PUBLISH_DIRECTORY,
+    append_note_pages,
+    upload_text_document,
+)
 from .upload import (
     MAX_UPLOAD_BYTES,
     UPLOAD_TICKET_PREFIX,
@@ -81,7 +86,7 @@ def _supernote_error_response(err: SupernoteError) -> dict[str, Any]:
         code = ErrorCode.NOT_FOUND
     elif isinstance(err, InvalidPath):
         code = ErrorCode.BAD_REQUEST
-    elif isinstance(err, FileAlreadyExists):
+    elif isinstance(err, (FileAlreadyExists, FileConflict)):
         code = ErrorCode.CONFLICT
     elif isinstance(err, QuotaExceeded):
         code = ErrorCode.QUOTA_EXCEEDED
@@ -503,8 +508,81 @@ async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
             "deleted": serialize_file(entity),
         }
 
+    async def append_notebook_pages(
+        ctx: Context,
+        content: str,
+        path: str | None = None,
+        file_id: str | None = None,
+        cause_seq: str | None = None,
+        reason: str | None = None,
+    ) -> dict[str, Any]:
+        """Append Markdown-rendered page(s) to an existing cloud `.note` notebook.
+
+        Preserves all existing pages, handwriting strokes (`TOTALPATH`), `PAGEID`s,
+        real-time recognition data, titles, keywords, and links. Renders new pages
+        with the template on `BGLAYER` so `MAINLAYER` stays blank for stylus notes.
+        Aborts with `CONFLICT` if the notebook is modified concurrently (e.g. by a
+        tablet sync).
+
+        Args:
+            content: Markdown content to append (up to 256 KiB, max 50 pages). Place
+                `<!-- pagebreak -->` (or `---` / `===`) on its own line for explicit
+                page breaks.
+            path: Full VFS path to an existing `.note` file (e.g. `"/NOTE/Daily.note"`).
+                Provide exactly one of `path` or `file_id`.
+            file_id: Numeric VFS file ID string (as returned by `list_notebooks` or
+                `list_files`). Provide exactly one of `path` or `file_id`.
+            cause_seq: Optional causal domain event sequence ID for provenance tracking.
+            reason: Optional human-readable reason for appending pages.
+        """
+        _ = ctx
+        if (auth := await _resolve_authenticated_user()) is None:
+            return create_error_response(
+                _AUTH_ERROR_MSG, ErrorCode.UNAUTHORIZED
+            ).to_dict()
+        _, email = auth
+
+        parsed_id: int | None = None
+        if file_id is not None:
+            try:
+                parsed_id = int(file_id)
+            except ValueError:
+                return create_error_response(
+                    f"Invalid file_id {file_id!r}: must be a numeric ID string.",
+                    ErrorCode.BAD_REQUEST,
+                ).to_dict()
+            if parsed_id <= 0:
+                return create_error_response(
+                    f"Invalid file_id {file_id!r}: must be a positive integer.",
+                    ErrorCode.BAD_REQUEST,
+                ).to_dict()
+
+        try:
+            result = await append_note_pages(
+                file_service,
+                blob_storage,
+                email=email,
+                content=content,
+                file_id=parsed_id,
+                path=path,
+                cause_seq=cause_seq,
+                reason=reason,
+            )
+        except ValueError as err:
+            return create_error_response(str(err), ErrorCode.BAD_REQUEST).to_dict()
+        except SupernoteError as err:
+            return _supernote_error_response(err)
+
+        return {
+            "success": True,
+            "file": serialize_file(result.entity),
+            "pages_added": result.pages_added,
+            "total_pages": result.total_pages,
+        }
+
     registrar.add_tool(list_files)
     registrar.add_tool(upload_document)
+    registrar.add_tool(append_notebook_pages)
     registrar.add_tool(upload_from_url)
     registrar.add_tool(create_upload_url)
     registrar.add_tool(create_folder)
