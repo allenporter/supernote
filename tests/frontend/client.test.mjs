@@ -571,6 +571,55 @@ test('client.js: storePasswordCredential stores credential when supported and fa
     }
 });
 
+test('client.js: login passes rememberMe and chooses sessionStorage vs localStorage', async () => {
+    const origFetch = globalThis.fetch;
+    const origSpark = /** @type {any} */ (globalThis).SparkMD5;
+    const origWindow = globalThis.window;
+    /** @type {Array<Record<string, any>>} */
+    const loginBodies = [];
+
+    try {
+        /** @type {any} */ (globalThis).SparkMD5 = { hash: (s) => `md5:${s}` };
+        globalThis.window = /** @type {any} */ ({
+            sha256: (s) => `sha256:${s}`,
+        });
+        globalThis.fetch = async (url, init) => {
+            if (url === '/api/official/user/query/random/code') {
+                return new Response(JSON.stringify({ randomCode: 'abc', timestamp: '123' }), {
+                    status: 200,
+                });
+            }
+            if (url === '/api/official/user/account/login/new') {
+                const body = JSON.parse(String(init?.body || '{}'));
+                loginBodies.push(body);
+                return new Response(
+                    JSON.stringify({
+                        success: true,
+                        token: body.rememberMe ? 'tok-long' : 'tok-short',
+                    }),
+                    { status: 200 },
+                );
+            }
+            return new Response('{}', { status: 200 });
+        };
+
+        await login('user@example.com', 'secret');
+        assert.equal(loginBodies[0].rememberMe, undefined);
+        assert.equal(sessionStorage.getItem('supernote_token'), 'tok-short');
+        assert.equal(localStorage.getItem('supernote_token'), null);
+
+        await login('user@example.com', 'secret', { rememberMe: true });
+        assert.equal(loginBodies[1].rememberMe, true);
+        assert.equal(localStorage.getItem('supernote_token'), 'tok-long');
+        assert.equal(sessionStorage.getItem('supernote_token'), null);
+    } finally {
+        await logout({ reload: false });
+        globalThis.fetch = origFetch;
+        /** @type {any} */ (globalThis).SparkMD5 = origSpark;
+        globalThis.window = origWindow;
+    }
+});
+
 test('client.js: submitOAuthBridgeDecision sends JSON Accept + token headers and handles 400/401 without reload', async () => {
     const origFetch = globalThis.fetch;
     const origWindow = globalThis.window;

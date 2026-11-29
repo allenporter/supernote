@@ -79,6 +79,12 @@ class AuthConfig(DataClassYAMLMixin):
     Env Var: `SUPERNOTE_JWT_EXPIRATION_HOURS`
     """
 
+    remember_me_expiration_hours: int = 720
+    """JWT expiration time in hours for Web UI sessions with "Remember me" enabled (default: 30 days).
+
+    Env Var: `SUPERNOTE_REMEMBER_ME_EXPIRATION_HOURS`
+    """
+
     device_expiration_hours: int = 87600
     """JWT expiration time for devices in hours (default: 10 years).
 
@@ -777,6 +783,17 @@ class ServerConfig(DataClassYAMLMixin):
                     config.auth.expiration_hours = exp_val
                     logger.info(
                         f"Using SUPERNOTE_JWT_EXPIRATION_HOURS: {config.auth.expiration_hours}"
+                    )
+            except ValueError:
+                pass
+
+        if raw_rem_exp := os.getenv("SUPERNOTE_REMEMBER_ME_EXPIRATION_HOURS"):
+            try:
+                rem_exp_val = int(raw_rem_exp)
+                if rem_exp_val > 0:
+                    config.auth.remember_me_expiration_hours = rem_exp_val
+                    logger.info(
+                        f"Using SUPERNOTE_REMEMBER_ME_EXPIRATION_HOURS: {config.auth.remember_me_expiration_hours}"
                     )
             except ValueError:
                 pass

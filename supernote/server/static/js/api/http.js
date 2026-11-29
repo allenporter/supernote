@@ -21,17 +21,46 @@ export class ApiError extends Error {
     }
 }
 
+/**
+ * Read a stored session token from sessionStorage or localStorage.
+ * @returns {string | null}
+ */
+function readStoredToken() {
+    if (typeof sessionStorage !== 'undefined') {
+        const sessionToken = sessionStorage.getItem(TOKEN_STORAGE_KEY);
+        if (sessionToken) return sessionToken;
+    }
+    return typeof localStorage !== 'undefined' ? localStorage.getItem(TOKEN_STORAGE_KEY) : null;
+}
+
 /** @type {string | null} */
-let authToken = localStorage.getItem(TOKEN_STORAGE_KEY);
+let authToken = readStoredToken();
 /** @type {Set<() => void>} */
 const logoutListeners = new Set();
 
 /**
+ * Store the session token in localStorage (when `persist` is true) or
+ * sessionStorage (when `persist` is false), clearing the opposite store.
  * @param {string} token
+ * @param {{ persist?: boolean }} [options]
  */
-export function setToken(token) {
+export function setToken(token, { persist = true } = {}) {
     authToken = token;
-    localStorage.setItem(TOKEN_STORAGE_KEY, token);
+    if (persist) {
+        if (typeof localStorage !== 'undefined') {
+            localStorage.setItem(TOKEN_STORAGE_KEY, token);
+        }
+        if (typeof sessionStorage !== 'undefined') {
+            sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+        }
+    } else {
+        if (typeof sessionStorage !== 'undefined') {
+            sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
+        }
+        if (typeof localStorage !== 'undefined') {
+            localStorage.removeItem(TOKEN_STORAGE_KEY);
+        }
+    }
 }
 
 /**
@@ -57,7 +86,12 @@ export function onLogout(listener) {
 export async function logout({ reload = true } = {}) {
     const token = authToken;
     authToken = null;
-    localStorage.removeItem(TOKEN_STORAGE_KEY);
+    if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem(TOKEN_STORAGE_KEY);
+    }
+    if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+    }
     for (const listener of logoutListeners) {
         try {
             listener();

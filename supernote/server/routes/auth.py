@@ -11,8 +11,10 @@ See `supernote.guides.bootstrap_guide`.
 """
 
 import time
+from dataclasses import dataclass, field
 
 from aiohttp import web
+from mashumaro import field_options
 
 from supernote.models.auth import (
     LoginDTO,
@@ -77,6 +79,14 @@ from .decorators import interactive_session_only, public_route
 routes = web.RouteTableDef()
 
 UNKNOWN_IP = "unknown"
+
+
+@dataclass
+class _LoginRequestDTO(LoginDTO):
+    """Server-side login request extending `LoginDTO` with Web UI session persistence."""
+
+    remember_me: bool = field(metadata=field_options(alias="rememberMe"), default=False)
+    """When true, issue a longer-lived Web UI session token."""
 
 
 async def _check_ip_rate_limit(request: web.Request) -> None:
@@ -191,7 +201,7 @@ async def handle_login(request: web.Request) -> web.Response:
 
     user_service: UserService = request.app[USER_SERVICE_KEY]
     try:
-        login_req = await parse_json_dto(request, LoginDTO)
+        login_req = await parse_json_dto(request, _LoginRequestDTO)
     except InvalidInputError:
         return web.json_response(
             create_error_response("Invalid request format").to_dict(),
@@ -215,6 +225,7 @@ async def handle_login(request: web.Request) -> web.Response:
         equipment_no=login_req.equipment_no,
         equipment=login_req.equipment,
         ip=request.remote or UNKNOWN_IP,
+        remember_me=login_req.remember_me,
     )
     return web.json_response(result.to_dict())
 

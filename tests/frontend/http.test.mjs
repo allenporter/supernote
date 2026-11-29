@@ -76,3 +76,28 @@ test('http.js: 401 clears token, notifies active logout listeners, and honors un
         globalThis.fetch = origFetch;
     }
 });
+
+test('http.js: setToken routes between sessionStorage and localStorage and logout clears both', async () => {
+    const origFetch = globalThis.fetch;
+    try {
+        globalThis.fetch = async () => new Response('{}', { status: 200 });
+
+        setToken('tok-session', { persist: false });
+        assert.equal(getToken(), 'tok-session');
+        assert.equal(sessionStorage.getItem('supernote_token'), 'tok-session');
+        assert.equal(localStorage.getItem('supernote_token'), null);
+
+        setToken('tok-persisted', { persist: true });
+        assert.equal(getToken(), 'tok-persisted');
+        assert.equal(localStorage.getItem('supernote_token'), 'tok-persisted');
+        assert.equal(sessionStorage.getItem('supernote_token'), null);
+
+        await logout({ reload: false });
+        assert.equal(getToken(), null);
+        assert.equal(localStorage.getItem('supernote_token'), null);
+        assert.equal(sessionStorage.getItem('supernote_token'), null);
+    } finally {
+        await logout({ reload: false });
+        globalThis.fetch = origFetch;
+    }
+});

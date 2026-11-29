@@ -1195,3 +1195,59 @@ async def test_web_ui_login_form_password_manager_attributes(
             await browser.close()
 
     assert not errors, f"Unexpected login page errors: {errors}"
+
+
+async def test_web_ui_login_remember_me(
+    client: TestClient,
+    create_test_user: None,
+) -> None:
+    """Verify 'Remember me on this computer' toggles sessionStorage vs localStorage."""
+    _ = create_test_user
+    playwright_async = pytest.importorskip("playwright.async_api")
+    base_url = str(client.make_url("")).rstrip("/")
+    errors: list[str] = []
+
+    async with playwright_async.async_playwright() as p:
+        try:
+            browser = await p.chromium.launch()
+        except playwright_async.Error as exc:
+            pytest.skip(f"Chromium browser binary not installed: {exc}")
+        try:
+            # 1. Default unchecked: token stored in sessionStorage, not localStorage
+            context = await browser.new_context(viewport={"width": 1360, "height": 860})
+            page = await context.new_page()
+            page.on("pageerror", lambda exc: errors.append(f"pageerror: {exc}"))
+            await page.goto(base_url, wait_until="networkidle")
+            remember_box = page.get_by_label("Remember me on this computer")
+            assert not await remember_box.is_checked()
+            await page.locator("#login-email").fill("test@example.com")
+            await page.locator("#login-password").fill("testpassword")
+            await page.get_by_role("button", name="Sign In").click()
+            await page.get_by_role("button", name="Sign Out").wait_for()
+            storage_state = await page.evaluate(
+                "() => ({ session: Boolean(sessionStorage.getItem('supernote_token')), local: Boolean(localStorage.getItem('supernote_token')) })"
+            )
+            assert storage_state == {"session": True, "local": False}
+            await context.close()
+
+            # 2. Checked: token stored in localStorage, not sessionStorage
+            context2 = await browser.new_context(
+                viewport={"width": 1360, "height": 860}
+            )
+            page2 = await context2.new_page()
+            page2.on("pageerror", lambda exc: errors.append(f"pageerror: {exc}"))
+            await page2.goto(base_url, wait_until="networkidle")
+            await page2.get_by_label("Remember me on this computer").check()
+            await page2.locator("#login-email").fill("test@example.com")
+            await page2.locator("#login-password").fill("testpassword")
+            await page2.get_by_role("button", name="Sign In").click()
+            await page2.get_by_role("button", name="Sign Out").wait_for()
+            storage_state2 = await page2.evaluate(
+                "() => ({ session: Boolean(sessionStorage.getItem('supernote_token')), local: Boolean(localStorage.getItem('supernote_token')) })"
+            )
+            assert storage_state2 == {"session": False, "local": True}
+            await context2.close()
+        finally:
+            await browser.close()
+
+    assert not errors, f"Unexpected login page errors: {errors}"

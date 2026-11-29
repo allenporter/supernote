@@ -226,13 +226,13 @@ createApp({
         }
 
         /**
-         * @param {{ email: string, password: string }} credentials
+         * @param {{ email: string, password: string, rememberMe?: boolean }} credentials
          */
-        async function handleLogin({ email, password }) {
+        async function handleLogin({ email, password, rememberMe = false }) {
             if (isLoggingIn.value) return;
             isLoggingIn.value = true;
             try {
-                await login(email, password);
+                await login(email, password, { rememberMe });
                 const loggedIn = await resumeSession();
                 if (loggedIn) {
                     await syncFromUrl(true);

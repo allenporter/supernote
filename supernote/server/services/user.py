@@ -530,6 +530,7 @@ class UserService:
         equipment: Equipment = Equipment.WEB,
         ip: str | None = None,
         login_method: str | None = None,
+        remember_me: bool = False,
     ) -> LoginVO:
         user = await self.get_user_by_email(account)
         if not user:
@@ -588,6 +589,7 @@ class UserService:
             user=user,
             equipment_no=equipment_no,
             equipment=equipment,
+            remember_me=remember_me,
         )
         sold_out_count = await self.get_sold_out_count(account)
 
@@ -605,21 +607,27 @@ class UserService:
         account: str,
         equipment_no: str | None = None,
         equipment: Equipment = Equipment.WEB,
+        remember_me: bool = False,
     ) -> str:
         """Create and persist a new authenticated session token for an active account."""
         user = await self.get_user_by_email(account)
         if not user or not user.is_active:
             raise ValueError(f"Active user {account} not found")
-        return await self._create_session_for_user(user, equipment_no, equipment)
+        return await self._create_session_for_user(
+            user, equipment_no, equipment, remember_me=remember_me
+        )
 
     async def _create_session_for_user(
         self,
         user: UserDO,
         equipment_no: str | None = None,
         equipment: Equipment = Equipment.WEB,
+        remember_me: bool = False,
     ) -> str:
         if equipment in (Equipment.TERMINAL, Equipment.APP):
             ttl = self._config.device_expiration_hours * 3600
+        elif remember_me:
+            ttl = self._config.remember_me_expiration_hours * 3600
         else:
             ttl = self._config.expiration_hours * 3600
 

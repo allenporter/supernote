@@ -21,6 +21,18 @@ Object.defineProperty(globalThis, 'localStorage', {
     writable: true,
 });
 
+const sessionStore = new Map();
+Object.defineProperty(globalThis, 'sessionStorage', {
+    value: {
+        getItem: (key) => (sessionStore.has(key) ? sessionStore.get(key) : null),
+        setItem: (key, val) => sessionStore.set(key, String(val)),
+        removeItem: (key) => sessionStore.delete(key),
+        clear: () => sessionStore.clear(),
+    },
+    configurable: true,
+    writable: true,
+});
+
 const VUE_STUB_SOURCE = `
 let activeTracker = null;
 

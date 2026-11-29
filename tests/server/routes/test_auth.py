@@ -1,6 +1,7 @@
 import hashlib
 from unittest.mock import patch
 
+import jwt
 import pytest
 from aiohttp.test_utils import TestClient
 
@@ -15,7 +16,7 @@ from supernote.models.user import UserCheckVO, UserRegisterDTO
 from supernote.server.config import ServerConfig
 from supernote.server.db.session import DatabaseSessionManager
 from supernote.server.exceptions import SupernoteError
-from supernote.server.keys import USER_SERVICE_KEY
+from supernote.server.keys import CONFIG_KEY, USER_SERVICE_KEY
 from supernote.server.services.coordination import CoordinationService
 from supernote.server.services.user import UserService
 from supernote.server.utils.rate_limit import LIMIT_LOGIN_IP_MAX, LIMIT_PW_RESET_MAX
@@ -759,3 +760,66 @@ async def test_api_keys_denied_on_account_mutation_endpoints(
         json={},
     )
     assert check_resp.status == 200
+
+
+async def test_login_remember_me_ttl_and_revocation(
+    client: TestClient,
+    create_test_user: None,
+) -> None:
+    """Verify rememberMe extends web session JWT TTL and can still be revoked on logout."""
+    assert client.app is not None
+    config: ServerConfig = client.app[CONFIG_KEY]
+    user_service: UserService = client.app[USER_SERVICE_KEY]
+    secret_key = await user_service.get_secret_key()
+
+    async def _do_login(*, remember_me: bool | None) -> dict[str, object]:
+        code_resp = await client.post(
+            "/api/official/user/query/random/code",
+            json={"account": "test@example.com"},
+        )
+        assert code_resp.status == 200
+        code_data = await code_resp.json()
+        pwd_md5 = hashlib.md5(b"testpassword").hexdigest()
+        pwd_hash = hashlib.sha256(
+            f"{pwd_md5}{code_data['randomCode']}".encode()
+        ).hexdigest()
+        payload: dict[str, object] = {
+            "account": "test@example.com",
+            "password": pwd_hash,
+            "timestamp": code_data["timestamp"],
+            "loginMethod": "2",
+            "equipment": 1,
+        }
+        if remember_me is not None:
+            payload["rememberMe"] = remember_me
+        resp = await client.post("/api/official/user/account/login/new", json=payload)
+        assert resp.status == 200
+        return await resp.json()
+
+    short_login = await _do_login(remember_me=None)
+    assert short_login["success"] is True
+    short_claims = jwt.decode(
+        str(short_login["token"]), secret_key, algorithms=["HS256"]
+    )
+    assert (
+        short_claims["exp"] - short_claims["iat"] == config.auth.expiration_hours * 3600
+    )
+
+    long_login = await _do_login(remember_me=True)
+    assert long_login["success"] is True
+    long_token = str(long_login["token"])
+    long_claims = jwt.decode(long_token, secret_key, algorithms=["HS256"])
+    assert (
+        long_claims["exp"] - long_claims["iat"]
+        == config.auth.remember_me_expiration_hours * 3600
+    )
+
+    # Logout revokes the remembered session immediately
+    logout_resp = await client.post(
+        "/api/user/logout", headers={"x-access-token": long_token}, json={}
+    )
+    assert logout_resp.status == 200
+    after_logout = await client.post(
+        "/api/user/query", headers={"x-access-token": long_token}, json={}
+    )
+    assert after_logout.status == 401
