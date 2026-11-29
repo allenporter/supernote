@@ -138,6 +138,9 @@ Handwritten Digests store two separate artifacts with different durability rules
 
 The summary must belong to the caller and have `handwriteInnerName` set, otherwise the endpoint returns `404`. Renders are cached in `CACHE_BUCKET` keyed by summary ID and `handwriteMD5`, so an edited comment re-renders and downloads never serve stale ink from a previous version. Static `sn_...` API keys are accepted, so automation clients (for example n8n) can fetch the ink without shell access. Python clients can use `SummaryClient.summary_to_pdf` / `SummaryClient.summary_to_png`.
 
+### Book Margin Ink Pages
+Book margin ink lives in `<book>.epub.mark`, whose footer keys pages by the annotated book page (`PAGE72`, `PAGE73`, ...). `POST /api/extended/file/note/metadata` returns that number as `documentPage` on each `pages` entry for `.mark` files (`null` for `.note` files), so `pageIndex` maps the 0-based `pageNo` of `/api/file/note/to/png` and `/api/file/note/to/pdf` to the book page. `.mark` footers are parsed on demand, not persisted.
+
 ### Timestamp Precision
 All `Time` fields (`creationTime`, `lastModifiedTime`, `createTime`, `updateTime`) follow the standard Supernote convention of using **Unix timestamps in milliseconds**.
 

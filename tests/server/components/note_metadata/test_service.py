@@ -254,3 +254,39 @@ async def test_get_title_png_key_isolates_per_title_decode_failures(
     assert key == get_title_png_path(8407, DARK_GREY_TITLE_MD5)
     png = await _read_cache(file_service, key)
     assert Image.open(io.BytesIO(png)).size == (582, 178)
+
+
+async def test_get_note_metadata_exposes_mark_document_pages(
+    note_metadata_service: NoteMetadataService,
+    session_manager: DatabaseSessionManager,
+    blob_storage: BlobStorage,
+    test_user_id: int,
+) -> None:
+    """`.mark` files are parsed on demand and expose footer `PAGE<N>` per page."""
+    mark = (
+        Path(__file__).parents[3] / "testdata" / "nelinory" / "A5X_TestNote.pdf.mark"
+    ).read_bytes()
+    # Same-length footer rewrite to a sparse key, like a book `.mark` (PAGE72, PAGE73...).
+    await blob_storage.put(
+        USER_DATA_BUCKET, "mark_8410", mark.replace(b"<PAGE2:", b"<PAGE7:", 1)
+    )
+    async with session_manager.session() as session:
+        session.add(
+            UserFileDO(
+                id=8410,
+                user_id=test_user_id,
+                storage_key="mark_8410",
+                file_name="Book.epub.mark",
+                directory_id=0,
+            )
+        )
+        await session.commit()
+
+    meta = await note_metadata_service.get_note_metadata(
+        user_id=test_user_id, file_id=8410
+    )
+
+    assert meta is not None
+    assert meta.total_pages == 2
+    assert [(p.page_index, p.document_page) for p in meta.pages] == [(0, 1), (1, 7)]
+    assert all(p.page_id for p in meta.pages)
