@@ -44,7 +44,37 @@ export default {
     },
     template: `
     <aside class="w-full md:w-64 flex-shrink-0">
-        <div class="bg-white rounded-2xl border border-stone-200/90 shadow-sm p-4 space-y-5">
+        <!-- Mobile Compact Horizontal Filter Strip (keeps digests above the fold) -->
+        <nav aria-label="Digest views and categories" class="flex md:hidden items-center gap-1.5 overflow-x-auto pb-1 -mx-1 px-1">
+            <button @click="$emit('select-category', 'all')" type="button"
+                :class="selectedCategoryFilter === 'all' ? 'bg-slate-900 text-white font-semibold' : 'bg-white text-stone-600 border border-stone-200/90'"
+                class="px-3 py-1.5 rounded-full text-xs whitespace-nowrap shrink-0 transition-colors">
+                All<span v-if="getCount('all') > 0" class="ml-1 opacity-75 font-mono tabular-nums">{{ getCount('all') }}</span>
+            </button>
+            <button @click="$emit('select-category', 'digests')" type="button"
+                :class="selectedCategoryFilter === 'digests' ? 'bg-slate-900 text-white font-semibold' : 'bg-white text-stone-600 border border-stone-200/90'"
+                class="px-3 py-1.5 rounded-full text-xs whitespace-nowrap shrink-0 transition-colors">
+                Digests<span v-if="getCount('digests') > 0" class="ml-1 opacity-75 font-mono tabular-nums">{{ getCount('digests') }}</span>
+            </button>
+            <button @click="$emit('select-category', 'ai-summaries')" type="button"
+                :class="selectedCategoryFilter === 'ai-summaries' ? 'bg-slate-900 text-white font-semibold' : 'bg-white text-stone-600 border border-stone-200/90'"
+                class="px-3 py-1.5 rounded-full text-xs whitespace-nowrap shrink-0 transition-colors">
+                AI Summaries<span v-if="getCount('ai-summaries') > 0" class="ml-1 opacity-75 font-mono tabular-nums">{{ getCount('ai-summaries') }}</span>
+            </button>
+            <button v-for="cat in categories" :key="'m-' + (cat.uniqueIdentifier || cat.id)"
+                @click="$emit('select-category', cat.uniqueIdentifier)" type="button"
+                :class="selectedCategoryFilter === cat.uniqueIdentifier ? 'bg-slate-900 text-white font-semibold' : 'bg-white text-stone-600 border border-stone-200/90'"
+                class="px-3 py-1.5 rounded-full text-xs whitespace-nowrap shrink-0 transition-colors">
+                {{ cat.name }}<span v-if="getCount(cat.uniqueIdentifier) > 0" class="ml-1 opacity-75 font-mono tabular-nums">{{ getCount(cat.uniqueIdentifier) }}</span>
+            </button>
+            <button @click="$emit('create-category')" type="button"
+                class="px-3 py-1.5 rounded-full text-xs font-medium text-stone-600 bg-stone-100 hover:bg-stone-200/80 whitespace-nowrap shrink-0 transition-colors">
+                + Category
+            </button>
+        </nav>
+
+        <!-- Desktop Sidebar -->
+        <div class="hidden md:block bg-white rounded-2xl border border-stone-200/90 shadow-sm p-4 space-y-5">
             <!-- Views -->
             <div>
                 <h3 class="text-[11px] font-bold text-stone-500 uppercase tracking-wider px-2.5 mb-2">Views</h3>
@@ -60,8 +90,8 @@ export default {
                             </svg>
                             All
                         </span>
-                        <span :class="selectedCategoryFilter === 'all' ? 'bg-white/20 text-white' : 'bg-stone-100 text-stone-600'"
-                            class="text-[11px] font-mono px-2 py-0.5 rounded-md tabular-nums">{{ getCount('all') }}</span>
+                        <span v-if="getCount('all') > 0" :class="selectedCategoryFilter === 'all' ? 'text-stone-300' : 'text-stone-500'"
+                            class="text-[11px] font-mono tabular-nums">{{ getCount('all') }}</span>
                     </button>
 
                     <button @click="$emit('select-category', 'digests')" type="button"
@@ -71,12 +101,12 @@ export default {
                         class="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs transition-colors">
                         <span class="flex items-center gap-2.5">
                             <svg aria-hidden="true" class="w-4 h-4 opacity-80 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"></path>
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 5a2 2 0 012-2h10a2 2 0 012 2v16l-7-3.5L5 21V5z"></path>
                             </svg>
                             Digests
                         </span>
-                        <span :class="selectedCategoryFilter === 'digests' ? 'bg-white/20 text-white' : 'bg-stone-100 text-stone-600'"
-                            class="text-[11px] font-mono px-2 py-0.5 rounded-md tabular-nums">{{ getCount('digests') }}</span>
+                        <span v-if="getCount('digests') > 0" :class="selectedCategoryFilter === 'digests' ? 'text-stone-300' : 'text-stone-500'"
+                            class="text-[11px] font-mono tabular-nums">{{ getCount('digests') }}</span>
                     </button>
 
                     <button @click="$emit('select-category', 'ai-summaries')" type="button"
@@ -92,8 +122,8 @@ export default {
                             </svg>
                             AI Summaries
                         </span>
-                        <span :class="selectedCategoryFilter === 'ai-summaries' ? 'bg-white/20 text-white' : 'bg-indigo-50 text-indigo-700'"
-                            class="text-[11px] font-mono px-2 py-0.5 rounded-md tabular-nums">{{ getCount('ai-summaries') }}</span>
+                        <span v-if="getCount('ai-summaries') > 0" :class="selectedCategoryFilter === 'ai-summaries' ? 'text-stone-300' : 'text-indigo-700 font-semibold'"
+                            class="text-[11px] font-mono tabular-nums">{{ getCount('ai-summaries') }}</span>
                     </button>
 
                     <button @click="$emit('select-category', 'uncategorized')" type="button"
@@ -107,8 +137,8 @@ export default {
                             </svg>
                             Uncategorized
                         </span>
-                        <span :class="selectedCategoryFilter === 'uncategorized' ? 'bg-white/20 text-white' : 'bg-stone-100 text-stone-600'"
-                            class="text-[11px] font-mono px-2 py-0.5 rounded-md tabular-nums">{{ getCount('uncategorized') }}</span>
+                        <span v-if="getCount('uncategorized') > 0" :class="selectedCategoryFilter === 'uncategorized' ? 'text-stone-300' : 'text-stone-500'"
+                            class="text-[11px] font-mono tabular-nums">{{ getCount('uncategorized') }}</span>
                     </button>
                 </nav>
             </div>
@@ -130,13 +160,13 @@ export default {
                             :class="selectedCategoryFilter === cat.uniqueIdentifier ? 'bg-stone-200/80 text-slate-900 font-semibold' : 'text-stone-600 hover:bg-stone-100/80 hover:text-slate-900'"
                             class="flex-grow min-w-0 flex items-center justify-between px-3 py-2 rounded-xl text-xs transition-colors text-left">
                             <span class="truncate">{{ cat.name }}</span>
-                            <span class="text-[11px] font-mono px-2 py-0.5 rounded-md bg-stone-100 text-stone-600 ml-2 tabular-nums shrink-0">{{ getCount(cat.uniqueIdentifier) }}</span>
+                            <span v-if="getCount(cat.uniqueIdentifier) > 0" class="text-[11px] font-mono text-stone-500 ml-2 tabular-nums shrink-0">{{ getCount(cat.uniqueIdentifier) }}</span>
                         </button>
                         <button @click.stop="$emit('rename-category', cat)" type="button"
                             :aria-label="'Rename category ' + cat.name"
                             title="Rename Category"
                             class="hover-reveal text-stone-500 hover:text-slate-900 p-1.5 rounded-lg hover:bg-stone-100 transition-colors shrink-0">
-                            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <svg aria-hidden="true" class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"></path>
                             </svg>
                         </button>
@@ -144,7 +174,7 @@ export default {
                             :aria-label="'Delete category ' + cat.name"
                             title="Delete Category"
                             class="hover-reveal text-stone-500 hover:text-rose-600 p-1.5 rounded-lg hover:bg-rose-50 transition-colors shrink-0">
-                            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <svg aria-hidden="true" class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path>
                             </svg>
                         </button>
@@ -170,7 +200,7 @@ export default {
                         :class="selectedSourcePath === src.path ? 'bg-stone-200/80 text-slate-900 font-semibold' : 'text-stone-600 hover:bg-stone-100/80 hover:text-slate-900'"
                         class="w-full flex items-center justify-between px-3 py-1.5 rounded-xl text-xs transition-colors text-left">
                         <span class="truncate">{{ src.label }}</span>
-                        <span class="text-[11px] font-mono px-1.5 py-0.5 rounded-md bg-stone-100 text-stone-600 ml-2 tabular-nums shrink-0">{{ src.count }}</span>
+                        <span v-if="src.count > 0" class="text-[11px] font-mono text-stone-500 ml-2 tabular-nums shrink-0">{{ src.count }}</span>
                     </button>
                 </nav>
             </div>

@@ -352,18 +352,10 @@ export default {
                     </button>
                 </div>
 
-                <div class="flex items-center gap-2">
-                    <button @click="showIcsModal = true" type="button"
-                        class="flex items-center gap-1.5 bg-white hover:bg-stone-50 text-slate-700 border border-stone-200/90 px-3 py-2 rounded-xl font-semibold text-xs transition-all shadow-sm"
-                        title="Export Calendar Feed (.ics)">
-                        <svg class="w-3.5 h-3.5 text-stone-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"></path>
-                        </svg>
-                        ICS Feed
-                    </button>
+                <div class="flex items-center gap-2 shrink-0">
                     <button @click="openCreateTaskModal" type="button"
                         class="flex items-center gap-1.5 bg-slate-900 hover:bg-slate-800 text-white px-3.5 py-2 rounded-xl font-semibold text-xs transition-all shadow-sm">
-                        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <svg aria-hidden="true" class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"></path>
                         </svg>
                         New Task
@@ -416,7 +408,7 @@ export default {
                     v-for="task in filteredTasks"
                     :key="task.id"
                     :task="task"
-                    :group-name="task.taskListId ? groupNameMap[task.taskListId] : null"
+                    :group-name="!selectedGroupId && task.taskListId ? groupNameMap[task.taskListId] : null"
                     @toggle-complete="toggleTaskCompleted"
                     @edit="openEditTaskModal"
                     @delete="requestDeleteTask"
