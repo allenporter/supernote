@@ -254,11 +254,19 @@ async def test_web_ui_desktop_and_mobile_smoke(
 
             await page.get_by_role("button", name="Back to files").click()
 
-            # New Document E2E: open consolidated + New menu -> author Markdown -> convert to EPUB
+            # New Document E2E: open consolidated + New menu -> verify Escape & outside-click dismissal -> convert to EPUB
             await page.locator("[data-files-new-menu-trigger]").click()
             await page.locator("[data-files-new-menu]").wait_for(state="visible")
             await page.keyboard.press("Escape")
             await page.locator("[data-files-new-menu]").wait_for(state="hidden")
+
+            # Verify capture-phase outside click dismisses + New even on @click.stop card controls
+            await page.locator("[data-files-new-menu-trigger]").click()
+            await page.locator("[data-files-new-menu]").wait_for(state="visible")
+            first_checkbox = page.locator('.file-card input[type="checkbox"]').first
+            await first_checkbox.click(force=True)
+            await page.locator("[data-files-new-menu]").wait_for(state="hidden")
+            await first_checkbox.click(force=True)
 
             await page.locator("[data-files-new-menu-trigger]").click()
             await page.get_by_role("menuitem", name="New Document").click()

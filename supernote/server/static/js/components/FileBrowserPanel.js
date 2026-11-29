@@ -161,6 +161,8 @@ export default {
         const showNewMenu = ref(false);
         /** @type {import('vue').Ref<HTMLElement | null>} */
         const newMenuRef = ref(null);
+        /** @type {import('vue').Ref<HTMLButtonElement | null>} */
+        const newMenuTriggerRef = ref(null);
         const showNewFolderModal = ref(false);
         const newFolderName = ref('');
         const isCreatingFolder = ref(false);
@@ -199,6 +201,7 @@ export default {
             () => {
                 visibleLimit.value = GRID_PAGE_SIZE;
                 isDraggingOver.value = false;
+                showNewMenu.value = false;
             },
         );
 
@@ -488,7 +491,24 @@ export default {
         }
 
         const closeNewMenu = () => {
+            const wasInside =
+                typeof document !== 'undefined' &&
+                Boolean(newMenuRef.value?.contains(document.activeElement));
             showNewMenu.value = false;
+            if (wasInside) {
+                newMenuTriggerRef.value?.focus();
+            }
+        };
+
+        /**
+         * @param {FocusEvent} event
+         */
+        const handleNewMenuFocusOut = (event) => {
+            if (!showNewMenu.value) return;
+            const nextTarget = /** @type {Node | null} */ (event.relatedTarget);
+            if (!nextTarget || !newMenuRef.value?.contains(nextTarget)) {
+                showNewMenu.value = false;
+            }
         };
 
         const openNewFolderFromMenu = () => {
@@ -533,18 +553,22 @@ export default {
         }, showDeleteModal);
 
         onMounted(() => {
-            window.addEventListener('dragend', clearDragState);
-            window.addEventListener('drop', clearDragState);
+            if (typeof window !== 'undefined') {
+                window.addEventListener('dragend', clearDragState);
+                window.addEventListener('drop', clearDragState);
+            }
             if (typeof document !== 'undefined') {
-                document.addEventListener('click', handleDocumentClick);
+                document.addEventListener('click', handleDocumentClick, true);
             }
         });
 
         onUnmounted(() => {
-            window.removeEventListener('dragend', clearDragState);
-            window.removeEventListener('drop', clearDragState);
+            if (typeof window !== 'undefined') {
+                window.removeEventListener('dragend', clearDragState);
+                window.removeEventListener('drop', clearDragState);
+            }
             if (typeof document !== 'undefined') {
-                document.removeEventListener('click', handleDocumentClick);
+                document.removeEventListener('click', handleDocumentClick, true);
             }
         });
 
@@ -572,6 +596,9 @@ export default {
             clearSelection,
             showNewMenu,
             newMenuRef,
+            newMenuTriggerRef,
+            handleNewMenuFocusOut,
+            closeNewMenu,
             openNewFolderFromMenu,
             openNewDocFromMenu,
             triggerUploadFromMenu,
@@ -622,48 +649,46 @@ export default {
         <!-- Unified Directory Header Bar: Breadcrumbs + Controls -->
         <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between pb-4 mb-6 border-b border-stone-200/80">
             <!-- Row 1 (Mobile) / Left (Desktop): Folders/Timeline + Breadcrumbs -->
-            <div class="flex items-center justify-between sm:justify-start gap-2.5 min-w-0">
-                <div class="flex items-center gap-2.5 min-w-0 overflow-x-auto">
-                    <!-- Folders / Timeline Switcher -->
-                    <div v-if="showTimelineToggle"
-                        class="flex items-center bg-stone-200/70 p-0.5 rounded-lg border border-stone-300/40 shrink-0">
-                        <button type="button" aria-current="page"
-                            class="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold bg-white text-slate-900 shadow-sm transition-all">
-                            <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"></path>
-                            </svg>
-                            <span>Folders</span>
-                        </button>
-                        <button @click="$emit('open-timeline')" type="button"
-                            class="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium text-stone-600 hover:text-slate-900 transition-all">
-                            <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"></path>
-                            </svg>
-                            <span>Timeline</span>
-                        </button>
-                    </div>
-
-                    <!-- Breadcrumb Path -->
-                    <nav class="flex items-center text-sm overflow-x-auto whitespace-nowrap min-w-0" aria-label="Breadcrumb">
-                        <div v-for="(crumb, index) in breadcrumbs" :key="crumb.id" class="flex items-center">
-                            <button @click="$emit('navigate-to', index)" type="button"
-                                :class="index === breadcrumbs.length - 1
-                                    ? 'text-slate-900 font-semibold bg-stone-200/60 px-2 py-1 rounded-lg'
-                                    : 'text-stone-600 hover:text-slate-900 hover:bg-stone-200/40 px-1.5 py-1 rounded-lg font-medium transition-colors'"
-                                class="flex items-center gap-1.5 text-sm">
-                                <svg v-if="index === 0" class="w-4 h-4 text-stone-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                                        d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6">
-                                    </path>
-                                </svg>
-                                <span>{{ crumb.name }}</span>
-                            </button>
-                            <svg v-if="index < breadcrumbs.length - 1" class="w-4 h-4 mx-0.5 text-stone-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"></path>
-                            </svg>
-                        </div>
-                    </nav>
+            <div class="flex items-center gap-2.5 min-w-0 overflow-x-auto">
+                <!-- Folders / Timeline Switcher -->
+                <div v-if="showTimelineToggle"
+                    class="flex items-center bg-stone-200/70 p-0.5 rounded-lg border border-stone-300/40 shrink-0">
+                    <button type="button" aria-current="page"
+                        class="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold bg-white text-slate-900 shadow-sm transition-all">
+                        <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"></path>
+                        </svg>
+                        <span>Folders</span>
+                    </button>
+                    <button @click="$emit('open-timeline')" type="button"
+                        class="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium text-stone-600 hover:text-slate-900 transition-all">
+                        <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"></path>
+                        </svg>
+                        <span>Timeline</span>
+                    </button>
                 </div>
+
+                <!-- Breadcrumb Path -->
+                <nav class="flex items-center text-sm overflow-x-auto whitespace-nowrap min-w-0" aria-label="Breadcrumb">
+                    <div v-for="(crumb, index) in breadcrumbs" :key="crumb.id" class="flex items-center">
+                        <button @click="$emit('navigate-to', index)" type="button"
+                            :class="index === breadcrumbs.length - 1
+                                ? 'text-slate-900 font-semibold bg-stone-200/60 px-2 py-1 rounded-lg'
+                                : 'text-stone-600 hover:text-slate-900 hover:bg-stone-200/40 px-1.5 py-1 rounded-lg font-medium transition-colors'"
+                            class="flex items-center gap-1.5 text-sm">
+                            <svg v-if="index === 0" class="w-4 h-4 text-stone-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                    d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6">
+                                </path>
+                            </svg>
+                            <span>{{ crumb.name }}</span>
+                        </button>
+                        <svg v-if="index < breadcrumbs.length - 1" class="w-4 h-4 mx-0.5 text-stone-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"></path>
+                        </svg>
+                    </div>
+                </nav>
             </div>
 
             <!-- Row 2 (Mobile) / Right (Desktop): Sort, View Mode & Consolidated + New Menu -->
@@ -712,12 +737,12 @@ export default {
                 </div>
 
                 <!-- Consolidated Primary + New Menu -->
-                <div ref="newMenuRef" class="relative">
-                    <button @click.stop="showNewMenu = !showNewMenu" type="button"
+                <div ref="newMenuRef" class="relative" @focusout="handleNewMenuFocusOut">
+                    <button ref="newMenuTriggerRef" @click="showNewMenu = !showNewMenu" type="button"
                         data-files-new-menu-trigger
                         :aria-expanded="showNewMenu"
                         aria-haspopup="menu"
-                        class="flex items-center gap-1.5 bg-slate-900 hover:bg-slate-800 text-white px-3 py-1.5 rounded-lg text-xs font-semibold transition-all shadow-sm">
+                        class="flex items-center gap-1.5 bg-slate-900 hover:bg-slate-800 text-white px-3 py-1.5 rounded-lg text-xs font-semibold transition-all shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 focus-visible:ring-offset-1">
                         <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"></path>
                         </svg>
@@ -727,24 +752,24 @@ export default {
                         </svg>
                     </button>
 
-                    <div v-if="showNewMenu" role="menu" data-files-new-menu
+                    <div v-if="showNewMenu" role="menu" aria-label="Create or upload" data-files-new-menu
                         class="absolute right-0 mt-1.5 w-52 bg-white rounded-xl border border-stone-200 shadow-lg py-1.5 z-30">
                         <button @click="triggerUploadFromMenu" type="button" role="menuitem"
-                            class="w-full px-3.5 py-2 text-left text-xs font-medium text-slate-800 hover:bg-stone-50 flex items-center gap-2.5 transition-colors">
+                            class="w-full px-3.5 py-2 text-left text-xs font-medium text-slate-800 hover:bg-stone-50 focus-visible:bg-stone-100 focus-visible:outline-none flex items-center gap-2.5 transition-colors">
                             <svg class="w-4 h-4 text-stone-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"></path>
                             </svg>
                             <span>Upload Files</span>
                         </button>
                         <button @click="openNewFolderFromMenu" type="button" role="menuitem"
-                            class="w-full px-3.5 py-2 text-left text-xs font-medium text-slate-800 hover:bg-stone-50 flex items-center gap-2.5 transition-colors">
+                            class="w-full px-3.5 py-2 text-left text-xs font-medium text-slate-800 hover:bg-stone-50 focus-visible:bg-stone-100 focus-visible:outline-none flex items-center gap-2.5 transition-colors">
                             <svg class="w-4 h-4 text-stone-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d="M9 13h6m-3-3v6m-9 1V7a2 2 0 012-2h6l2 2h6a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"></path>
                             </svg>
                             <span>New Folder</span>
                         </button>
                         <button @click="openNewDocFromMenu" type="button" role="menuitem"
-                            class="w-full px-3.5 py-2 text-left text-xs font-medium text-slate-800 hover:bg-stone-50 flex items-center gap-2.5 transition-colors">
+                            class="w-full px-3.5 py-2 text-left text-xs font-medium text-slate-800 hover:bg-stone-50 focus-visible:bg-stone-100 focus-visible:outline-none flex items-center gap-2.5 transition-colors">
                             <svg class="w-4 h-4 text-stone-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path>
                             </svg>
@@ -901,7 +926,6 @@ export default {
         <!-- Quiet Footer Utility: Recycle Bin -->
         <div v-if="!isLoading" class="mt-10 pt-4 border-t border-stone-200/60 flex justify-end">
             <button @click="$emit('open-recycle-bin')" type="button"
-                aria-label="Recycle Bin"
                 class="inline-flex items-center gap-1.5 text-xs font-medium text-stone-500 hover:text-slate-900 px-2 py-1 rounded-lg hover:bg-stone-200/50 transition-colors">
                 <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path>
