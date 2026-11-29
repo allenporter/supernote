@@ -367,6 +367,25 @@ def _split_document_upload_target(
     return parent or "/", name or default_name
 
 
+def _read_utf8_input(local_path: str, *, binary_hint: bool = False) -> str:
+    """Read UTF-8 text from a local file or stdin (`-`), exiting cleanly on I/O or decode errors."""
+    try:
+        if local_path == "-":
+            return sys.stdin.read()
+        if not os.path.isfile(local_path):
+            print(f"Error: Local file not found: {local_path}")
+            sys.exit(1)
+        return Path(local_path).read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        source_label = "stdin" if local_path == "-" else local_path
+        hint = " (omit --format for binary uploads)" if binary_hint else ""
+        print(f"Error: {source_label} is not valid UTF-8 text{hint}.")
+        sys.exit(1)
+    except OSError as err:
+        print(f"Error reading {local_path}: {err}")
+        sys.exit(1)
+
+
 async def async_cloud_upload_document(
     local_path: str,
     remote_path: str | None = None,
@@ -379,25 +398,7 @@ async def async_cloud_upload_document(
 ) -> None:
     """Upload UTF-8 text or Markdown (verbatim or rendered to EPUB, PDF, or `.note`)."""
     setup_logging(verbose)
-
-    try:
-        if local_path == "-":
-            content = sys.stdin.read()
-        else:
-            if not os.path.isfile(local_path):
-                print(f"Error: Local file not found: {local_path}")
-                sys.exit(1)
-            content = Path(local_path).read_text(encoding="utf-8")
-    except UnicodeDecodeError:
-        source_label = "stdin" if local_path == "-" else local_path
-        print(
-            f"Error: {source_label} is not valid UTF-8 text "
-            "(omit --format for binary uploads)."
-        )
-        sys.exit(1)
-    except OSError as err:
-        print(f"Error reading {local_path}: {err}")
-        sys.exit(1)
+    content = _read_utf8_input(local_path, binary_hint=True)
 
     directory_path, file_name = _split_document_upload_target(
         remote_path, local_path, format
@@ -468,6 +469,47 @@ def subcommand_cloud_upload(args: argparse.Namespace) -> None:
         remote_path += os.path.basename(args.local_path)
 
     _run_cloud(args, async_cloud_upload(args.local_path, remote_path, args.verbose))
+
+
+async def async_cloud_append(
+    remote_path: str,
+    local_path: str,
+    *,
+    verbose: bool = False,
+) -> None:
+    """Append Markdown page(s) from a local file or stdin (`-`) onto an existing cloud `.note`."""
+    setup_logging(verbose)
+    content = _read_utf8_input(local_path)
+
+    try:
+        async with create_session() as sn:
+            info = await sn.device.query_by_path(remote_path, equipment_no="CLI")
+            if not info.entries_vo:
+                print(f"Error: File not found: {remote_path}")
+                sys.exit(1)
+
+            file_id = int(info.entries_vo.id)
+            extended_client = extended.ExtendedClient(sn.client)
+            source_label = "stdin" if local_path == "-" else local_path
+            print(f"Appending {source_label} to {remote_path}...")
+            res = await extended_client.append_notebook_pages(file_id, content)
+            dest = res.file.path if res.file is not None else remote_path
+            page_word = "page" if res.pages_added == 1 else "pages"
+            print(
+                f"✓ Appended {res.pages_added} {page_word} to {dest} "
+                f"(total: {res.total_pages} pages)"
+            )
+    except SupernoteException as err:
+        print(f"Error: {err}")
+        sys.exit(1)
+
+
+def subcommand_cloud_append(args: argparse.Namespace) -> None:
+    """Handler for cloud-append subcommand."""
+    _run_cloud(
+        args,
+        async_cloud_append(args.remote_path, args.local_path, verbose=args.verbose),
+    )
 
 
 async def async_cloud_download(
@@ -1399,6 +1441,27 @@ def add_parser(subparsers: Any) -> None:
         "-v", "--verbose", action="store_true", help="Enable verbose logging"
     )
     parser_upload.set_defaults(func=subcommand_cloud_upload)
+
+    # 'cloud append' subcommand
+    parser_append = cloud_subparsers.add_parser(
+        "append",
+        help="Append Markdown page(s) to an existing cloud .note notebook",
+        parents=[auth_subparser],
+    )
+    parser_append.add_argument(
+        "remote_path",
+        type=str,
+        help="Cloud .note file path (e.g. /NOTE/Daily.note)",
+    )
+    parser_append.add_argument(
+        "local_path",
+        type=str,
+        help="Local Markdown file path (or '-' to read UTF-8 Markdown from stdin)",
+    )
+    parser_append.add_argument(
+        "-v", "--verbose", action="store_true", help="Enable verbose logging"
+    )
+    parser_append.set_defaults(func=subcommand_cloud_append)
 
     # 'cloud download' subcommand
     parser_download = cloud_subparsers.add_parser(
