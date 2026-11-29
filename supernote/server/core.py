@@ -427,9 +427,9 @@ class ComponentLoader:
                                 component, platform, core, registrar
                             )
                 await component.async_start(core)
-                self._initialized.append(component)
                 for host in affected_hosts:
                     await host.async_finalize_platforms(core)
+                self._initialized.append(component)
                 logger.info("Component %r reconfigured and started at runtime", domain)
             except BaseException:
                 logger.debug(
@@ -438,10 +438,16 @@ class ComponentLoader:
                 )
                 if setup_succeeded:
                     await _best_effort_stop((component,), core)
-                if existing is not None:
-                    self._components[domain] = existing
-                else:
-                    self._components.pop(domain, None)
+                self._components.pop(domain, None)
+                for host in affected_hosts:
+                    try:
+                        await host.async_finalize_platforms(core)
+                    except Exception:
+                        logger.exception(
+                            "Failed to re-finalize platform host %r after %r rollback",
+                            host.domain,
+                            domain,
+                        )
                 raise
 
 

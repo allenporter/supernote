@@ -572,6 +572,20 @@ class ConfigService:
                 **current_entry.config,
                 **restored_updates,
             }
+            # Reconcile top-level `api_key`/`base_url` shortcuts with `providers[domain]`
+            # so live rotation, clearing, or switching to named providers never resurrects stale values.
+            if domain in {"openai", "gemini"}:
+                if "providers" in restored_updates:
+                    if "api_key" not in restored_updates:
+                        merged_config.pop("api_key", None)
+                    if "base_url" not in restored_updates:
+                        merged_config.pop("base_url", None)
+                elif "api_key" in restored_updates or "base_url" in restored_updates:
+                    existing_providers = merged_config.get("providers")
+                    if isinstance(existing_providers, Mapping):
+                        merged_config["providers"] = {
+                            k: v for k, v in existing_providers.items() if k != domain
+                        }
 
             field_specs = extract_component_field_specs(spec)
             allowed_keys = {f.name for f in field_specs}
@@ -609,10 +623,13 @@ class ConfigService:
                         f"Invalid configuration for component '{domain}': {err}"
                     ) from err
 
-            if domain == "ai" and "providers" in restored_updates:
-                raise InvalidInputError(
-                    "AI providers are configured on individual provider components (`openai`, `gemini`)."
-                )
+            if domain == "ai":
+                if restored_updates.get("providers"):
+                    raise InvalidInputError(
+                        "AI providers are configured on individual provider components (`openai`, `gemini`)."
+                    )
+                if not merged_config.get("providers"):
+                    merged_config.pop("providers", None)
 
             merged_config["enabled"] = is_component_enabled(spec, merged_config)
             self._validate_dependency_graph(
@@ -620,8 +637,9 @@ class ConfigService:
             )
 
             live_updated_comp: LiveConfigurable | None = None
+            reconfigured_runtime = False
+            was_running = self._loader.is_running(domain)
             if spec.runtime_configurable:
-                was_running = self._loader.is_running(domain)
                 comp_instance = load_component_from_spec(spec)
                 try:
                     await self._loader.async_reconfigure(
@@ -641,7 +659,8 @@ class ConfigService:
                     raise InvalidInputError(
                         f"Failed to reconfigure component '{domain}': {err}"
                     ) from err
-            elif merged_config["enabled"] and self._loader.is_running(domain):
+                reconfigured_runtime = True
+            elif merged_config["enabled"] and was_running:
                 existing_comp = self._loader.get(domain)
                 if isinstance(existing_comp, LiveConfigurable):
                     try:
@@ -659,7 +678,19 @@ class ConfigService:
                     self._coordination, domain, merged_config
                 )
             except Exception:
-                if live_updated_comp is not None:
+                if reconfigured_runtime:
+                    try:
+                        await self._loader.async_reconfigure(
+                            self._core,
+                            load_component_from_spec(spec),
+                            {**current_entry.config, "enabled": was_running},
+                        )
+                    except Exception:
+                        logger.exception(
+                            "Failed to roll back runtime reconfiguration for component %r after DB save error",
+                            domain,
+                        )
+                elif live_updated_comp is not None:
                     try:
                         await live_updated_comp.async_update_config(
                             self._core, current_entry.config

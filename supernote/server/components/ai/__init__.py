@@ -206,8 +206,8 @@ class AiRegistrar:
 
     def resolve_provider_type(self, config: AiComponentConfig, provider: str) -> str:
         """Resolve the backend provider type for ``provider`` from live provider components or ``config``."""
-        for p_type, names_fn in self._provider_names.items():
-            if provider in names_fn():
+        for p_type in sorted(self._provider_names):
+            if provider in self._provider_names[p_type]():
                 return p_type
         return config.provider_type(provider)
 
@@ -454,16 +454,6 @@ class AiRegistrar:
         app[SUMMARY_MODEL_KEY] = models.summary_model
         app[EMBEDDING_MODEL_KEY] = models.embedding_model
         app[TEXT_MODEL_KEY] = models.text_model
-
-    def apply_to_app(
-        self,
-        app: web.Application,
-        config: AiComponentConfig,
-    ) -> tuple[OcrModel | None, SummaryModel | None, EmbeddingModel | None]:
-        """Instantiate configured AI models and bind them onto ``app``."""
-        models = self.resolve_models(config)
-        self.bind_to_app(app, models)
-        return models.ocr_model, models.summary_model, models.embedding_model
 
 
 class AiComponent:

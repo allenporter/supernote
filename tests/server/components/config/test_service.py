@@ -1126,7 +1126,7 @@ async def test_openai_live_reconfiguration_enables_discovery_and_role_assignment
     specs = tuple(s for s in BUILTIN_COMPONENTS if s.domain in {"ai", "openai"})
     service = ConfigService(core=component_core, loader=loader, specs=specs)
 
-    # 1. Enable openai dynamically with an `ollama` endpoint (zero restart).
+    # Enable openai dynamically with an `ollama` endpoint (zero restart).
     openai_status = await service.update_component_config(
         "openai",
         {
@@ -1137,24 +1137,75 @@ async def test_openai_live_reconfiguration_enables_discovery_and_role_assignment
     assert openai_status.running is True
     assert openai_status.restart_required is False
 
-    # 2. Discovery immediately sees `ollama` and its models.
+    # Discovery immediately sees `ollama` and its models.
     discovered = await ai_comp.discover_models()
     assert len(discovered) == 1
     assert discovered[0].name == "ollama"
     assert discovered[0].provider_type == "openai"
     assert discovered[0].models == ["qwen2.5-vl:7b"]
 
-    # 3. Assigning OCR to `ollama` routes to OpenAI and binds live.
-    await service.update_component_config(
+    # Assigning OCR to `ollama` routes to OpenAI and binds live; second echoed PUT succeeds.
+    ai_updated = await service.update_component_config(
         "ai", {"ocr": {"provider": "ollama", "model": "qwen2.5-vl:7b"}}
     )
+    assert "providers" not in ai_updated.config
     ocr_model = component_core.app[OCR_MODEL_KEY]
     assert ocr_model is not None
     assert ocr_model.provider == "ollama"
     assert ocr_model.model_id == "qwen2.5-vl:7b"
 
-    # 4. Disabling `openai` live stops it, unbinds OCR, and removes it from discovery.
+    second_put = await service.update_component_config("ai", ai_updated.config)
+    assert second_put.config["ocr"]["model"] == "qwen2.5-vl:7b"
+
+    # DB save failure rolls back runtime `openai` disable and keeps OCR bound.
+    with (
+        patch(
+            "supernote.server.components.config.service.async_save_component_config",
+            side_effect=RuntimeError("db write failed"),
+        ),
+        pytest.raises(RuntimeError, match="db write failed"),
+    ):
+        await service.update_component_config("openai", {"enabled": False})
+    assert loader.is_running("openai") is True
+    assert component_core.app[OCR_MODEL_KEY] is not None
+
+    # Disabling `openai` live stops it, unbinds OCR, and removes it from discovery.
     disabled = await service.update_component_config("openai", {"enabled": False})
     assert disabled.running is False
     assert component_core.app[OCR_MODEL_KEY] is None
     assert await ai_comp.discover_models() == []
+
+
+async def test_gemini_live_api_key_rotation_redaction_and_clearing(
+    component_core: ServerCore,
+    load_components: LoadComponents,
+) -> None:
+    """`PUT` on `gemini` rotates top-level `api_key`, preserves redacted `'***'`, and clears cleanly."""
+    loader = await load_components("ai")
+    specs = tuple(s for s in BUILTIN_COMPONENTS if s.domain in {"ai", "gemini"})
+    service = ConfigService(core=component_core, loader=loader, specs=specs)
+
+    created = await service.update_component_config(
+        "gemini", {"enabled": True, "api_key": "sk-old"}
+    )
+    assert created.running is True
+    assert created.config["api_key"] == "***"
+    assert (await service.resolve_all())["gemini"].config["providers"]["gemini"][
+        "api_key"
+    ] == "sk-old"
+
+    # Rotating `api_key` updates `providers["gemini"].api_key` instead of keeping `sk-old`.
+    await service.update_component_config("gemini", {"api_key": "sk-new"})
+    resolved = (await service.resolve_all())["gemini"].config
+    assert resolved["api_key"] == "sk-new"
+    assert resolved["providers"]["gemini"]["api_key"] == "sk-new"
+
+    # Echoing redacted `'***'` preserves `sk-new`.
+    await service.update_component_config("gemini", {"enabled": True, "api_key": "***"})
+    assert (await service.resolve_all())["gemini"].config["api_key"] == "sk-new"
+
+    # Clearing `api_key` to `None` removes the old key instead of resurrecting it.
+    await service.update_component_config("gemini", {"api_key": None})
+    cleared = (await service.resolve_all())["gemini"].config
+    assert "api_key" not in cleared
+    assert "gemini" not in cleared.get("providers", {})
