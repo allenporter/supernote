@@ -142,7 +142,9 @@ export default {
         };
 
         onMounted(() => {
-            window.addEventListener('supernote:task-sync', invalidateTaskCache);
+            if (typeof window !== 'undefined') {
+                window.addEventListener('supernote:task-sync', invalidateTaskCache);
+            }
             if (query.value.trim()) {
                 handleSearch(true);
             }
@@ -154,7 +156,9 @@ export default {
         });
 
         onUnmounted(() => {
-            window.removeEventListener('supernote:task-sync', invalidateTaskCache);
+            if (typeof window !== 'undefined') {
+                window.removeEventListener('supernote:task-sync', invalidateTaskCache);
+            }
             if (searchTimeout) clearTimeout(searchTimeout);
         });
 
@@ -189,72 +193,73 @@ export default {
             </div>
 
             <!-- Results Content Area -->
-            <div class="p-4 overflow-y-auto space-y-4 flex-1">
+            <div class="p-3 overflow-y-auto space-y-4 flex-1">
                 <!-- Initial Prompt State -->
-                <div v-if="!query.trim() && !isSearching" class="py-8 text-center text-stone-500 text-xs">
-                    Type to search across #keywords, handwritten notebook transcripts, filenames, and tasks.
+                <div v-if="!query.trim() && !isSearching" class="py-10 text-center text-stone-500 text-xs">
+                    Search across #keywords, handwritten notebook transcripts, filenames, and tasks.
                 </div>
 
                 <!-- Searching Indicator -->
-                <div v-if="isSearching" class="py-8 text-center text-stone-500 text-xs">
+                <div v-if="isSearching" class="py-10 text-center text-stone-500 text-xs">
                     <div class="animate-spin rounded-full h-5 w-5 border-2 border-stone-300 border-t-slate-900 mx-auto mb-2"></div>
-                    Searching notebooks, files, and tasks...
+                    Searching...
                 </div>
 
                 <!-- Matching Tasks -->
-                <div v-if="!isSearching && taskResults.length > 0" class="space-y-1.5">
-                    <div class="text-[11px] font-bold text-stone-500 uppercase tracking-wider px-1">
-                        Matching Tasks
+                <div v-if="!isSearching && taskResults.length > 0" class="space-y-0.5">
+                    <div class="text-[11px] font-semibold text-stone-500 uppercase tracking-wider px-2.5 pb-1">
+                        Tasks
                     </div>
                     <button type="button" v-for="t in taskResults" :key="t.id" @click="handleSelectTaskItem(t)"
-                        class="w-full text-left p-2.5 bg-stone-50 hover:bg-stone-100 rounded-xl border border-stone-200/80 cursor-pointer transition-all flex items-center justify-between gap-3">
-                        <div class="min-w-0">
-                            <p class="font-semibold text-slate-900 text-xs truncate">{{ t.title }}</p>
-                            <p v-if="t.detail" class="text-[10px] text-stone-500 mt-0.5 truncate">{{ t.detail }}</p>
+                        class="w-full text-left px-2.5 py-2 rounded-xl hover:bg-stone-100/80 focus-visible:bg-stone-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-slate-900 cursor-pointer transition-colors flex items-start gap-2.5">
+                        <svg aria-hidden="true" class="w-4 h-4 text-stone-400 shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"></path>
+                        </svg>
+                        <div class="min-w-0 flex-1">
+                            <p class="font-medium text-slate-900 text-xs truncate">{{ t.title }}</p>
+                            <p v-if="t.detail" class="text-[11px] text-stone-500 mt-0.5 truncate">{{ t.detail }}</p>
                         </div>
-                        <span class="text-[10px] font-mono bg-emerald-50 border border-emerald-200 text-emerald-700 font-semibold px-2 py-0.5 rounded-md shrink-0">Task</span>
                     </button>
                 </div>
 
                 <!-- Notebook Content Results -->
-                <div v-if="!isSearching && semanticResults.length > 0" class="space-y-1.5">
-                    <div class="text-[11px] font-bold text-stone-500 uppercase tracking-wider px-1">
+                <div v-if="!isSearching && semanticResults.length > 0" class="space-y-0.5">
+                    <div class="text-[11px] font-semibold text-stone-500 uppercase tracking-wider px-2.5 pb-1">
                         Notebook Content
                     </div>
                     <button type="button" v-for="res in semanticResults" :key="res.key"
                         @click="handleSelect({ id: res.fileId, name: res.fileName, isDirectory: false, extension: res.extension, pageIndex: res.pageIndex })"
-                        class="w-full text-left p-2.5 bg-stone-50 hover:bg-stone-100 rounded-xl border border-stone-200/80 cursor-pointer transition-all">
-                        <div class="flex items-center justify-between gap-2">
-                            <div class="flex items-center gap-2 min-w-0">
+                        class="w-full text-left px-2.5 py-2 rounded-xl hover:bg-stone-100/80 focus-visible:bg-stone-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-slate-900 cursor-pointer transition-colors">
+                        <div class="flex items-baseline justify-between gap-2">
+                            <div class="flex items-baseline gap-1.5 min-w-0">
                                 <span class="font-semibold text-slate-900 text-xs truncate">{{ res.fileName }}</span>
-                                <span class="px-1.5 py-0.5 rounded bg-slate-900 text-white text-[10px] font-mono font-semibold shrink-0 tabular-nums">
-                                    Page {{ res.pageNumber }}
+                                <span class="text-[11px] text-stone-500 font-mono shrink-0 tabular-nums">
+                                    · Page {{ res.pageNumber }}
                                 </span>
-                                <span v-if="res.date" class="text-[10px] text-stone-500 font-mono shrink-0 tabular-nums">{{ res.date }}</span>
                             </div>
-                            <span class="text-[10px] text-stone-500 font-mono shrink-0 tabular-nums"><span class="hidden sm:inline">Match: </span>{{ res.matchPercent }}%</span>
+                            <span v-if="res.date" class="text-[11px] text-stone-500 font-mono shrink-0 tabular-nums">{{ res.date }}</span>
                         </div>
-                        <p v-if="res.textPreview" class="text-[11px] text-stone-600 mt-1 line-clamp-2">{{ res.textPreview }}</p>
+                        <p v-if="res.textPreview" class="text-xs text-stone-600 mt-1 line-clamp-2 leading-relaxed">{{ res.textPreview }}</p>
                     </button>
                 </div>
 
                 <!-- Keyword File Matches -->
-                <div v-if="!isSearching && results.length > 0" class="space-y-1.5">
-                    <div class="text-[11px] font-bold text-stone-500 uppercase tracking-wider px-1">
+                <div v-if="!isSearching && results.length > 0" class="space-y-0.5">
+                    <div class="text-[11px] font-semibold text-stone-500 uppercase tracking-wider px-2.5 pb-1">
                         Files &amp; Folders
                     </div>
                     <button type="button" v-for="item in results" :key="item.id" @click="handleSelect(item)"
-                        class="w-full text-left p-2.5 bg-stone-50 hover:bg-stone-100 rounded-xl border border-stone-200/80 cursor-pointer transition-all flex items-center justify-between gap-3">
-                        <div class="min-w-0 flex items-center gap-2.5">
-                            <span class="px-1.5 py-0.5 rounded bg-stone-200/70 text-stone-700 text-[10px] font-mono font-semibold uppercase shrink-0">
-                                {{ item.isDirectory ? 'DIR' : (item.extension || 'FILE') }}
-                            </span>
-                            <div class="min-w-0">
-                                <p class="font-semibold text-slate-900 text-xs truncate">{{ item.name }}</p>
-                                <p class="text-[10px] text-stone-500 font-mono mt-0.5 truncate">{{ item.path }}</p>
-                            </div>
+                        class="w-full text-left px-2.5 py-2 rounded-xl hover:bg-stone-100/80 focus-visible:bg-stone-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-slate-900 cursor-pointer transition-colors flex items-center gap-2.5">
+                        <svg v-if="item.isDirectory" aria-hidden="true" class="w-4 h-4 text-amber-500 shrink-0" fill="currentColor" viewBox="0 0 20 20">
+                            <path d="M2 6a2 2 0 012-2h5l2 2h5a2 2 0 012 2v6a2 2 0 01-2 2H4a2 2 0 01-2-2V6z"></path>
+                        </svg>
+                        <svg v-else aria-hidden="true" class="w-4 h-4 text-stone-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z"></path>
+                        </svg>
+                        <div class="min-w-0 flex-1">
+                            <p class="font-medium text-slate-900 text-xs truncate">{{ item.name }}</p>
+                            <p class="text-[11px] text-stone-500 font-mono truncate">{{ item.path }}</p>
                         </div>
-                        <span class="text-xs text-stone-500 shrink-0">Open →</span>
                     </button>
                 </div>
 
