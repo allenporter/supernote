@@ -10,6 +10,7 @@ import {
 import { isComponentRunning, loadServerFeatures } from '../composables/useServerFeatures.js';
 import { showToast } from '../composables/useToast.js';
 import { formatSize, formatSystemTimestamp, getErrorMessage } from '../utils/format.js';
+import AiModelConfigCard from './AiModelConfigCard.js';
 
 /** @type {Record<string, string>} */
 const COMPONENT_SOURCE_LABELS = {
@@ -70,6 +71,7 @@ const STAGE_ORDER = [
 
 export default {
     name: 'SystemPanel',
+    components: { AiModelConfigCard },
     emits: ['open-file'],
     template: `
         <div class="space-y-6">
@@ -155,9 +157,9 @@ export default {
             </section>
 
             <!-- 3. Storage Quota & AI Pipeline Capabilities -->
-            <div class="grid grid-cols-1 md:grid-cols-12 gap-4">
+            <div class="space-y-4">
                 <!-- Storage Quota -->
-                <div :class="aiEnabled ? 'md:col-span-5' : 'md:col-span-12'" class="bg-stone-50/80 border border-stone-200/80 p-4 rounded-xl flex flex-col justify-between">
+                <div class="bg-stone-50/80 border border-stone-200/80 p-4 rounded-xl flex flex-col justify-between">
                     <div class="flex items-center justify-between mb-3">
                         <span class="text-xs font-bold uppercase tracking-wider text-stone-500">Storage Usage</span>
                         <span v-if="capacity" class="text-xs font-mono font-semibold text-slate-700 tabular-nums">
@@ -176,47 +178,13 @@ export default {
                     <div v-else class="animate-pulse bg-stone-200 h-10 rounded-lg"></div>
                 </div>
 
-                <!-- AI Pipeline Status -->
-                <div v-if="aiEnabled" class="md:col-span-7 bg-stone-50/80 border border-stone-200/80 p-4 rounded-xl flex flex-col justify-between">
-                    <div class="flex items-center justify-between mb-3">
-                        <span class="text-xs font-bold uppercase tracking-wider text-stone-500">AI Processing Pipeline</span>
-                        <span v-if="aiStatus"
-                            :class="aiStatus.ocrEnabled || aiStatus.summaryEnabled || aiStatus.vectorSearchEnabled ? 'text-emerald-700 bg-emerald-50 border-emerald-200' : 'text-stone-600 bg-stone-100 border-stone-200'"
-                            class="px-2 py-0.5 text-[10px] font-mono font-semibold rounded-md border">
-                            {{ aiStatus.ocrEnabled || aiStatus.summaryEnabled || aiStatus.vectorSearchEnabled ? 'Active' : 'Standby' }}
-                        </span>
-                    </div>
-                    <div v-if="aiStatus" class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
-                        <div class="bg-white p-2.5 rounded-lg border border-stone-200/80 flex flex-col gap-1">
-                            <div class="flex items-center justify-between">
-                                <span class="font-semibold text-slate-700">OCR</span>
-                                <span class="w-2 h-2 rounded-full" :class="aiStatus.ocrEnabled ? 'bg-emerald-500' : 'bg-stone-300'"></span>
-                            </div>
-                            <span class="text-[11px] font-mono truncate" :class="aiStatus.ocrEnabled ? 'text-emerald-700' : 'text-stone-500'">
-                                {{ aiStatus.ocrEnabled ? (aiStatus.ocrModel || aiStatus.model || 'Enabled') : 'Disabled' }}
-                            </span>
-                        </div>
-                        <div class="bg-white p-2.5 rounded-lg border border-stone-200/80 flex flex-col gap-1">
-                            <div class="flex items-center justify-between">
-                                <span class="font-semibold text-slate-700">Summaries</span>
-                                <span class="w-2 h-2 rounded-full" :class="aiStatus.summaryEnabled ? 'bg-emerald-500' : 'bg-stone-300'"></span>
-                            </div>
-                            <span class="text-[11px] font-mono truncate" :class="aiStatus.summaryEnabled ? 'text-emerald-700' : 'text-stone-500'">
-                                {{ aiStatus.summaryEnabled ? (aiStatus.summaryModel || 'Enabled') : 'Disabled' }}
-                            </span>
-                        </div>
-                        <div class="bg-white p-2.5 rounded-lg border border-stone-200/80 flex flex-col gap-1">
-                            <div class="flex items-center justify-between">
-                                <span class="font-semibold text-slate-700">Vector Search</span>
-                                <span class="w-2 h-2 rounded-full" :class="aiStatus.vectorSearchEnabled ? 'bg-emerald-500' : 'bg-stone-300'"></span>
-                            </div>
-                            <span class="text-[11px] font-mono truncate" :class="aiStatus.vectorSearchEnabled ? 'text-emerald-700' : 'text-stone-500'">
-                                {{ aiStatus.vectorSearchEnabled ? (aiStatus.embeddingModel || 'Enabled') : 'Disabled' }}
-                            </span>
-                        </div>
-                    </div>
-                    <div v-else class="animate-pulse bg-stone-200 h-12 rounded-lg"></div>
-                </div>
+                <!-- AI Pipeline Status & Admin Role Configuration -->
+                <AiModelConfigCard
+                    v-if="aiEnabled"
+                    :ai-status="aiStatus"
+                    :ai-component="aiComponent"
+                    @updated="handleAiConfigUpdated"
+                />
             </div>
 
             <!-- 3b. Server Components (Admin Only, Status, Provenance & Enable/Disable) -->
@@ -714,6 +682,21 @@ export default {
             () => systemComponents.value.filter((c) => c.running).length,
         );
 
+        const aiComponent = computed(
+            () => systemComponents.value.find((c) => c.domain === 'ai') || null,
+        );
+
+        /**
+         * Refresh AI status and component list after saving AI role configuration.
+         * @param {SystemComponentStatus} updated
+         */
+        const handleAiConfigUpdated = async (updated) => {
+            systemComponents.value = systemComponents.value.map((c) =>
+                c.domain === updated.domain ? updated : c,
+            );
+            aiStatus.value = await fetchAiStatus();
+        };
+
         /**
          * @param {ComponentConfigSource | string} source
          */
@@ -872,6 +855,7 @@ export default {
             queueBadgeClass,
             capacity,
             aiStatus,
+            aiComponent,
             systemComponents,
             savingComponentDomain,
             activeComponentCount,
@@ -879,6 +863,7 @@ export default {
             formatSize,
             formatSystemTimestamp,
             loadData,
+            handleAiConfigUpdated,
             handleRetryFailed,
             formatComponentSource,
             componentSourceClass,

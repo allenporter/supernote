@@ -442,7 +442,17 @@ interface AiStatus {
     summaryModel: string | null;
     vectorSearchEnabled: boolean;
     embeddingModel: string | null;
+    textEnabled: boolean;
+    textModel: string | null;
     model: string | null;
+}
+
+interface AiProviderModels {
+    name: string;
+    providerType: string;
+    capabilities: string[];
+    models: string[];
+    error: string | null;
 }
 
 type ComponentConfigSource = 'env' | 'yaml' | 'database' | 'default';

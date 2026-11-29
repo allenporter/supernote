@@ -193,6 +193,15 @@ ai:
 
 See the [Configuration Reference](../reference/configuration.md) for all `ai` settings and environment variables.
 
+## Runtime model role configuration (Admin Web UI)
+
+Once one or more providers are connected (for example via `SUPERNOTE_GEMINI_API_KEY`, `gemini_api_key`, or `ai.providers` in `config/config.yaml`), administrators can assign or change models for all four pipeline roles (**OCR**, **Summaries**, **Vector Search**, and **Text / Wiki**) live in **System → AI Processing Pipeline → Configure**:
+
+- **Live updates**: Role changes take effect immediately without restarting the server and persist in SQLite.
+- **Model discovery**: The editor queries configured providers via `GET /api/extended/ai/models` (also available via `supernote cloud ai models`) to populate model suggestions, with free-text entry as a fallback.
+- **Static overrides**: Configuring providers or API keys never locks role editing in the UI. However, if you explicitly set AI roles (`ai.ocr`, `ai.summary`, `ai.embedding`, `ai.text`) in `config/config.yaml` or via legacy `SUPERNOTE_GEMINI_*_MODEL` environment variables, the `ai` section becomes read-only (`YAML`/`ENV`) until those static role overrides are removed.
+- **Providers & API keys**: Adding new providers or rotating API keys is currently managed in `config/config.yaml` or environment variables (runtime provider and API key management in the Web UI is planned as a future enhancement).
+
 ## Next steps
 
 - Learn how handwriting transcription, diagrams, and Bullet Journal symbols work in [OCR & Multimodal](./ocr_and_multimodal.md).
