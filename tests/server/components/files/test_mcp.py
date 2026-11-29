@@ -698,3 +698,33 @@ async def test_files_mcp_upload_document_rendered_handles_conflict_and_bad_forma
         )
         assert bad_fmt["success"] is False
         assert bad_fmt["errorCode"] == ErrorCode.BAD_REQUEST
+
+
+async def test_files_mcp_upload_document_rendered_note(
+    client: Any,
+    mcp_url: str,
+    auth_headers: dict[str, str],
+    test_users: list[str],
+) -> None:
+    """`upload_document` with `format='note'` creates an editable `.note` notebook."""
+    file_service = client.app[FILE_SERVICE_KEY]
+    await file_service.create_directory(test_users[0], "/NOTE")
+
+    async with mcp_session(mcp_url, auth_headers) as session:
+        res = await call_mcp_tool(
+            session,
+            "upload_document",
+            {
+                "title": "Daily Focus",
+                "content": "- [ ] Review architecture #roadmap\n- [ ] Test on Nomad\n",
+                "directory_path": "/NOTE",
+                "format": "note",
+            },
+        )
+
+    assert res["success"] is True
+    assert res["format"] == "note"
+    assert res["media_type"] == "application/octet-stream"
+    assert res["file"]["name"] == "Daily Focus.note"
+    assert res["file"]["path"] == "/NOTE/Daily Focus.note"
+    assert res["file"]["size"] > 0

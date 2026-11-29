@@ -100,7 +100,7 @@ All tools scope queries strictly to the authenticated user's account.
 | Tool | Purpose | Key arguments |
 | :--- | :--- | :--- |
 | `list_files` | Browse files and folders across your Supernote cloud storage. | `path="/"`, `recursive=False` |
-| `upload_document` | Upload UTF-8 text or Markdown into a cloud folder — either verbatim (`format="raw"`) or rendered into an e-ink `.epub` or A5 `.pdf` (`format="epub"` / `"pdf"`). | `content`, `directory_path="/INBOX"`, `file_name`, `format="raw"`, `title`, `author`, `overwrite=False` |
+| `upload_document` | Upload UTF-8 text or Markdown into a cloud folder — either verbatim (`format="raw"`) or rendered into an e-ink `.epub`, A5 `.pdf`, or editable `.note` notebook (`format="epub"` / `"pdf"` / `"note"`). | `content`, `directory_path="/INBOX"`, `file_name`, `format="raw"`, `title`, `author`, `overwrite=False` |
 | `upload_from_url` | Download a public `https://` document URL (such as an arXiv PDF, up to 25 MiB) directly into `/INBOX` or another cloud folder and sync it to your tablet. | `url`, `directory_path="/INBOX"`, `file_name`, `overwrite=False` |
 | `create_upload_url` | Mint a short-lived, single-use HTTP `PUT` URL for streaming raw binary files (such as PDFs) without passing base64 through tool arguments. | `directory_path`, `file_name`, `expected_md5`, `expected_size`, `overwrite=False` |
 | `create_folder` | Create a new folder path in your cloud storage (including missing parent directories). | `path` |

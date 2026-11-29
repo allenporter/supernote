@@ -425,3 +425,28 @@ async def test_http_upload_document_rejects_bad_format_and_unauthenticated(
     assert bad_fmt.status == 400
     bad_json = await bad_fmt.json()
     assert bad_json["errorCode"] == ErrorCode.BAD_REQUEST
+
+
+async def test_http_upload_document_note_format(
+    client: Any,
+    auth_headers: dict[str, str],
+) -> None:
+    """`POST /api/extended/files/upload` with `format='note'` commits a `.note` file."""
+    resp = await client.post(
+        "/api/extended/files/upload",
+        headers=auth_headers,
+        json={
+            "title": "Field Notes",
+            "content": "# Field Notes\n\n- Observation one\n",
+            "format": "note",
+        },
+    )
+
+    assert resp.status == 200
+    payload = await resp.json()
+    assert payload["success"] is True
+    assert payload["format"] == "note"
+    assert payload["media_type"] == "application/octet-stream"
+    assert payload["file"]["name"] == "Field Notes.note"
+    assert payload["file"]["path"] == "/INBOX/Field Notes.note"
+    assert payload["file"]["size"] > 0

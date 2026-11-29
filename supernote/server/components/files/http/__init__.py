@@ -11,7 +11,7 @@ Exposes HTTP endpoints for cloud file management:
   files (such as PDFs) directly over HTTP without passing file bytes through
   MCP tool arguments.
 - Single-call text/Markdown document upload (`POST /api/extended/files/upload`),
-  saving UTF-8 verbatim (`format="raw"`) or rendered to e-ink `.epub`/`.pdf`.
+  saving UTF-8 verbatim (`format="raw"`) or rendered to e-ink `.epub`/`.pdf`/`.note`.
 """
 
 from __future__ import annotations
@@ -68,13 +68,13 @@ class UploadDocumentRequestDTO(DataClassJSONMixin):
     """Target VFS folder path (default: `"/INBOX"`)."""
 
     file_name: str | None = None
-    """Target filename; required for `format="raw"`, optional for `epub`/`pdf`."""
+    """Target filename; required for `format="raw"`, optional for `epub`/`pdf`/`note`."""
 
     format: str = "raw"
-    """Output format: `"raw"` (default), `"epub"`, or `"pdf"`."""
+    """Output format: `"raw"` (default), `"epub"`, `"pdf"`, or `"note"`."""
 
     title: str | None = None
-    """Document title for `epub`/`pdf` metadata, heading, and default filename."""
+    """Document title for `epub`/`pdf`/`note` heading, metadata, and default filename."""
 
     author: str | None = None
     """Optional author metadata embedded in rendered `epub`/`pdf` documents."""

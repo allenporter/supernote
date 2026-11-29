@@ -8,10 +8,12 @@ import zipfile
 
 import pytest
 
+from supernote.notebook import load as load_notebook
 from supernote.server.components.files.builder import (
     DocumentFormat,
     build_document,
     build_epub,
+    build_note,
     build_pdf,
     sanitize_filename,
 )
@@ -116,7 +118,7 @@ def test_build_pdf_produces_valid_pdf_document() -> None:
     assert len(pdf_bytes) > 1000
 
 
-def test_build_document_dispatches_epub_and_pdf() -> None:
+def test_build_document_dispatches_epub_pdf_and_note() -> None:
     """`build_document` returns `BuiltDocument` with matching filename and MIME type."""
     epub_doc = build_document("Daily Brief", "# Hi\n\nBody.", fmt=DocumentFormat.EPUB)
     assert epub_doc.file_name == "Daily Brief.epub"
@@ -127,6 +129,25 @@ def test_build_document_dispatches_epub_and_pdf() -> None:
     assert pdf_doc.file_name == "Daily Brief.pdf"
     assert pdf_doc.media_type == "application/pdf"
     assert pdf_doc.content.startswith(b"%PDF-")
+
+    note_doc = build_document("Daily Brief", "# Hi\n\nBody.", fmt=DocumentFormat.NOTE)
+    assert note_doc.file_name == "Daily Brief.note"
+    assert note_doc.media_type == "application/octet-stream"
+    notebook = load_notebook(io.BytesIO(note_doc.content))
+    assert notebook.total_pages >= 1
+
+
+def test_build_note_produces_parseable_notebook_with_toc_and_title_fallback() -> None:
+    """`build_note` renders a valid `.note` archive, adding `# title` only when no leading heading exists."""
+    plain_bytes = build_note("Meeting Plan", "- Review roadmap #q4\n- Ship API\n")
+    plain_nb = load_notebook(io.BytesIO(plain_bytes))
+    assert plain_nb.total_pages >= 1
+    assert plain_nb.titles
+
+    headed_bytes = build_note("Ignored Title", "# Existing Heading\n\nBody text.\n")
+    headed_nb = load_notebook(io.BytesIO(headed_bytes))
+    assert headed_nb.total_pages >= 1
+    assert len(headed_nb.titles) == 1
 
 
 def test_builders_strip_illegal_xml_control_characters() -> None:

@@ -8,8 +8,8 @@ tablets stay in sync automatically.
 Three upload tools are provided:
 
 - `upload_document`: single-call upload for UTF-8 text/Markdown, either verbatim
-  (`format="raw"`) or rendered into an e-ink `.epub` or A5 `.pdf`
-  (`format="epub"` / `"pdf"`).
+  (`format="raw"`) or rendered into an e-ink `.epub`, A5 `.pdf`, or editable
+  Supernote `.note` notebook (`format="epub"` / `"pdf"` / `"note"`).
 - `upload_from_url`: server-side fetch of a public `https://` document URL
   (such as an arXiv PDF) directly into `/INBOX` or another cloud folder.
 - `create_upload_url`: mints a short-lived, single-use `UrlSigner`-signed HTTP
@@ -167,19 +167,21 @@ async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
         cause_seq: str | None = None,
         reason: str | None = None,
     ) -> dict[str, Any]:
-        """Upload text or Markdown to Supernote cloud storage (verbatim or rendered to e-ink EPUB/PDF).
+        """Upload text or Markdown to Supernote cloud storage (verbatim or rendered to EPUB/PDF/note).
 
         For binary files already on disk, use `create_upload_url`; for public
         PDF/EPUB URLs (such as arXiv), use `upload_from_url`.
 
         Args:
-            content: UTF-8 text or Markdown content (up to 10 MiB raw, 2 MiB for EPUB/PDF).
-            directory_path: Target folder path (default: `"/INBOX"`, e.g. `"/DOCUMENT"`).
+            content: UTF-8 text or Markdown content (up to 10 MiB raw, 2 MiB for EPUB/PDF,
+                256 KiB for `.note`).
+            directory_path: Target folder path (default: `"/INBOX"`, e.g. `"/DOCUMENT"`, `"/NOTE"`).
             file_name: Target filename without path separators. Required for `format="raw"`;
-                optional for `format="epub"` / `"pdf"` (derived from `title` when omitted).
+                optional for `format="epub"` / `"pdf"` / `"note"` (derived from `title` when omitted).
             format: `"raw"` (default, saves UTF-8 verbatim), `"epub"` (reflowable e-ink EPUB),
-                or `"pdf"` (A5 e-ink PDF).
-            title: Document title for `epub`/`pdf` metadata, heading, and default filename.
+                `"pdf"` (A5 e-ink PDF), or `"note"` (editable Supernote `.note` notebook with
+                template on `BGLAYER` so you can handwrite on `MAINLAYER`).
+            title: Document title for `epub`/`pdf`/`note` heading, metadata, and default filename.
             author: Optional author metadata embedded in rendered `epub`/`pdf` documents.
             overwrite: Replace an existing file with the same name when True (default: False).
             cause_seq: Optional causal domain event sequence ID for provenance tracking.

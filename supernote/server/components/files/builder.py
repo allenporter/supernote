@@ -1,13 +1,17 @@
-"""Pure-Python e-ink document builder converting Markdown to EPUB 3 and PDF.
+"""Pure-Python e-ink document builder converting Markdown to EPUB 3, PDF, and `.note`.
 
-Generates distraction-free, e-ink-friendly `.epub` and `.pdf` documents from
-Markdown without requiring native browser or LaTeX dependencies:
+Generates distraction-free, e-ink-friendly `.epub`, `.pdf`, and `.note` documents
+from Markdown without requiring native browser or LaTeX dependencies:
 
 - **EPUB 3** (`build_epub`): packages well-formed XHTML, an e-ink stylesheet,
   and an auto-generated heading table of contents (`nav.xhtml`) into a valid
   EPUB 3 archive using stdlib `zipfile`.
 - **PDF** (`build_pdf`): walks the same normalized XHTML tree and renders
   paginated flowables with `reportlab` sized for e-ink tablets.
+- **Supernote `.note`** (`build_note`): renders Markdown onto a `BGLAYER`
+  stationery template via `supernote.notebook.author.create_notebook` with
+  automatic heading TOC entries and `#keyword` extraction, leaving `MAINLAYER`
+  blank for freehand stylus annotation on the tablet.
 """
 
 from __future__ import annotations
@@ -39,17 +43,23 @@ from reportlab.platypus import (
     TableStyle,
 )
 
+from supernote.notebook.author import create_notebook
+from supernote.notebook.renderer import BackgroundStyle, RenderStyle
+
 __all__ = [
     "BuiltDocument",
     "DocumentFormat",
     "build_document",
     "build_epub",
+    "build_note",
     "build_pdf",
     "sanitize_filename",
 ]
 
 _EPUB_MEDIA_TYPE = "application/epub+zip"
 _PDF_MEDIA_TYPE = "application/pdf"
+_NOTE_MEDIA_TYPE = "application/octet-stream"
+_LEADING_HEADING_RE = re.compile(r"^\s*#{1,6}[ \t]+\S")
 _PDF_MARGIN = 14 * mm
 _PDF_CONTENT_WIDTH = A5[0] - (2 * _PDF_MARGIN)
 _PDF_MAX_CODE_LINE_CHARS = 65
@@ -153,6 +163,7 @@ class DocumentFormat(StrEnum):
 
     EPUB = "epub"
     PDF = "pdf"
+    NOTE = "note"
 
 
 @dataclass(frozen=True)
@@ -160,13 +171,13 @@ class BuiltDocument:
     """Rendered document bytes paired with a sanitized filename and MIME type."""
 
     content: bytes
-    """Raw binary bytes of the generated `.epub` or `.pdf` document."""
+    """Raw binary bytes of the generated `.epub`, `.pdf`, or `.note` document."""
 
     file_name: str
     """Sanitized single-segment filename including extension (e.g. `Brief.epub`)."""
 
     media_type: str
-    """MIME media type (`application/epub+zip` or `application/pdf`)."""
+    """MIME media type (`application/epub+zip`, `application/pdf`, or `application/octet-stream`)."""
 
 
 def _strip_xml_illegal_chars(text: str) -> str:
@@ -638,6 +649,30 @@ def build_pdf(title: str, markdown: str, *, author: str | None = None) -> bytes:
     return buf.getvalue()
 
 
+def build_note(title: str, markdown: str) -> bytes:
+    """Build an editable Supernote `.note` notebook from Markdown text.
+
+    Renders Markdown onto `BGLAYER` (`style="stylized"`) with automatic TOC
+    entries and `#keyword` extraction so the user can handwrite directly on
+    `MAINLAYER` on their tablet. Prepends `# {title}` when `markdown` does not
+    already start with a Markdown heading.
+    """
+    doc_title, _ = _normalize_metadata(title, None)
+    heading_title = _WHITESPACE_RE.sub(" ", doc_title)
+    cleaned_markdown = _strip_xml_illegal_chars(markdown)
+    if _LEADING_HEADING_RE.match(cleaned_markdown):
+        body = cleaned_markdown
+    else:
+        body = f"# {heading_title}\n\n{cleaned_markdown}"
+    return create_notebook(
+        body,
+        style=RenderStyle.STYLIZED,
+        background=BackgroundStyle.WHITE,
+        auto_toc=True,
+        extract_keywords=True,
+    )
+
+
 def build_document(
     title: str,
     markdown: str,
@@ -645,7 +680,7 @@ def build_document(
     fmt: DocumentFormat = DocumentFormat.EPUB,
     author: str | None = None,
 ) -> BuiltDocument:
-    """Render Markdown into an e-ink-formatted `.epub` or `.pdf` `BuiltDocument`."""
+    """Render Markdown into an e-ink-formatted `.epub`, `.pdf`, or `.note` `BuiltDocument`."""
     if fmt == DocumentFormat.EPUB:
         return BuiltDocument(
             content=build_epub(title, markdown, author=author),
@@ -657,5 +692,11 @@ def build_document(
             content=build_pdf(title, markdown, author=author),
             file_name=sanitize_filename(title, "pdf"),
             media_type=_PDF_MEDIA_TYPE,
+        )
+    if fmt == DocumentFormat.NOTE:
+        return BuiltDocument(
+            content=build_note(title, markdown),
+            file_name=sanitize_filename(title, "note"),
+            media_type=_NOTE_MEDIA_TYPE,
         )
     raise ValueError(f"Unsupported document format: {fmt!r}")
