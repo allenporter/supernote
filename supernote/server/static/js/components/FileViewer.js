@@ -24,6 +24,7 @@ import {
     resolveFileExt,
 } from './viewer/noteMeta.js';
 import ViewerMediaPreview from './viewer/ViewerMediaPreview.js';
+import ViewerOutlineList from './viewer/ViewerOutlineList.js';
 import ViewerSidePanel from './viewer/ViewerSidePanel.js';
 import ViewerToolbar from './viewer/ViewerToolbar.js';
 
@@ -32,9 +33,15 @@ export default {
     components: {
         ViewerToolbar,
         ViewerMediaPreview,
+        ViewerOutlineList,
         ViewerSidePanel,
     },
-    props: ['file', 'initialPage', 'pageJumpSeq'],
+    props: {
+        file: { type: Object, default: null },
+        initialPage: { type: Number, default: null },
+        pageJumpSeq: { type: Number, default: 0 },
+        parentFolderName: { type: String, default: 'Files' },
+    },
     emits: ['close', 'page-change', 'open-file', 'search'],
     /**
      * @param {Record<string, any>} props
@@ -57,6 +64,7 @@ export default {
         const transcriptEnabled = computed(() => isComponentRunning('transcript'));
         const summariesEnabled = computed(() => isComponentRunning('summary'));
         const previewsEnabled = computed(() => isComponentRunning('conversion'));
+        const isOutlineOpen = ref(true);
         const isMobileSidePanelOpen = ref(false);
         /** @type {import('vue').Ref<TranscriptPage[]>} */
         const transcriptPages = ref([]);
@@ -167,7 +175,7 @@ export default {
             const date = meta?.date || transcriptByIndex.value.get(pageIdx)?.date || null;
             const styleLabel = formatPageStyle(meta?.style);
             const parts = [date, styleLabel].filter(Boolean);
-            return parts.length > 0 ? parts.join(' · ') : 'Supernote Canvas';
+            return parts.join(' · ');
         };
 
         const displayTranscriptPages = computed(() =>
@@ -182,6 +190,7 @@ export default {
         const outlineItems = computed(() =>
             buildOutlineItems(noteMetadata.value, titleTranscripts.value),
         );
+        const hasOutline = computed(() => outlineItems.value.length > 0);
 
         /**
          * @param {number} pageIndex
@@ -430,7 +439,9 @@ export default {
                         activeRightTab.value = 'insights';
                     } else if (
                         displayTranscriptPages.value.length === 0 &&
-                        outlineItems.value.length > 0
+                        outlineItems.value.length > 0 &&
+                        typeof window !== 'undefined' &&
+                        window.innerWidth < 1024
                     ) {
                         activeRightTab.value = 'outline';
                     } else {
@@ -603,6 +614,8 @@ export default {
             transcriptEnabled,
             summariesEnabled,
             previewsEnabled,
+            isOutlineOpen,
+            hasOutline,
             isMobileSidePanelOpen,
             transcriptPages,
             displayTranscriptPages,
@@ -626,18 +639,22 @@ export default {
         };
     },
     template: `
-    <div class="bg-white h-[calc(100vh-8.5rem)] min-h-[480px] sm:min-h-[560px] rounded-2xl border border-stone-200/90 shadow-sm flex flex-col overflow-hidden relative animate-fade-in">
+    <div class="bg-white h-[calc(100vh-6.25rem)] min-h-[480px] sm:min-h-[560px] rounded-2xl border border-stone-200/90 shadow-sm flex flex-col overflow-hidden relative animate-fade-in">
         <ViewerToolbar
             :file="file"
             :file-ext="fileExt"
             :file-category="fileCategory"
+            :parent-folder-name="parentFolderName"
             :equipment="noteMetadata?.equipment || null"
+            :ai-model="aiStatus?.ocrEnabled ? (aiStatus?.model || null) : null"
             :page-count="pages.length"
             :active-page-index="activePageIndex"
             :zoom-percent="zoomPercent"
             :downloading="downloading"
             :can-export-pdf="previewsEnabled"
             :exporting-pdf="exportingPdf"
+            :has-outline="hasOutline"
+            :is-outline-open="isOutlineOpen"
             :show-side-panel="showSidePanel"
             :is-mobile-side-panel-open="isMobileSidePanelOpen"
             @close="$emit('close')"
@@ -648,12 +665,30 @@ export default {
             @reset-zoom="resetZoom"
             @download="handleDownload"
             @export-pdf="handleExportPdf"
+            @toggle-outline="isOutlineOpen = !isOutlineOpen"
             @toggle-side-panel="isMobileSidePanelOpen = !isMobileSidePanelOpen"
         />
 
         <!-- Main Split Workspace -->
         <div class="flex-1 flex overflow-hidden relative">
-            <!-- Left / Main Pane: Document Canvas -->
+            <!-- Left Navigation Rail: Notebook Outline (Desktop lg+) -->
+            <aside v-if="hasOutline && isOutlineOpen"
+                data-desktop-outline-rail
+                class="hidden lg:flex w-56 xl:w-64 border-r border-stone-200/80 bg-stone-50/50 flex-col flex-shrink-0 overflow-hidden">
+                <div class="px-3.5 pt-3 pb-2 flex items-center justify-between">
+                    <span class="text-[11px] font-semibold text-stone-400 uppercase tracking-wider">Outline</span>
+                </div>
+                <div class="px-2 pb-4 flex-1 overflow-y-auto">
+                    <ViewerOutlineList
+                        :file-id="file?.id ?? null"
+                        :items="outlineItems"
+                        :active-page-index="activePageIndex"
+                        @select-page="handleSelectSidePanelPage"
+                    />
+                </div>
+            </aside>
+
+            <!-- Center / Main Pane: Document Canvas -->
             <div ref="leftScrollPane" @scroll.passive="updateActivePageFromScroll"
                 class="flex-1 overflow-y-auto paper-surface p-4 sm:p-6 lg:p-8 flex flex-col">
                 <div v-if="isLoading" class="flex flex-col items-center justify-center py-20 space-y-3 my-auto">
@@ -683,22 +718,24 @@ export default {
                     <div v-else class="w-full mx-auto space-y-6" :style="{ maxWidth: canvasMaxWidthPx + 'px' }">
                         <div v-for="(page, idx) in pages" :key="page.pageNo ?? idx"
                             :data-page-index="idx"
-                            :class="activePageIndex === idx
-                                ? 'ring-2 ring-slate-900/80 border-slate-900'
-                                : 'border-stone-200/90'"
-                            class="bg-white rounded-xl notebook-page-shadow border overflow-hidden transition-all">
-                            <div class="border-b border-stone-100 px-3.5 py-1.5 bg-stone-50/70 flex justify-between items-center gap-2 text-[11px] text-stone-500 font-mono tabular-nums">
+                            class="space-y-1.5">
+                            <div class="px-1 flex justify-between items-center gap-2 text-[11px] text-stone-400 font-mono tabular-nums">
                                 <div class="flex items-center gap-1.5 min-w-0">
-                                    <span class="font-medium text-stone-600">Page {{ idx + 1 }} of {{ pages.length }}</span>
-                                    <span v-if="getPageMeta(idx)?.hasFiveStar"
-                                        class="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200/80 text-[10px] font-semibold"
-                                        title="Starred page">
-                                        ★ Starred
+                                    <span :class="activePageIndex === idx ? 'text-stone-700 font-semibold' : 'text-stone-400'">
+                                        p. {{ idx + 1 }}
                                     </span>
+                                    <span v-if="getPageMeta(idx)?.hasFiveStar"
+                                        class="text-amber-500"
+                                        title="Starred page">★</span>
                                 </div>
-                                <span class="text-stone-500 shrink-0">{{ getPageRightMeta(idx) }}</span>
+                                <span v-if="getPageRightMeta(idx)" class="text-stone-400 shrink-0">{{ getPageRightMeta(idx) }}</span>
                             </div>
-                            <img :src="page.url" loading="lazy" class="w-full h-auto min-h-[240px] sm:min-h-[360px] block bg-white" alt="Handwriting Page" @load="handlePageImageLoad" />
+                            <div :class="activePageIndex === idx
+                                    ? 'border-stone-300 shadow-md'
+                                    : 'border-stone-200/80 shadow-sm'"
+                                class="bg-white rounded-xl notebook-page-shadow border overflow-hidden transition-all">
+                                <img :src="page.url" loading="lazy" class="w-full h-auto min-h-[240px] sm:min-h-[360px] block bg-white" alt="Handwriting Page" @load="handlePageImageLoad" />
+                            </div>
                         </div>
                     </div>
                 </template>
@@ -717,7 +754,7 @@ export default {
                 />
             </div>
 
-            <!-- Right Pane: OCR Transcript & Summaries -->
+            <!-- Right Pane: OCR Transcript & Summaries (plus Mobile Outline) -->
             <ViewerSidePanel
                 v-if="showSidePanel"
                 ref="sidePanelRef"
@@ -731,6 +768,7 @@ export default {
                 :transcript-pages="transcriptPages"
                 :display-transcript-pages="displayTranscriptPages"
                 :outline-items="outlineItems"
+                :has-desktop-outline-rail="hasOutline"
                 :page-meta-by-index="pageMetaByIndex"
                 :links-by-page-index="linksByPageIndex"
                 :summaries="realSummaries"

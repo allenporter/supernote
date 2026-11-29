@@ -190,25 +190,10 @@
 
                     <!-- Document / Notebook Viewer -->
                     <div v-else-if="view === 'viewer'" class="min-h-full">
-                        <!-- Compact Context Breadcrumbs Above Viewer -->
-                        <nav class="flex items-center text-xs text-stone-600 mb-3 overflow-x-auto whitespace-nowrap" aria-label="Viewer Breadcrumb">
-                            <div v-for="(crumb, index) in breadcrumbs" :key="crumb.id" class="flex items-center">
-                                <button @click="navigateTo(index)" type="button"
-                                    class="hover:text-slate-900 font-medium transition-colors flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-stone-200/50">
-                                    <svg v-if="index === 0" class="w-3.5 h-3.5 text-stone-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                                            d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6">
-                                        </path>
-                                    </svg>
-                                    <span>{{ crumb.name }}</span>
-                                </button>
-                                <span class="mx-1 text-stone-400">/</span>
-                            </div>
-                            <span class="text-slate-900 font-semibold truncate px-1.5">{{ selectedFile?.name }}</span>
-                        </nav>
-
                         <file-viewer :file="selectedFile" :initial-page="selectedPageIndex"
-                            :page-jump-seq="selectedPageJumpSeq" @close="closeViewer"
+                            :page-jump-seq="selectedPageJumpSeq"
+                            :parent-folder-name="breadcrumbs[breadcrumbs.length - 1]?.name || 'Files'"
+                            @close="closeViewer"
                             @page-change="handleViewerPageChange"
                             @open-file="handleSearchSelectFile"
                             @search="openSearchWithQuery"></file-viewer>

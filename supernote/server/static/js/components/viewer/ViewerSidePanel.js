@@ -6,11 +6,13 @@ import { renderMarkdown } from '../../utils/markdown.js';
 import { splitMermaidSegments } from '../../utils/mermaid.js';
 import MermaidBlock from './MermaidBlock.js';
 import { formatContent, formatLinkLabel, hasCopyablePageText } from './noteMeta.js';
+import ViewerOutlineList from './ViewerOutlineList.js';
 
 export default {
     name: 'ViewerSidePanel',
     components: {
         MermaidBlock,
+        ViewerOutlineList,
     },
     props: {
         fileId: { type: [String, Number], default: null },
@@ -23,6 +25,7 @@ export default {
         transcriptPages: { type: Array, default: () => [] },
         displayTranscriptPages: { type: Array, default: () => [] },
         outlineItems: { type: Array, default: () => [] },
+        hasDesktopOutlineRail: { type: Boolean, default: false },
         pageMetaByIndex: { type: Map, default: () => new Map() },
         linksByPageIndex: { type: Map, default: () => new Map() },
         summaries: { type: Array, default: () => [] },
@@ -43,6 +46,7 @@ export default {
      *   transcriptPages: TranscriptPage[],
      *   displayTranscriptPages: TranscriptPage[],
      *   outlineItems: OutlineItem[],
+     *   hasDesktopOutlineRail: boolean,
      *   pageMetaByIndex: Map<number, NotePageMeta>,
      *   linksByPageIndex: Map<number, NoteLink[]>,
      *   summaries: NoteSummary[],
@@ -60,20 +64,8 @@ export default {
         const transcriptScrollPane = ref(null);
         /** @type {import('vue').Ref<string | null>} */
         const copiedPageKey = ref(null);
-        /** @type {import('vue').Ref<Set<string>>} */
-        const failedOutlineImages = ref(new Set());
         /** @type {ReturnType<typeof setTimeout> | null} */
         let copyResetTimer = null;
-
-        /**
-         * @param {string} key
-         */
-        function markOutlineImageFailed(key) {
-            if (failedOutlineImages.value.has(key)) return;
-            const next = new Set(failedOutlineImages.value);
-            next.add(key);
-            failedOutlineImages.value = next;
-        }
 
         function clearCopiedState() {
             if (copyResetTimer) {
@@ -117,7 +109,6 @@ export default {
             () => props.fileId,
             () => {
                 clearCopiedState();
-                failedOutlineImages.value = new Set();
             },
         );
 
@@ -235,8 +226,6 @@ export default {
             hasCopyablePageText,
             isPageCopied,
             copyPageTranscript,
-            failedOutlineImages,
-            markOutlineImageFailed,
             renderedSummaries,
         };
     },
@@ -244,61 +233,74 @@ export default {
     <!-- Mobile Overlay Drawer Backdrop -->
     <div v-if="isOpenMobile" @click="$emit('close-mobile')" class="fixed inset-0 z-[60] bg-black/30 md:hidden"></div>
 
-        <!-- Right Pane: Notebook Outline, OCR Transcript & Summaries -->
+        <!-- Right Pane: Inspector (Transcript, Summaries & Mobile Outline) -->
         <div :class="isOpenMobile ? 'translate-y-0 visible pointer-events-auto' : 'translate-y-full invisible pointer-events-none md:translate-y-0 md:visible md:pointer-events-auto'"
             class="fixed md:static inset-x-0 bottom-0 z-[70] md:z-10 h-[65vh] md:h-full w-full max-w-[100vw] md:max-w-none md:w-80 lg:w-96 border-t md:border-t-0 md:border-l border-stone-200/80 bg-white flex flex-col shadow-2xl md:shadow-none transition-transform duration-200 ease-in-out flex-shrink-0 rounded-t-2xl md:rounded-none">
 
-            <!-- Segmented Tab Selector (hidden for standalone images and when only one tab is available) -->
+            <!-- Header Tab Bar (clean underline tabs; Outline tab hidden on lg: when left rail is active) -->
             <div v-if="!isStandaloneImage && visibleTabCount > 1"
-                :class="visibleTabCount === 3 ? 'grid-cols-3' : 'grid-cols-2'"
-                class="p-2 border-b border-stone-200/80 grid gap-1 bg-stone-100/70">
-                <button v-if="hasOutline" @click="$emit('update:activeTab', 'outline')" type="button"
-                    data-side-panel-tab="outline"
-                    :class="activeTab === 'outline'
-                        ? 'bg-white text-slate-900 shadow-sm font-semibold'
-                        : 'text-stone-600 hover:text-slate-900 font-medium'"
-                    class="py-1.5 px-2 rounded-lg text-xs transition-all flex items-center justify-center gap-1.5">
-                    <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h12M4 18h8"></path>
-                    </svg>
-                    <span class="truncate">Outline</span>
-                </button>
-                <button @click="$emit('update:activeTab', 'transcription')" type="button"
-                    data-side-panel-tab="transcription"
-                    :class="activeTab === 'transcription'
-                        ? 'bg-white text-slate-900 shadow-sm font-semibold'
-                        : 'text-stone-600 hover:text-slate-900 font-medium'"
-                    class="py-1.5 px-2 rounded-lg text-xs transition-all flex items-center justify-center gap-1.5">
-                    <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path>
-                    </svg>
-                    <span class="truncate">{{ hasOutline ? 'Transcript' : 'OCR Transcript' }}</span>
-                </button>
-                <button v-if="summariesEnabled" @click="$emit('update:activeTab', 'insights')" type="button"
-                    data-side-panel-tab="insights"
-                    :class="activeTab === 'insights'
-                        ? 'bg-white text-slate-900 shadow-sm font-semibold'
-                        : 'text-stone-600 hover:text-slate-900 font-medium'"
-                    class="py-1.5 px-2 rounded-lg text-xs transition-all flex items-center justify-center gap-1.5">
-                    <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 3v4M3 5h4M6 17v4m-2-2h4m5-16l2.286 6.857L21 12l-5.714 2.143L13 21l-2.286-6.857L5 12l5.714-2.143L13 3z"></path>
-                    </svg>
-                    <span class="truncate">Summaries</span>
+                :class="hasDesktopOutlineRail && !summariesEnabled ? 'lg:hidden' : ''"
+                class="flex items-center justify-between gap-2 px-3 border-b border-stone-200/80 bg-white flex-none">
+                <div class="flex items-center gap-1 min-w-0">
+                    <button v-if="hasOutline" @click="$emit('update:activeTab', 'outline')" type="button"
+                        data-side-panel-tab="outline"
+                        :class="[
+                            activeTab === 'outline'
+                                ? 'border-slate-900 text-slate-900 font-semibold'
+                                : 'border-transparent text-stone-500 hover:text-slate-900 font-medium',
+                            hasDesktopOutlineRail ? 'lg:hidden' : ''
+                        ]"
+                        class="py-2.5 px-2.5 border-b-2 text-xs transition-colors whitespace-nowrap">
+                        Outline
+                    </button>
+                    <button @click="$emit('update:activeTab', 'transcription')" type="button"
+                        data-side-panel-tab="transcription"
+                        :class="activeTab === 'transcription'
+                            ? 'border-slate-900 text-slate-900 font-semibold'
+                            : 'border-transparent text-stone-500 hover:text-slate-900 font-medium'"
+                        class="py-2.5 px-2.5 border-b-2 text-xs transition-colors whitespace-nowrap">
+                        Transcript
+                    </button>
+                    <button v-if="summariesEnabled" @click="$emit('update:activeTab', 'insights')" type="button"
+                        data-side-panel-tab="insights"
+                        :class="activeTab === 'insights'
+                            ? 'border-slate-900 text-slate-900 font-semibold'
+                            : 'border-transparent text-stone-500 hover:text-slate-900 font-medium'"
+                        class="py-2.5 px-2.5 border-b-2 text-xs transition-colors whitespace-nowrap">
+                        Summaries
+                    </button>
+                </div>
+                <button @click="$emit('close-mobile')" type="button"
+                    class="md:hidden shrink-0 text-xs font-medium text-stone-500 hover:text-slate-900 px-1.5 py-1">
+                    Done
                 </button>
             </div>
 
             <!-- Standalone Image: OCR & Visual Description -->
             <div v-if="isStandaloneImage" class="p-4 flex-1 overflow-y-auto space-y-3" data-image-transcript-panel>
-                <div class="flex items-center justify-between gap-2">
-                    <div class="flex items-center gap-2 min-w-0">
-                        <span class="text-[11px] font-bold text-stone-500 uppercase tracking-wider shrink-0">OCR &amp; Description</span>
-                        <span v-if="aiStatus?.ocrEnabled && aiStatus?.model"
-                            class="px-1.5 py-0.5 rounded bg-stone-100 text-[10px] font-mono text-stone-600 truncate"
-                            :title="aiStatus.model">
-                            {{ aiStatus.model }}
-                        </span>
+                <div class="flex items-center justify-between gap-2 pb-2 border-b border-stone-100">
+                    <span class="text-xs font-semibold text-slate-900">Extracted Text &amp; Scene</span>
+                    <div class="flex items-center gap-2 shrink-0">
+                        <button v-if="primaryImagePage && primaryImageHtml"
+                            type="button"
+                            @click="copyPageTranscript(primaryImagePage)"
+                            data-copy-image-transcript
+                            :aria-label="isPageCopied(primaryImagePage.pageIndex) ? 'Copied image transcript' : 'Copy image transcript'"
+                            :title="isPageCopied(primaryImagePage.pageIndex) ? 'Copied!' : 'Copy image transcript'"
+                            :class="isPageCopied(primaryImagePage.pageIndex)
+                                ? 'text-emerald-700'
+                                : 'text-stone-500 hover:text-slate-900'"
+                            class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium transition-colors cursor-pointer">
+                            <svg v-if="isPageCopied(primaryImagePage.pageIndex)" class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.25" d="M5 13l4 4L19 7"></path>
+                            </svg>
+                            <svg v-else class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"></path>
+                            </svg>
+                            <span>{{ isPageCopied(primaryImagePage.pageIndex) ? 'Copied' : 'Copy' }}</span>
+                        </button>
+                        <button @click="$emit('close-mobile')" type="button" class="md:hidden text-xs font-medium text-stone-500 hover:text-slate-900">Done</button>
                     </div>
-                    <button @click="$emit('close-mobile')" type="button" class="md:hidden shrink-0 text-xs text-stone-500 hover:text-slate-700">Done</button>
                 </div>
 
                 <div v-if="isLoadingTranscript" class="py-12 text-center text-stone-500 text-xs">
@@ -306,144 +308,64 @@ export default {
                     Fetching image OCR &amp; description...
                 </div>
 
-                <div v-else-if="primaryImagePage" class="rounded-xl border border-stone-200/80 bg-white overflow-hidden">
-                    <div class="w-full px-3.5 py-2 border-b border-stone-100 flex items-center justify-between gap-2">
-                        <span class="text-[11px] font-semibold text-stone-600 truncate">Extracted Text &amp; Scene</span>
-                        <button v-if="primaryImageHtml"
-                            type="button"
-                            @click="copyPageTranscript(primaryImagePage)"
-                            data-copy-image-transcript
-                            :aria-label="isPageCopied(primaryImagePage.pageIndex) ? 'Copied image transcript' : 'Copy image transcript'"
-                            :title="isPageCopied(primaryImagePage.pageIndex) ? 'Copied!' : 'Copy image transcript'"
-                            :class="isPageCopied(primaryImagePage.pageIndex)
-                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                : 'bg-white hover:bg-stone-100 text-stone-600 hover:text-slate-900 border-stone-200/90'"
-                            class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-semibold transition-colors shrink-0 cursor-pointer">
-                            <svg v-if="isPageCopied(primaryImagePage.pageIndex)" class="w-3 h-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.25" d="M5 13l4 4L19 7"></path>
-                            </svg>
-                            <svg v-else class="w-3 h-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"></path>
-                            </svg>
-                            <span>{{ isPageCopied(primaryImagePage.pageIndex) ? 'Copied' : 'Copy' }}</span>
-                        </button>
-                    </div>
-                    <div class="p-3.5 text-xs text-slate-800 leading-relaxed select-text">
-                        <div v-if="primaryImageHtml" class="markdown-prose" data-image-analysis v-html="primaryImageHtml"></div>
-                        <span v-else class="italic text-stone-500 font-sans">No text or description available for this image.</span>
-                    </div>
+                <div v-else-if="primaryImagePage" class="text-xs text-slate-800 leading-relaxed select-text">
+                    <div v-if="primaryImageHtml" class="markdown-prose" data-image-analysis v-html="primaryImageHtml"></div>
+                    <span v-else class="italic text-stone-500 font-sans">No text or description available for this image.</span>
                 </div>
-                <div v-else class="bg-stone-50/80 p-5 rounded-xl border border-stone-200/70 text-center text-xs text-stone-500 leading-relaxed">
+                <div v-else class="py-8 text-center text-xs text-stone-500 leading-relaxed">
                     {{ transcriptEmptyMessage }}
                 </div>
             </div>
 
-            <!-- Tab 0: Notebook Outline -->
-            <div v-else-if="activeTab === 'outline'" class="p-4 flex-1 overflow-y-auto space-y-3" data-outline-panel>
-                <div class="flex items-center justify-between gap-2">
-                    <div class="flex items-center gap-2 min-w-0">
-                        <span class="text-[11px] font-bold text-stone-500 uppercase tracking-wider shrink-0">Outline</span>
-                        <span class="px-1.5 py-0.5 rounded bg-stone-100 text-[10px] font-mono text-stone-500 shrink-0 tabular-nums">
-                            {{ outlineItems.length }} {{ outlineItems.length === 1 ? 'heading' : 'headings' }}
-                        </span>
-                    </div>
-                    <button @click="$emit('close-mobile')" type="button" class="md:hidden shrink-0 text-xs text-stone-500 hover:text-slate-700">Done</button>
-                </div>
-
-                <div v-if="outlineItems.length > 0" class="space-y-1.5">
-                    <button v-for="item in outlineItems" :key="item.key" type="button"
-                        data-outline-item
-                        :data-outline-page="item.pageIndex"
-                        @click="$emit('select-page', item.pageIndex)"
-                        :class="activePageIndex === item.pageIndex
-                            ? 'border-slate-900 ring-1 ring-slate-900/15 bg-stone-50/80'
-                            : 'border-stone-200/80 bg-white hover:bg-stone-50/70 hover:border-stone-300'"
-                        class="w-full px-3 py-2 rounded-xl border text-left transition-all flex items-center justify-between gap-2.5 cursor-pointer">
-                        <div class="flex items-center gap-2.5 min-w-0 flex-1">
-                            <span :class="item.styleBadgeClass"
-                                :title="item.styleLabel || undefined"
-                                class="w-2.5 h-2.5 rounded-sm border shrink-0"></span>
-                            <span v-if="item.text" class="text-xs font-medium text-slate-900 leading-snug line-clamp-2 break-words">
-                                {{ item.text }}
-                            </span>
-                            <img v-else-if="item.imageUrl && !failedOutlineImages.has(item.key)"
-                                :src="item.imageUrl"
-                                :alt="'Heading on page ' + (item.pageIndex + 1)"
-                                loading="lazy"
-                                @error="markOutlineImageFailed(item.key)"
-                                class="max-h-9 max-w-full object-contain rounded bg-white border border-stone-200/70 px-1 py-0.5" />
-                            <span v-else class="text-xs italic text-stone-500">Heading</span>
-                        </div>
-                        <span :class="activePageIndex === item.pageIndex
-                            ? 'bg-slate-900 text-white'
-                            : 'bg-stone-100 text-stone-600'"
-                            class="px-1.5 py-0.5 rounded-md text-[10px] font-bold font-mono tabular-nums shrink-0 transition-colors">
-                            p.{{ item.pageIndex + 1 }}
-                        </span>
-                    </button>
-                </div>
-                <div v-else class="bg-stone-50/80 p-5 rounded-xl border border-stone-200/70 text-center text-xs text-stone-500 leading-relaxed">
+            <!-- Tab 0: Notebook Outline (Mobile / Tablet) -->
+            <div v-else-if="activeTab === 'outline'" class="p-3 flex-1 overflow-y-auto" data-outline-panel>
+                <ViewerOutlineList
+                    v-if="outlineItems.length > 0"
+                    :file-id="fileId"
+                    :items="outlineItems"
+                    :active-page-index="activePageIndex"
+                    @select-page="$emit('select-page', $event)"
+                />
+                <div v-else class="py-8 text-center text-xs text-stone-500 leading-relaxed">
                     No headings found in this notebook.
                 </div>
             </div>
 
-            <!-- Tab 1: Real OCR Transcript -->
-            <div v-else-if="activeTab === 'transcription'" ref="transcriptScrollPane" class="p-4 flex-1 overflow-y-auto space-y-3">
-                <div class="flex items-center justify-between gap-2">
-                    <div class="flex items-center gap-2 min-w-0">
-                        <span class="text-[11px] font-bold text-stone-500 uppercase tracking-wider shrink-0">OCR Transcript</span>
-                        <span v-if="aiStatus?.ocrEnabled && aiStatus?.model"
-                            class="px-1.5 py-0.5 rounded bg-stone-100 text-[10px] font-mono text-stone-600 truncate"
-                            :title="aiStatus.model">
-                            {{ aiStatus.model }}
-                        </span>
-                        <span v-if="transcriptPages.length > 0" class="px-1.5 py-0.5 rounded bg-stone-100 text-[10px] font-mono text-stone-500 shrink-0 tabular-nums">
-                            {{ transcriptPages.length }} {{ transcriptPages.length === 1 ? 'page' : 'pages' }}
-                        </span>
-                    </div>
-                    <button @click="$emit('close-mobile')" type="button" class="md:hidden shrink-0 text-xs text-stone-500 hover:text-slate-700">Done</button>
-                </div>
-
+            <!-- Tab 1: Editorial OCR Transcript -->
+            <div v-else-if="activeTab === 'transcription'" ref="transcriptScrollPane" class="flex-1 overflow-y-auto">
                 <div v-if="isLoadingTranscript" class="py-12 text-center text-stone-500 text-xs">
                     <div class="animate-spin rounded-full h-5 w-5 border-2 border-stone-300 border-t-slate-900 mx-auto mb-2"></div>
                     Fetching OCR transcript...
                 </div>
 
-                <div v-else-if="displayTranscriptPages.length > 0" class="space-y-3">
+                <div v-else-if="displayTranscriptPages.length > 0" class="divide-y divide-stone-200/70">
                     <div v-for="pageItem in displayTranscriptPages" :key="pageItem.pageId || pageItem.pageIndex"
                         :data-transcript-page="pageItem.pageIndex"
                         :class="activePageIndex === pageItem.pageIndex
-                            ? 'border-slate-900 ring-1 ring-slate-900/15 bg-stone-50/70'
-                            : 'border-stone-200/80 bg-white'"
-                        class="rounded-xl border overflow-hidden transition-all">
-                        <div class="w-full px-3.5 py-2 border-b border-stone-100 flex items-center justify-between gap-2">
+                            ? 'border-l-2 border-slate-900 bg-stone-50/60'
+                            : 'border-l-2 border-transparent bg-white'"
+                        class="group px-4 py-3.5 transition-colors">
+                        <div class="flex items-center justify-between gap-2 mb-2">
                             <button v-if="hasCanvasPages" type="button"
                                 @click="$emit('select-page', pageItem.pageIndex)"
-                                class="flex items-center justify-between gap-2 flex-1 min-w-0 text-left rounded-md -ml-1.5 px-1.5 py-0.5 hover:bg-stone-100/80 transition-colors cursor-pointer">
-                                <div class="flex items-center gap-1.5 min-w-0">
-                                    <span :class="activePageIndex === pageItem.pageIndex
-                                        ? 'bg-slate-900 text-white'
-                                        : 'bg-stone-200/80 text-stone-700'"
-                                        class="px-2 py-0.5 rounded-md text-[11px] font-bold font-mono transition-colors tabular-nums shrink-0">
-                                        Page {{ pageItem.pageIndex + 1 }}
-                                    </span>
-                                    <span v-if="pageItem.date || getPageMeta(pageItem.pageIndex)?.date" class="text-[11px] text-stone-500 font-mono tabular-nums truncate">
-                                        {{ pageItem.date || getPageMeta(pageItem.pageIndex)?.date }}
-                                    </span>
-                                    <span v-if="getPageMeta(pageItem.pageIndex)?.hasFiveStar" class="text-xs text-amber-600 font-bold shrink-0" title="Starred page">★</span>
-                                </div>
-                                <span class="text-[10px] font-semibold text-stone-500 shrink-0">
-                                    {{ activePageIndex === pageItem.pageIndex ? 'Viewing' : 'Jump →' }}
-                                </span>
-                            </button>
-                            <div v-else class="flex items-center gap-1.5 min-w-0 flex-1">
-                                <span class="px-2 py-0.5 rounded-md text-[11px] font-bold font-mono bg-stone-200/80 text-stone-700 tabular-nums shrink-0">
+                                class="flex items-center gap-1.5 min-w-0 text-left hover:text-slate-900 transition-colors cursor-pointer">
+                                <span :class="activePageIndex === pageItem.pageIndex ? 'text-slate-900 font-semibold' : 'text-stone-600 font-medium'"
+                                    class="text-xs tabular-nums shrink-0">
                                     Page {{ pageItem.pageIndex + 1 }}
                                 </span>
-                                <span v-if="pageItem.date || getPageMeta(pageItem.pageIndex)?.date" class="text-[11px] text-stone-500 font-mono tabular-nums truncate">
-                                    {{ pageItem.date || getPageMeta(pageItem.pageIndex)?.date }}
+                                <span v-if="pageItem.date || getPageMeta(pageItem.pageIndex)?.date" class="text-[11px] text-stone-400 font-mono tabular-nums truncate">
+                                    · {{ pageItem.date || getPageMeta(pageItem.pageIndex)?.date }}
                                 </span>
-                                <span v-if="getPageMeta(pageItem.pageIndex)?.hasFiveStar" class="text-xs text-amber-600 font-bold shrink-0" title="Starred page">★</span>
+                                <span v-if="getPageMeta(pageItem.pageIndex)?.hasFiveStar" class="text-xs text-amber-500 shrink-0" title="Starred page">★</span>
+                            </button>
+                            <div v-else class="flex items-center gap-1.5 min-w-0">
+                                <span class="text-xs font-medium text-stone-600 tabular-nums shrink-0">
+                                    Page {{ pageItem.pageIndex + 1 }}
+                                </span>
+                                <span v-if="pageItem.date || getPageMeta(pageItem.pageIndex)?.date" class="text-[11px] text-stone-400 font-mono tabular-nums truncate">
+                                    · {{ pageItem.date || getPageMeta(pageItem.pageIndex)?.date }}
+                                </span>
+                                <span v-if="getPageMeta(pageItem.pageIndex)?.hasFiveStar" class="text-xs text-amber-500 shrink-0" title="Starred page">★</span>
                             </div>
 
                             <button v-if="hasCopyablePageText(pageItem)"
@@ -453,14 +375,14 @@ export default {
                                 :aria-label="isPageCopied(pageItem.pageIndex) ? ('Copied Page ' + (pageItem.pageIndex + 1) + ' transcript') : ('Copy Page ' + (pageItem.pageIndex + 1) + ' transcript')"
                                 :title="isPageCopied(pageItem.pageIndex) ? 'Copied!' : ('Copy Page ' + (pageItem.pageIndex + 1) + ' transcript')"
                                 :class="isPageCopied(pageItem.pageIndex)
-                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                    : 'bg-white hover:bg-stone-100 text-stone-600 hover:text-slate-900 border-stone-200/90'"
-                                class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-semibold transition-colors shrink-0 cursor-pointer">
-                                <svg v-if="isPageCopied(pageItem.pageIndex)" class="w-3 h-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    ? 'text-emerald-700 opacity-100'
+                                    : 'text-stone-400 hover:text-slate-900 hover-reveal'"
+                                class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium transition-colors shrink-0 cursor-pointer">
+                                <svg v-if="isPageCopied(pageItem.pageIndex)" class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.25" d="M5 13l4 4L19 7"></path>
                                 </svg>
-                                <svg v-else class="w-3 h-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"></path>
+                                <svg v-else class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"></path>
                                 </svg>
                                 <span>{{ isPageCopied(pageItem.pageIndex) ? 'Copied' : 'Copy' }}</span>
                             </button>
@@ -468,19 +390,19 @@ export default {
 
                         <!-- Per-Page Keywords & Outgoing Links -->
                         <div v-if="getPageKeywords(pageItem.pageIndex).length > 0 || getPageLinks(pageItem.pageIndex).length > 0"
-                            class="px-3.5 py-2 bg-stone-50/50 border-b border-stone-100 flex flex-wrap items-center gap-1.5">
+                            class="mb-2.5 flex flex-wrap items-center gap-1.5">
                             <button v-for="kw in getPageKeywords(pageItem.pageIndex)" :key="'kw-' + pageItem.pageIndex + '-' + kw"
                                 type="button"
                                 @click.stop="$emit('keyword-click', kw)"
                                 :title="'Search notebooks for #' + kw"
-                                class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 hover:bg-amber-100/90 text-amber-900 border border-amber-200/80 text-[11px] font-mono font-semibold transition-colors cursor-pointer">
-                                <span>#{{ kw }}</span>
+                                class="inline-flex items-center px-2 py-0.5 rounded-md bg-stone-100 hover:bg-stone-200/80 text-stone-700 text-[11px] font-medium transition-colors cursor-pointer">
+                                #{{ kw }}
                             </button>
                             <button v-for="(link, lIdx) in getPageLinks(pageItem.pageIndex)" :key="'lk-' + pageItem.pageIndex + '-' + lIdx"
                                 type="button"
                                 @click.stop="$emit('link-click', link)"
                                 :title="link.target || renderLinkLabel(link)"
-                                class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-50 hover:bg-sky-100/90 text-sky-900 border border-sky-200/80 text-[11px] font-mono font-semibold transition-colors cursor-pointer">
+                                class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-50/80 hover:bg-sky-100 text-sky-800 text-[11px] font-medium transition-colors cursor-pointer">
                                 <svg class="w-3 h-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"></path>
                                 </svg>
@@ -488,45 +410,40 @@ export default {
                             </button>
                         </div>
 
-                        <div v-if="pageItem.hasTranscript" class="p-3.5 text-xs text-slate-800 leading-relaxed select-text space-y-2">
+                        <div v-if="pageItem.hasTranscript" class="text-xs text-slate-800 leading-relaxed select-text space-y-2">
                             <template v-if="pageItem.text">
                                 <template v-for="(seg, segIdx) in getTranscriptSegments(pageItem.text)" :key="'seg-' + pageItem.pageIndex + '-' + segIdx">
                                     <mermaid-block v-if="seg.type === 'mermaid'" :code="seg.content"></mermaid-block>
                                     <div v-else class="font-mono whitespace-pre-wrap">{{ seg.content }}</div>
                                 </template>
                             </template>
-                            <span v-else class="italic text-stone-500 font-sans">No text recognized on this page.</span>
+                            <span v-else class="italic text-stone-400 font-sans">No text recognized on this page.</span>
                         </div>
                     </div>
 
-                    <div v-if="transcriptPages.length === 0" class="bg-stone-50/80 p-4 rounded-xl border border-stone-200/70 text-center text-xs text-stone-500 leading-relaxed">
+                    <div v-if="transcriptPages.length === 0" class="p-6 text-center text-xs text-stone-500 leading-relaxed">
                         {{ transcriptEmptyMessage }}
                     </div>
                 </div>
 
-                <div v-else class="bg-stone-50/80 p-5 rounded-xl border border-stone-200/70 text-center text-xs text-stone-500 leading-relaxed">
+                <div v-else class="p-6 text-center text-xs text-stone-500 leading-relaxed">
                     {{ transcriptEmptyMessage }}
                 </div>
             </div>
 
-            <!-- Tab 2: Real Summaries -->
-            <div v-if="activeTab === 'insights' && summariesEnabled" class="p-4 flex-1 overflow-y-auto space-y-3">
-                <div class="flex items-center justify-between gap-2">
-                    <h4 class="text-[11px] font-bold text-stone-500 uppercase tracking-wider truncate">Notebook Summaries</h4>
-                    <button @click="$emit('close-mobile')" type="button" class="md:hidden shrink-0 text-xs text-stone-500 hover:text-slate-700">Done</button>
-                </div>
-
-                <div v-if="renderedSummaries.length > 0" class="space-y-3">
+            <!-- Tab 2: Summaries -->
+            <div v-if="activeTab === 'insights' && summariesEnabled" class="flex-1 overflow-y-auto divide-y divide-stone-200/70">
+                <template v-if="renderedSummaries.length > 0">
                     <div v-for="s in renderedSummaries" :key="s.id"
                         data-summary-card
-                        class="p-3.5 bg-stone-50 rounded-xl border border-stone-200/80 text-xs text-slate-800 leading-relaxed select-text">
-                        <p v-if="s.name" class="font-bold text-slate-900 mb-2">{{ s.name }}</p>
+                        class="p-4 text-xs text-slate-800 leading-relaxed select-text">
+                        <p v-if="s.name" class="font-semibold text-slate-900 mb-2">{{ s.name }}</p>
                         <div v-if="s.html" class="markdown-prose" v-html="s.html"></div>
-                        <p v-else class="italic text-stone-500">No summary content.</p>
+                        <p v-else class="italic text-stone-400">No summary content.</p>
                     </div>
-                </div>
+                </template>
 
-                <div v-else class="bg-stone-50/80 p-5 rounded-xl border border-stone-200/70 text-center text-xs text-stone-500 leading-relaxed">
+                <div v-else class="p-6 text-center text-xs text-stone-500 leading-relaxed">
                     No summaries generated yet for this notebook.
                 </div>
             </div>
