@@ -86,7 +86,7 @@ export default {
                     <div class="min-w-0">
                         <div class="flex items-center gap-2 flex-wrap">
                             <span class="text-sm font-bold text-slate-900">{{ queueHeadline }}</span>
-                            <span :class="queueBadgeClass" class="px-2 py-0.5 text-[10px] font-mono font-semibold rounded-md border">
+                            <span v-if="queueBadgeLabel !== 'IDLE'" :class="queueBadgeClass" class="px-2 py-0.5 text-[10px] font-mono font-semibold rounded-md border">
                                 {{ queueBadgeLabel }}
                             </span>
                         </div>
@@ -187,20 +187,29 @@ export default {
                 />
             </div>
 
-            <!-- 3b. Server Components (Admin Only, Status, Provenance & Enable/Disable) -->
+            <!-- 3b. Server Components (Admin Only, Progressive Disclosure) -->
             <section v-if="systemComponents.length > 0" aria-labelledby="server-components-heading"
-                class="bg-stone-50/80 border border-stone-200/80 p-4 rounded-xl space-y-3">
-                <div class="flex items-center justify-between gap-2 flex-wrap">
+                class="bg-stone-50/80 border border-stone-200/80 rounded-xl overflow-hidden">
+                <button @click="showComponents = !showComponents" type="button"
+                    data-toggle-server-components
+                    :aria-expanded="showComponents"
+                    class="w-full px-4 py-3 flex items-center justify-between gap-2 text-left hover:bg-stone-100/70 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-slate-900">
                     <div>
-                        <h3 id="server-components-heading" class="text-xs font-bold uppercase tracking-wider text-stone-500">
+                        <h3 id="server-components-heading" class="text-xs font-bold uppercase tracking-wider text-stone-600">
                             Server Components ({{ activeComponentCount }}/{{ systemComponents.length }} active)
                         </h3>
-                        <p class="text-xs text-stone-600 mt-0.5">
+                        <p v-if="showComponents" class="text-xs text-stone-600 mt-0.5">
                             Effective configuration priority: <span class="font-mono text-slate-700">env &gt; yaml &gt; database &gt; default</span>.
                         </p>
                     </div>
-                </div>
-                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                    <span class="inline-flex items-center gap-1 text-xs font-medium text-stone-500 shrink-0">
+                        <span>{{ showComponents ? 'Hide' : 'Show' }}</span>
+                        <svg aria-hidden="true" :class="showComponents ? 'rotate-180' : ''" class="w-4 h-4 transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
+                        </svg>
+                    </span>
+                </button>
+                <div v-if="showComponents" class="px-4 pb-4 pt-1 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
                     <div v-for="comp in systemComponents" :key="comp.domain"
                         class="bg-white border border-stone-200/80 rounded-lg px-3 py-2.5 flex flex-col justify-between gap-1.5">
                         <div class="flex items-center justify-between gap-2 min-w-0">
@@ -389,6 +398,7 @@ export default {
         const aiStatus = ref(null);
         /** @type {import('vue').Ref<SystemComponentStatus[]>} */
         const systemComponents = ref([]);
+        const showComponents = ref(false);
         /** @type {import('vue').Ref<string | null>} */
         const savingComponentDomain = ref(null);
         /** @type {import('vue').Ref<'notebooks' | 'stages'>} */
@@ -865,6 +875,7 @@ export default {
             aiStatus,
             aiComponent,
             systemComponents,
+            showComponents,
             savingComponentDomain,
             activeComponentCount,
             usagePercent,
