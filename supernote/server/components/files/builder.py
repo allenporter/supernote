@@ -1,13 +1,29 @@
-"""Pure-Python e-ink document builder converting Markdown to EPUB 3 and PDF.
+"""Pure-Python e-ink document builder converting Markdown to EPUB 3, PDF, and `.note`.
 
-Generates distraction-free, e-ink-friendly `.epub` and `.pdf` documents from
-Markdown without requiring native browser or LaTeX dependencies:
+Generates distraction-free, e-ink-friendly `.epub`, `.pdf`, and `.note` documents
+from Markdown without requiring native browser or LaTeX dependencies:
 
 - **EPUB 3** (`build_epub`): packages well-formed XHTML, an e-ink stylesheet,
   and an auto-generated heading table of contents (`nav.xhtml`) into a valid
   EPUB 3 archive using stdlib `zipfile`.
 - **PDF** (`build_pdf`): walks the same normalized XHTML tree and renders
   paginated flowables with `reportlab` sized for e-ink tablets.
+- **Supernote `.note`** (`build_note`): renders Markdown onto a `BGLAYER`
+  stationery template via `supernote.notebook.author.create_notebook` with
+  automatic heading TOC entries and `#keyword` extraction, leaving `MAINLAYER`
+  blank for freehand stylus annotation on the tablet.
+
+Markdown & Page Break Syntax
+----------------------------
+- **Standard Markdown** (headings `#`–`######`, bold/italic/strikethrough,
+  inline code, fenced code blocks, lists, blockquotes, tables, and links) is
+  supported across all three rendered formats.
+- **Explicit page breaks**: place `<!-- pagebreak -->` on its own line (outside
+  fenced code blocks) to force a page break in `epub`, `pdf`, and `note`.
+- **Horizontal rules vs. page breaks**:
+  - In `epub` and `pdf`, `---` renders as a horizontal rule (`<hr/>`).
+  - In `note`, `---` and `===` act as explicit page breaks, while `***` and
+    `___` draw a horizontal rule (matching `supernote.notebook.renderer`).
 """
 
 from __future__ import annotations
@@ -31,6 +47,7 @@ from reportlab.lib.units import mm
 from reportlab.platypus import (
     Flowable,
     HRFlowable,
+    PageBreak,
     Paragraph,
     Preformatted,
     SimpleDocTemplate,
@@ -39,17 +56,27 @@ from reportlab.platypus import (
     TableStyle,
 )
 
+from supernote.notebook.author import create_notebook
+from supernote.notebook.renderer import BackgroundStyle, RenderStyle
+
 __all__ = [
+    "MAX_NOTE_PAGES",
     "BuiltDocument",
     "DocumentFormat",
     "build_document",
     "build_epub",
+    "build_note",
     "build_pdf",
     "sanitize_filename",
 ]
 
+MAX_NOTE_PAGES = 50
 _EPUB_MEDIA_TYPE = "application/epub+zip"
 _PDF_MEDIA_TYPE = "application/pdf"
+_NOTE_MEDIA_TYPE = "application/octet-stream"
+_LEADING_HEADING_RE = re.compile(r"^\s*#{1,6}[ \t]+\S")
+_PAGEBREAK_LINE_RE = re.compile(r"^[ \t]*<!--\s*pagebreak\s*-->[ \t]*$", re.IGNORECASE)
+_FENCE_LINE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
 _PDF_MARGIN = 14 * mm
 _PDF_CONTENT_WIDTH = A5[0] - (2 * _PDF_MARGIN)
 _PDF_MAX_CODE_LINE_CHARS = 65
@@ -145,6 +172,7 @@ th, td {
 th { background-color: #eaeaea; font-weight: bold; }
 hr { border: none; border-top: 1px solid #666666; margin: 1.2em 0; }
 a { color: #000000; text-decoration: underline; }
+.page-break { page-break-before: always; break-before: page; }
 """
 
 
@@ -153,6 +181,7 @@ class DocumentFormat(StrEnum):
 
     EPUB = "epub"
     PDF = "pdf"
+    NOTE = "note"
 
 
 @dataclass(frozen=True)
@@ -160,13 +189,13 @@ class BuiltDocument:
     """Rendered document bytes paired with a sanitized filename and MIME type."""
 
     content: bytes
-    """Raw binary bytes of the generated `.epub` or `.pdf` document."""
+    """Raw binary bytes of the generated `.epub`, `.pdf`, or `.note` document."""
 
     file_name: str
     """Sanitized single-segment filename including extension (e.g. `Brief.epub`)."""
 
     media_type: str
-    """MIME media type (`application/epub+zip` or `application/pdf`)."""
+    """MIME media type (`application/epub+zip`, `application/pdf`, or `application/octet-stream`)."""
 
 
 def _strip_xml_illegal_chars(text: str) -> str:
@@ -243,17 +272,51 @@ class _HtmlToXhtmlTreeBuilder(HTMLParser):
             last.tail = (last.tail or "") + data
 
 
+def _split_markdown_pagebreaks(markdown: str) -> list[str]:
+    """Split Markdown on standalone `<!-- pagebreak -->` lines outside fenced code blocks."""
+    sections: list[str] = []
+    current: list[str] = []
+    in_fence = False
+    fence_char = ""
+    for line in markdown.splitlines():
+        if fence_match := _FENCE_LINE_RE.match(line):
+            marker = fence_match.group(1)[0]
+            if not in_fence:
+                in_fence = True
+                fence_char = marker
+            elif marker == fence_char:
+                in_fence = False
+                fence_char = ""
+        if not in_fence and _PAGEBREAK_LINE_RE.match(line):
+            sections.append("\n".join(current))
+            current = []
+        else:
+            current.append(line)
+    sections.append("\n".join(current))
+    return sections
+
+
 def _markdown_to_xhtml_tree(markdown: str) -> ET.Element:
     """Convert Markdown text into a sanitized, well-formed XHTML `<div>` element."""
-    raw_html = markdown2.markdown(
-        _strip_xml_illegal_chars(markdown),
-        extras=["fenced-code-blocks", "tables", "strike", "cuddled-lists"],
-        safe_mode="escape",
-    )
-    builder = _HtmlToXhtmlTreeBuilder()
-    builder.feed(str(raw_html))
-    builder.close()
-    return builder.root
+    cleaned = _strip_xml_illegal_chars(markdown)
+    sections = _split_markdown_pagebreaks(cleaned)
+    root = ET.Element("div")
+    for idx, section in enumerate(sections):
+        if idx > 0:
+            ET.SubElement(root, "div", {"class": "page-break"})
+        if not section.strip():
+            continue
+        raw_html = markdown2.markdown(
+            section,
+            extras=["fenced-code-blocks", "tables", "strike", "cuddled-lists"],
+            safe_mode="escape",
+        )
+        builder = _HtmlToXhtmlTreeBuilder()
+        builder.feed(str(raw_html))
+        builder.close()
+        for child in builder.root:
+            root.append(child)
+    return root
 
 
 def _assign_heading_ids(body: ET.Element) -> list[tuple[str, str]]:
@@ -603,7 +666,10 @@ def _append_pdf_flowables(
                 flowables.append(table)
                 flowables.append(Spacer(1, 6))
         elif tag == "div":
-            _append_pdf_flowables(elem, flowables, styles)
+            if elem.get("class") == "page-break":
+                flowables.append(PageBreak())
+            else:
+                _append_pdf_flowables(elem, flowables, styles)
 
 
 def build_pdf(title: str, markdown: str, *, author: str | None = None) -> bytes:
@@ -638,6 +704,31 @@ def build_pdf(title: str, markdown: str, *, author: str | None = None) -> bytes:
     return buf.getvalue()
 
 
+def build_note(title: str, markdown: str) -> bytes:
+    """Build an editable Supernote `.note` notebook from Markdown text.
+
+    Renders Markdown onto `BGLAYER` (`style="stylized"`) with automatic TOC
+    entries and `#keyword` extraction so the user can handwrite directly on
+    `MAINLAYER` on their tablet. Prepends `# {title}` when `markdown` does not
+    already start with a Markdown heading.
+    """
+    doc_title, _ = _normalize_metadata(title, None)
+    heading_title = _WHITESPACE_RE.sub(" ", doc_title)
+    cleaned_markdown = _strip_xml_illegal_chars(markdown)
+    if _LEADING_HEADING_RE.match(cleaned_markdown):
+        body = cleaned_markdown
+    else:
+        body = f"# {heading_title}\n\n{cleaned_markdown}"
+    return create_notebook(
+        body,
+        style=RenderStyle.STYLIZED,
+        background=BackgroundStyle.WHITE,
+        auto_toc=True,
+        extract_keywords=True,
+        max_pages=MAX_NOTE_PAGES,
+    )
+
+
 def build_document(
     title: str,
     markdown: str,
@@ -645,7 +736,7 @@ def build_document(
     fmt: DocumentFormat = DocumentFormat.EPUB,
     author: str | None = None,
 ) -> BuiltDocument:
-    """Render Markdown into an e-ink-formatted `.epub` or `.pdf` `BuiltDocument`."""
+    """Render Markdown into an e-ink-formatted `.epub`, `.pdf`, or `.note` `BuiltDocument`."""
     if fmt == DocumentFormat.EPUB:
         return BuiltDocument(
             content=build_epub(title, markdown, author=author),
@@ -657,5 +748,11 @@ def build_document(
             content=build_pdf(title, markdown, author=author),
             file_name=sanitize_filename(title, "pdf"),
             media_type=_PDF_MEDIA_TYPE,
+        )
+    if fmt == DocumentFormat.NOTE:
+        return BuiltDocument(
+            content=build_note(title, markdown),
+            file_name=sanitize_filename(title, "note"),
+            media_type=_NOTE_MEDIA_TYPE,
         )
     raise ValueError(f"Unsupported document format: {fmt!r}")

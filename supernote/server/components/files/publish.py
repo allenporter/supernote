@@ -1,10 +1,11 @@
 """Shared text/Markdown upload and e-ink publishing pipeline for `FilesComponent`.
 
 Supports uploading UTF-8 text verbatim (`format="raw"`) or rendering Markdown
-into an e-ink `.epub` or A5 `.pdf` via `builder.build_document` on a worker
-thread (keeping the async event loop responsive during ReportLab PDF rendering),
-then committing the result into `/INBOX` (or another target folder) via
-`commit_bytes_upload` so connected Supernote tablets sync automatically.
+into an e-ink `.epub`, A5 `.pdf`, or editable `.note` notebook via
+`builder.build_document` on a worker thread (keeping the async event loop
+responsive during PDF/PNG rendering), then committing the result into `/INBOX`
+(or another target folder) via `commit_bytes_upload` so connected Supernote
+tablets sync automatically.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from .upload import (
 __all__ = [
     "DEFAULT_PUBLISH_DIRECTORY",
     "MAX_MARKDOWN_BYTES",
+    "MAX_NOTE_MARKDOWN_BYTES",
     "UploadedDocumentResult",
     "parse_document_format",
     "publish_markdown_document",
@@ -33,7 +35,8 @@ __all__ = [
 ]
 
 DEFAULT_PUBLISH_DIRECTORY = "/INBOX"
-MAX_MARKDOWN_BYTES = 2 * 1024 * 1024  # 2 MiB of Markdown text
+MAX_MARKDOWN_BYTES = 2 * 1024 * 1024  # 2 MiB of Markdown text (EPUB/PDF)
+MAX_NOTE_MARKDOWN_BYTES = 256 * 1024  # 256 KiB of Markdown text (.note raster pages)
 
 
 @dataclass(frozen=True)
@@ -44,14 +47,14 @@ class UploadedDocumentResult:
     """Committed `FileEntity` in the user's VFS."""
 
     format: str
-    """Effective output format (`"raw"`, `"epub"`, or `"pdf"`)."""
+    """Effective output format (`"raw"`, `"epub"`, `"pdf"`, or `"note"`)."""
 
     media_type: str | None = None
-    """MIME media type for rendered formats (`application/epub+zip` or `application/pdf`)."""
+    """MIME media type for rendered formats (`application/epub+zip`, `application/pdf`, or `application/octet-stream`)."""
 
 
 def parse_document_format(fmt: str) -> DocumentFormat:
-    """Parse and validate a requested rendered output format (`epub` or `pdf`)."""
+    """Parse and validate a requested rendered output format (`epub`, `pdf`, or `note`)."""
     cleaned = fmt.strip().lower()
     try:
         return DocumentFormat(cleaned)
@@ -77,14 +80,17 @@ async def publish_markdown_document(
     cause_seq: str | None = None,
     reason: str | None = None,
 ) -> tuple[FileEntity, BuiltDocument]:
-    """Render Markdown into an e-ink `.epub` or `.pdf` and commit it to Supernote cloud storage."""
+    """Render Markdown into an e-ink `.epub`, `.pdf`, or `.note` and commit it to Supernote cloud storage."""
     cleaned_title = title.strip()
     if not cleaned_title:
         raise ValueError("title must be non-empty.")
     if not markdown or not markdown.strip():
         raise ValueError("content must be non-empty.")
-    if len(markdown.encode("utf-8")) > MAX_MARKDOWN_BYTES:
-        raise ValueError(f"content exceeds {MAX_MARKDOWN_BYTES} bytes limit.")
+    max_bytes = (
+        MAX_NOTE_MARKDOWN_BYTES if fmt == DocumentFormat.NOTE else MAX_MARKDOWN_BYTES
+    )
+    if len(markdown.encode("utf-8")) > max_bytes:
+        raise ValueError(f"content exceeds {max_bytes} bytes limit.")
 
     if file_name is not None:
         if err_msg := validate_file_name(file_name):
@@ -147,7 +153,7 @@ async def upload_text_document(
     reason: str | None = None,
     max_raw_bytes: int = MAX_UPLOAD_BYTES,
 ) -> UploadedDocumentResult:
-    """Upload UTF-8 text verbatim (`format='raw'`) or rendered to e-ink EPUB/PDF."""
+    """Upload UTF-8 text verbatim (`format='raw'`) or rendered to e-ink EPUB/PDF/note."""
     cleaned_format = format.strip().lower()
     if cleaned_format != "raw":
         fmt = parse_document_format(cleaned_format)

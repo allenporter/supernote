@@ -153,3 +153,15 @@ def test_link_span_parsing_and_renderer_validation() -> None:
         MarkdownRenderer(font_size=0)
     with pytest.raises(ValueError, match="page_width and page_height must be positive"):
         MarkdownRenderer(page_width=-10)
+    with pytest.raises(ValueError, match="max_pages must be positive"):
+        MarkdownRenderer(max_pages=0)
+
+
+def test_renderer_max_pages_enforces_exact_boundary() -> None:
+    """`max_pages` permits exact-count renders and raises `ValueError` once exceeded."""
+    renderer = MarkdownRenderer(max_pages=2)
+    pages = renderer.render("# Page 1\n\n---\n\n# Page 2\n")
+    assert len(pages) == 2
+
+    with pytest.raises(ValueError, match="maximum of 2 pages"):
+        renderer.render("# Page 1\n\n---\n\n# Page 2\n\n---\n\n# Page 3\n")

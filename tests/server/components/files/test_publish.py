@@ -10,6 +10,7 @@ import pytest
 from supernote.server.components.files.builder import DocumentFormat
 from supernote.server.components.files.publish import (
     MAX_MARKDOWN_BYTES,
+    MAX_NOTE_MARKDOWN_BYTES,
     parse_document_format,
     publish_markdown_document,
 )
@@ -23,6 +24,8 @@ from supernote.server.keys import BLOB_STORAGE_KEY, FILE_SERVICE_KEY
         ("epub", DocumentFormat.EPUB),
         ("EPUB", DocumentFormat.EPUB),
         (" pdf ", DocumentFormat.PDF),
+        ("note", DocumentFormat.NOTE),
+        (" NOTE ", DocumentFormat.NOTE),
     ],
 )
 def test_parse_document_format_valid(raw: str, expected: DocumentFormat) -> None:
@@ -30,7 +33,7 @@ def test_parse_document_format_valid(raw: str, expected: DocumentFormat) -> None
     assert parse_document_format(raw) is expected
 
 
-@pytest.mark.parametrize("bad", ["", "docx", "html", "note"])
+@pytest.mark.parametrize("bad", ["", "docx", "html", "rtf"])
 def test_parse_document_format_invalid(bad: str) -> None:
     """Unsupported format strings raise `ValueError`."""
     with pytest.raises(ValueError, match="Unsupported format"):
@@ -174,4 +177,49 @@ async def test_publish_markdown_rejects_invalid_inputs(
             email=test_users[0],
             title=title,
             markdown=markdown,
+        )
+
+
+async def test_publish_markdown_renders_note_with_extension(
+    client: Any,
+    test_user_id: int,
+    test_users: list[str],
+) -> None:
+    """Publishing with `DocumentFormat.NOTE` appends `.note` and commits a valid `.note` blob."""
+    _ = test_user_id
+    file_service = client.app[FILE_SERVICE_KEY]
+    blob_storage = client.app[BLOB_STORAGE_KEY]
+
+    entity, doc = await publish_markdown_document(
+        file_service,
+        blob_storage,
+        email=test_users[0],
+        title="Sprint Plan",
+        markdown="# Sprint Plan\n\n- Ship note upload\n",
+        fmt=DocumentFormat.NOTE,
+        file_name="sprint-plan",
+    )
+
+    assert entity.name == "sprint-plan.note"
+    assert entity.full_path == "INBOX/sprint-plan.note"
+    assert doc.media_type == "application/octet-stream"
+    assert doc.content.startswith(b"noteSN_FILE_VER_")
+
+
+async def test_publish_markdown_rejects_oversized_note_markdown(
+    client: Any,
+    test_users: list[str],
+) -> None:
+    """Markdown exceeding `MAX_NOTE_MARKDOWN_BYTES` raises `ValueError` for `DocumentFormat.NOTE`."""
+    file_service = client.app[FILE_SERVICE_KEY]
+    blob_storage = client.app[BLOB_STORAGE_KEY]
+
+    with pytest.raises(ValueError, match=str(MAX_NOTE_MARKDOWN_BYTES)):
+        await publish_markdown_document(
+            file_service,
+            blob_storage,
+            email=test_users[0],
+            title="Too Big",
+            markdown="x" * (MAX_NOTE_MARKDOWN_BYTES + 1),
+            fmt=DocumentFormat.NOTE,
         )
