@@ -624,14 +624,16 @@ async def test_ai_and_provider_root_yaml_compatibility(
     assert env_resolved["gemini"].config["api_key"] == "env-gemini-key"
 
 
-async def test_ai_per_field_static_pinning_and_role_clearing(
+async def test_ai_provider_config_does_not_lock_roles_and_role_clearing_persists(
     tmp_path: Path,
     component_core: ServerCore,
 ) -> None:
-    """`SUPERNOTE_GEMINI_API_KEY` pins `ai.providers` without locking `ai` model roles, and clearing roles persists."""
+    """`SUPERNOTE_GEMINI_API_KEY` pins `gemini` without locking `ai` roles, and clearing roles persists."""
     empty_dir = tmp_path / "empty"
     empty_dir.mkdir()
-    with patch.dict(os.environ, {"SUPERNOTE_GEMINI_API_KEY": "secret-gemini-key"}):
+    with patch.dict(
+        os.environ, {"SUPERNOTE_GEMINI_API_KEY": "secret-gemini-key"}, clear=True
+    ):
         core = replace(component_core, config=ServerConfig.load(empty_dir))
 
     loader = ComponentLoader()
@@ -640,11 +642,12 @@ async def test_ai_per_field_static_pinning_and_role_clearing(
     initial_statuses = {s.domain: s for s in await service.list_component_statuses()}
     ai_status = initial_statuses["ai"]
     assert ai_status.read_only is False
-    assert ai_status.field_sources == {"providers": ComponentConfigSource.ENV}
+    assert ai_status.source is ComponentConfigSource.DEFAULT
     assert ai_status.config["providers"]["gemini"]["api_key"] == "***"
+    assert initial_statuses["gemini"].source is ComponentConfigSource.ENV
     assert initial_statuses["gemini"].config["api_key"] == "***"
 
-    # Update ocr and explicitly clear embedding while providers stays ENV-pinned.
+    # Update ocr and explicitly clear embedding while providers stays sourced from ENV.
     updated = await service.update_component_config(
         "ai",
         {
@@ -656,50 +659,44 @@ async def test_ai_per_field_static_pinning_and_role_clearing(
             "embedding": None,
         },
     )
+    assert updated.source is ComponentConfigSource.DATABASE
     assert updated.config["ocr"]["model"] == "gemini-2.5-pro"
     assert updated.config["ocr"]["max_concurrency"] == 2
     assert "embedding" not in updated.config
-    assert updated.field_sources["ocr"] is ComponentConfigSource.DATABASE
-    assert updated.field_sources["embedding"] is ComponentConfigSource.DATABASE
-    assert updated.field_sources["providers"] is ComponentConfigSource.ENV
 
     # Static providers (and API keys) must never be written into SQLite.
     raw_db = await core.coordination.get_value(f"{_COMPONENT_CONFIG_KEY_PREFIX}ai")
     assert raw_db is not None
     persisted = json.loads(raw_db)
     assert "providers" not in persisted
-    assert persisted["embedding"] is None
+    assert "embedding" not in persisted
     assert persisted["ocr"]["model"] == "gemini-2.5-pro"
 
     # Re-resolving preserves cleared embedding instead of resurrecting legacy Gemini defaults.
     re_resolved = (await service.resolve_all())["ai"]
     assert re_resolved.config["ocr"]["model"] == "gemini-2.5-pro"
     assert "embedding" not in re_resolved.config
+    assert re_resolved.config["providers"]["gemini"]["api_key"] == "secret-gemini-key"
 
-    # Pinning SUPERNOTE_GEMINI_OCR_MODEL locks ocr/summary while leaving text editable.
+    # Pinning SUPERNOTE_GEMINI_OCR_MODEL marks `ai` as ENV-managed (whole-component read-only).
     with patch.dict(
         os.environ,
         {
             "SUPERNOTE_GEMINI_API_KEY": "secret-gemini-key",
             "SUPERNOTE_GEMINI_OCR_MODEL": "gemini-2.5-flash",
         },
+        clear=True,
     ):
         core_pinned = replace(component_core, config=ServerConfig.load(empty_dir))
     service = ConfigService(core=core_pinned, loader=loader)
 
     with pytest.raises(
         ConfigurationConflictError,
-        match="Field 'ocr' of component 'ai' is managed by env configuration",
+        match="Component 'ai' is managed by env configuration",
     ):
         await service.update_component_config(
             "ai", {"ocr": {"provider": "gemini", "model": "gemini-2.5-pro"}}
         )
-
-    text_updated = await service.update_component_config(
-        "ai", {"text": {"provider": "gemini", "model": "gemini-2.5-pro"}}
-    )
-    assert text_updated.config["text"]["model"] == "gemini-2.5-pro"
-    assert text_updated.config["ocr"]["model"] == "gemini-2.5-flash"
 
 
 async def test_secret_redaction_preserves_existing_secret_on_partial_update(
@@ -944,18 +941,23 @@ async def test_ai_live_reconfiguration_rejects_unconfigured_provider_and_rolls_b
     assert rolled_back is not None and rolled_back.model_id == "fake-ocr-v1"
 
 
-async def test_ai_granular_static_normalization_providers_guard_and_empty_put(
+async def test_ai_yaml_providers_only_keeps_roles_editable_and_rejects_provider_mutations(
     component_core: ServerCore,
     tmp_path: Path,
 ) -> None:
-    """Normalized YAML fields don't false-409, `ai.providers` edits are rejected, and empty PUT stays default."""
+    """YAML `ai.providers` / `gemini_api_key` pins provider components without locking `ai`, while `PUT` rejects provider edits."""
     cfg_path = tmp_path / "config.yaml"
     cfg_path.write_text(
         yaml.safe_dump(
             {
                 "gemini_api_key": "yaml-key-123",
                 "ai": {
-                    "ocr": {"provider": "gemini", "model": "gemini-2.5-flash"},
+                    "providers": {
+                        "local": {
+                            "type": "openai",
+                            "base_url": "http://localhost:11434/v1",
+                        }
+                    }
                 },
             }
         ),
@@ -963,75 +965,34 @@ async def test_ai_granular_static_normalization_providers_guard_and_empty_put(
     )
     with patch.dict(os.environ, {}, clear=True):
         server_config = ServerConfig.load(str(tmp_path))
-    assert server_config.component_sources["gemini"] is ComponentConfigSource.YAML
-    assert (
-        server_config.component_field_sources["ai"]["providers"]
-        is ComponentConfigSource.YAML
-    )
-
-    # Unpinned `ai.providers` cannot be mutated via runtime API; empty PUT keeps DEFAULT source.
-    default_service = ConfigService(
-        core=component_core,
-        loader=ComponentLoader(),
-        specs=tuple(s for s in BUILTIN_COMPONENTS if s.domain == "ai"),
-    )
-    empty_put = await default_service.update_component_config("ai", {})
-    assert empty_put.source is ComponentConfigSource.DEFAULT
-    with pytest.raises(InvalidInputError, match="config.yaml or environment variables"):
-        await default_service.update_component_config(
-            "ai",
-            {
-                "providers": {
-                    "local": {"type": "openai", "base_url": "http://localhost:11434/v1"}
-                }
-            },
-        )
 
     core = replace(component_core, config=server_config)
     service = ConfigService(
         core=core,
         loader=ComponentLoader(),
-        specs=tuple(s for s in BUILTIN_COMPONENTS if s.domain == "ai"),
+        specs=tuple(
+            s for s in BUILTIN_COMPONENTS if s.domain in {"ai", "gemini", "openai"}
+        ),
     )
+    statuses = {s.domain: s for s in await service.list_component_statuses()}
+    assert statuses["gemini"].source is ComponentConfigSource.YAML
+    assert statuses["openai"].source is ComponentConfigSource.YAML
+    assert statuses["ai"].source is ComponentConfigSource.DEFAULT
+    assert statuses["ai"].read_only is False
 
-    # Echoing YAML-pinned `ocr` without default `max_concurrency: 5` must NOT 409.
+    # Runtime edits to roles succeed, while direct edits to `ai.providers` are rejected.
     updated = await service.update_component_config(
         "ai",
-        {
-            "ocr": {"provider": "gemini", "model": "gemini-2.5-flash"},
-            "summary": {"provider": "gemini", "model": "gemini-2.5-pro"},
-        },
+        {"summary": {"provider": "local", "model": "llama3"}},
     )
-    assert updated.config["summary"]["model"] == "gemini-2.5-pro"
+    assert updated.config["summary"]["model"] == "llama3"
 
-
-def test_legacy_gemini_env_vars_only_pin_gemini_roles(tmp_path: Path) -> None:
-    """`SUPERNOTE_GEMINI_*` env vars only pin AI roles when Gemini is active for those roles."""
-    cfg_path = tmp_path / "config.yaml"
-    cfg_path.write_text("{}", encoding="utf-8")
-
-    # Without GEMINI_API_KEY, SUPERNOTE_GEMINI_OCR_MODEL must not falsely lock ocr/summary.
-    with patch.dict(
-        os.environ,
-        {"SUPERNOTE_GEMINI_OCR_MODEL": "gemini-2.5-pro"},
-        clear=True,
-    ):
-        cfg_no_key = ServerConfig.load(str(tmp_path))
-    assert "ocr" not in cfg_no_key.component_field_sources.get("ai", {})
-    assert "summary" not in cfg_no_key.component_field_sources.get("ai", {})
-
-    # With GEMINI_API_KEY + SUPERNOTE_GEMINI_MAX_CONCURRENCY, all 3 legacy Gemini roles pin to ENV.
-    with patch.dict(
-        os.environ,
-        {
-            "SUPERNOTE_GEMINI_API_KEY": "env-key-123",
-            "SUPERNOTE_GEMINI_MAX_CONCURRENCY": "8",
-        },
-        clear=True,
-    ):
-        cfg_with_key = ServerConfig.load(str(tmp_path))
-    ai_fields = cfg_with_key.component_field_sources["ai"]
-    assert ai_fields["providers"] is ComponentConfigSource.ENV
-    assert ai_fields["ocr"] is ComponentConfigSource.ENV
-    assert ai_fields["summary"] is ComponentConfigSource.ENV
-    assert ai_fields["embedding"] is ComponentConfigSource.ENV
+    with pytest.raises(InvalidInputError, match="config.yaml or environment variables"):
+        await service.update_component_config(
+            "ai",
+            {
+                "providers": {
+                    "other": {"type": "openai", "base_url": "http://localhost:8000/v1"}
+                }
+            },
+        )

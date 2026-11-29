@@ -13,7 +13,7 @@ import importlib
 import json
 import logging
 from collections.abc import Mapping, Sequence
-from dataclasses import MISSING, dataclass, field, fields, is_dataclass
+from dataclasses import MISSING, dataclass, fields, is_dataclass
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
@@ -73,23 +73,6 @@ _PROTECTED_DYNAMIC_DOMAINS: frozenset[str] = frozenset(
 )
 _SECRET_FIELD_NAMES: frozenset[str] = frozenset({"api_key", "secret"})
 _REDACTED_SECRET = "***"
-_SOURCE_PRIORITY: dict[ComponentConfigSource, int] = {
-    ComponentConfigSource.DEFAULT: 0,
-    ComponentConfigSource.DATABASE: 1,
-    ComponentConfigSource.YAML: 2,
-    ComponentConfigSource.ENV: 3,
-}
-
-
-def _highest_source(
-    *sources: ComponentConfigSource | None,
-) -> ComponentConfigSource:
-    """Return the highest-priority `ComponentConfigSource` among ``sources``."""
-    best = ComponentConfigSource.DEFAULT
-    for src in sources:
-        if src is not None and _SOURCE_PRIORITY[src] > _SOURCE_PRIORITY[best]:
-            best = src
-    return best
 
 
 def _redact_secrets(value: Any) -> Any:
@@ -164,7 +147,11 @@ class ConfigurationConflictError(SupernoteError):
 
 
 def _configured_ai_provider_domains(server_config: ServerConfig) -> set[str]:
-    return server_config.ai.active_provider_types & _AI_PROVIDER_DOMAINS
+    declared = {
+        server_config.ai.provider_type(name).strip().lower()
+        for name in server_config.ai.providers
+    }
+    return (server_config.ai.active_provider_types | declared) & _AI_PROVIDER_DOMAINS
 
 
 def _bridge_ai_provider_configs(
@@ -224,9 +211,8 @@ def _resolve_static_component_sources(
     domains (`apple`, `fake_ai`, `gemini`, `openai`).
     """
     sources = dict(server_config.component_sources)
-    if "ai" in sources:
-        for domain in _configured_ai_provider_domains(server_config):
-            sources.setdefault(domain, sources["ai"])
+    for domain in _configured_ai_provider_domains(server_config):
+        sources.setdefault(domain, sources.get("ai", ComponentConfigSource.YAML))
     return sources
 
 
@@ -303,8 +289,6 @@ class ResolvedComponentConfig:
     """Whether the component is configured as enabled after resolving all priority tiers."""
     source: ComponentConfigSource
     """Winning configuration tier (`ENV`, `YAML`, `DATABASE`, or `DEFAULT`)."""
-    field_sources: dict[str, ComponentConfigSource] = field(default_factory=dict)
-    """Per-field provenance for components supporting granular runtime edits."""
 
 
 def load_component_config_schema(
@@ -390,16 +374,14 @@ async def async_resolve_component_configs(
     """
     static_configs = build_static_component_configs(server_config)
     static_sources = _resolve_static_component_sources(server_config)
-    static_field_sources_by_domain = server_config.component_field_sources
     resolved: dict[str, ResolvedComponentConfig] = {}
 
     for spec in specs:
         domain = spec.domain
         static_cfg = copy.deepcopy(static_configs.get(domain, {}))
         static_source = static_sources.get(domain)
-        is_granular = spec.granular_config
 
-        if not is_granular and static_source is not None and static_source.is_static:
+        if static_source is not None and static_source.is_static:
             enabled = is_component_enabled(spec, static_cfg)
             static_cfg["enabled"] = enabled
             resolved[domain] = ResolvedComponentConfig(
@@ -410,19 +392,6 @@ async def async_resolve_component_configs(
             )
             continue
 
-        static_field_sources: dict[str, ComponentConfigSource] = (
-            dict(static_field_sources_by_domain.get(domain, {})) if is_granular else {}
-        )
-        if domain == "ai" and static_cfg.get("providers"):
-            provider_static = _highest_source(
-                *(static_sources.get(d) for d in _AI_PROVIDER_DOMAINS)
-            )
-            if provider_static.is_static:
-                static_field_sources.setdefault("providers", provider_static)
-
-        effective_cfg = copy.deepcopy(static_cfg)
-        effective_field_sources = dict(static_field_sources)
-        used_db = False
         raw_db_json = await coordination.get_value(
             f"{_COMPONENT_CONFIG_KEY_PREFIX}{domain}"
         )
@@ -434,22 +403,19 @@ async def async_resolve_component_configs(
                     raise ValueError("Persisted component config must be a JSON object")
                 if "enabled" in parsed and not isinstance(parsed["enabled"], bool):
                     raise ValueError("Component 'enabled' field must be a boolean")
-                candidate_cfg = copy.deepcopy(static_cfg)
-                candidate_field_sources = dict(static_field_sources)
-                for key, val in parsed.items():
-                    if key in static_field_sources:
-                        continue
-                    if val is None and is_granular:
-                        candidate_cfg.pop(key, None)
-                    else:
-                        candidate_cfg[key] = val
-                    if is_granular:
-                        candidate_field_sources[key] = ComponentConfigSource.DATABASE
+                if domain == "ai" and "providers" in static_cfg:
+                    parsed["providers"] = copy.deepcopy(static_cfg["providers"])
                 if schema_cls is not None:
-                    schema_cls.from_dict(candidate_cfg if is_granular else parsed)
-                effective_cfg = candidate_cfg
-                effective_field_sources = candidate_field_sources
-                used_db = True
+                    schema_cls.from_dict(parsed)
+                enabled = is_component_enabled(spec, parsed)
+                parsed["enabled"] = enabled
+                resolved[domain] = ResolvedComponentConfig(
+                    domain=domain,
+                    config=parsed,
+                    enabled=enabled,
+                    source=ComponentConfigSource.DATABASE,
+                )
+                continue
             except (
                 json.JSONDecodeError,
                 InvalidFieldValue,
@@ -464,23 +430,13 @@ async def async_resolve_component_configs(
                     err,
                 )
 
-        enabled = is_component_enabled(spec, effective_cfg)
-        effective_cfg["enabled"] = enabled
-        overall_source = (
-            _highest_source(static_source, *effective_field_sources.values())
-            if is_granular
-            else (
-                ComponentConfigSource.DATABASE
-                if used_db
-                else ComponentConfigSource.DEFAULT
-            )
-        )
+        enabled = is_component_enabled(spec, static_cfg)
+        static_cfg["enabled"] = enabled
         resolved[domain] = ResolvedComponentConfig(
             domain=domain,
-            config=effective_cfg,
+            config=static_cfg,
             enabled=enabled,
-            source=overall_source,
-            field_sources=effective_field_sources,
+            source=ComponentConfigSource.DEFAULT,
         )
 
         # Legacy one-off: `oauth` inherits `mcp`'s resolved enabled state when not configured directly.
@@ -546,28 +502,18 @@ class ConfigService:
         entry: ResolvedComponentConfig,
     ) -> ComponentStatusVO:
         running = self._loader.is_running(spec.domain)
-        if spec.granular_config:
-            enabled_src = entry.field_sources.get(
-                "enabled", ComponentConfigSource.DEFAULT
-            )
-            read_only = (
-                enabled_src.is_static or spec.domain in _PROTECTED_DYNAMIC_DOMAINS
-            )
-        else:
-            read_only = (
-                entry.source.is_static or spec.domain in _PROTECTED_DYNAMIC_DOMAINS
-            )
         return ComponentStatusVO(
             domain=spec.domain,
             enabled=entry.enabled,
             running=running,
             source=entry.source,
-            read_only=read_only,
+            read_only=(
+                entry.source.is_static or spec.domain in _PROTECTED_DYNAMIC_DOMAINS
+            ),
             runtime_configurable=spec.runtime_configurable,
             restart_required=(entry.enabled != running),
             config=_redact_secrets(entry.config),
             fields=extract_component_field_specs(spec),
-            field_sources=dict(entry.field_sources),
         )
 
     def list_running_domains(self) -> list[str]:
@@ -629,7 +575,7 @@ class ConfigService:
         async with self._update_lock:
             resolved = await self.resolve_all()
             current_entry = resolved[domain]
-            if not spec.granular_config and current_entry.source.is_static:
+            if current_entry.source.is_static:
                 raise ConfigurationConflictError(
                     f"Component '{domain}' is managed by {current_entry.source} configuration and is read-only."
                 )
@@ -678,26 +624,15 @@ class ConfigService:
                         f"Invalid configuration for component '{domain}': {err}"
                     ) from err
 
-            if spec.granular_config:
-                for key in restored_updates:
-                    field_src = current_entry.field_sources.get(key)
-                    if (
-                        field_src is not None
-                        and field_src.is_static
-                        and merged_config.get(key) != current_entry.config.get(key)
-                    ):
-                        raise ConfigurationConflictError(
-                            f"Field '{key}' of component '{domain}' is managed by {field_src} configuration and is read-only."
-                        )
-                if (
-                    domain == "ai"
-                    and "providers" in restored_updates
-                    and merged_config.get("providers")
-                    != current_entry.config.get("providers")
-                ):
-                    raise InvalidInputError(
-                        "AI providers must be configured in config.yaml or environment variables."
-                    )
+            if (
+                domain == "ai"
+                and "providers" in restored_updates
+                and merged_config.get("providers")
+                != current_entry.config.get("providers")
+            ):
+                raise InvalidInputError(
+                    "AI providers must be configured in config.yaml or environment variables."
+                )
 
             merged_config["enabled"] = is_component_enabled(spec, merged_config)
             self._validate_dependency_graph(
@@ -739,26 +674,11 @@ class ConfigService:
                         ) from err
                     live_updated_comp = existing_comp
 
-            if spec.granular_config:
-                updated_field_sources = dict(current_entry.field_sources)
-                for key in restored_updates:
-                    field_src = current_entry.field_sources.get(key)
-                    if field_src is None or not field_src.is_static:
-                        updated_field_sources[key] = ComponentConfigSource.DATABASE
-                db_payload = {
-                    key: merged_config.get(key)
-                    for key, src in updated_field_sources.items()
-                    if src is ComponentConfigSource.DATABASE
-                }
-                overall_source = _highest_source(
-                    current_entry.source,
-                    *updated_field_sources.values(),
-                )
-            else:
-                updated_field_sources = {}
-                db_payload = merged_config
-                overall_source = ComponentConfigSource.DATABASE
-
+            db_payload = (
+                {k: v for k, v in merged_config.items() if k != "providers"}
+                if domain == "ai"
+                else merged_config
+            )
             try:
                 await async_save_component_config(
                     self._coordination, domain, db_payload
@@ -773,8 +693,7 @@ class ConfigService:
                 domain=domain,
                 config=merged_config,
                 enabled=bool(merged_config["enabled"]),
-                source=overall_source,
-                field_sources=updated_field_sources,
+                source=ComponentConfigSource.DATABASE,
             )
             status_vo = self._build_status_vo(spec, updated_entry)
             logger.info(
