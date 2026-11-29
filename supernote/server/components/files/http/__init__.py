@@ -17,13 +17,12 @@ Exposes HTTP endpoints for cloud file management:
 from __future__ import annotations
 
 import hashlib
-from dataclasses import dataclass
 from http import HTTPStatus
 
 from aiohttp import web
-from mashumaro.mixins.json import DataClassJSONMixin
 
 from supernote.models.base import ErrorCode, create_error_response
+from supernote.models.extended import UploadDocumentRequestDTO
 from supernote.server.components.http import (
     HttpRegistrar,
     parse_json_dto,
@@ -42,7 +41,7 @@ from supernote.server.exceptions import (
 from supernote.server.keys import REQUEST_USER_KEY
 from supernote.server.routes.decorators import public_route
 
-from ..publish import DEFAULT_PUBLISH_DIRECTORY, upload_text_document
+from ..publish import upload_text_document
 from ..upload import (
     MAX_UPLOAD_BYTES,
     UPLOAD_TICKET_PREFIX,
@@ -55,38 +54,6 @@ from . import file_device, file_web, oss
 __all__ = ["UploadDocumentRequestDTO", "async_setup_http"]
 
 _READ_CHUNK_BYTES = 64 * 1024  # 64 KiB
-
-
-@dataclass
-class UploadDocumentRequestDTO(DataClassJSONMixin):
-    """Request body for `POST /api/extended/files/upload` (mirrors MCP `upload_document`)."""
-
-    content: str
-    """UTF-8 text or Markdown content to upload or render (`<!-- pagebreak -->` on its own line forces a page break in `epub`/`pdf`/`note`)."""
-
-    directory_path: str = DEFAULT_PUBLISH_DIRECTORY
-    """Target VFS folder path (default: `"/INBOX"`)."""
-
-    file_name: str | None = None
-    """Target filename; required for `format="raw"`, optional for `epub`/`pdf`/`note`."""
-
-    format: str = "raw"
-    """Output format: `"raw"` (default), `"epub"`, `"pdf"`, or `"note"`."""
-
-    title: str | None = None
-    """Document title for `epub`/`pdf`/`note` heading, metadata, and default filename."""
-
-    author: str | None = None
-    """Optional author metadata embedded in rendered `epub`/`pdf` documents."""
-
-    overwrite: bool = False
-    """Replace an existing file with the same name when True (default: False)."""
-
-    cause_seq: str | None = None
-    """Optional causal domain event sequence ID for provenance tracking."""
-
-    reason: str | None = None
-    """Optional human-readable reason for uploading the document."""
 
 
 def _error_response(message: str, code: ErrorCode, status: HTTPStatus) -> web.Response:

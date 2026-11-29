@@ -13,6 +13,7 @@ import getpass
 import json
 import logging
 import os
+import posixpath
 import sys
 import time
 import traceback
@@ -351,8 +352,113 @@ async def async_cloud_upload(
         sys.exit(1)
 
 
+def _split_document_upload_target(
+    remote_path: str | None, local_path: str, fmt: str
+) -> tuple[str, str | None]:
+    """Resolve `(directory_path, file_name)` for `POST /api/extended/files/upload`."""
+    default_name = (
+        os.path.basename(local_path) if fmt == "raw" and local_path != "-" else None
+    )
+    if not remote_path:
+        return "/INBOX", default_name
+    if remote_path.endswith("/"):
+        return remote_path.rstrip("/") or "/", default_name
+    parent, name = posixpath.split(remote_path)
+    return parent or "/", name or default_name
+
+
+async def async_cloud_upload_document(
+    local_path: str,
+    remote_path: str | None = None,
+    *,
+    format: str = "raw",
+    title: str | None = None,
+    author: str | None = None,
+    overwrite: bool = False,
+    verbose: bool = False,
+) -> None:
+    """Upload UTF-8 text or Markdown (verbatim or rendered to EPUB, PDF, or `.note`)."""
+    setup_logging(verbose)
+
+    try:
+        if local_path == "-":
+            content = sys.stdin.read()
+        else:
+            if not os.path.isfile(local_path):
+                print(f"Error: Local file not found: {local_path}")
+                sys.exit(1)
+            content = Path(local_path).read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        source_label = "stdin" if local_path == "-" else local_path
+        print(
+            f"Error: {source_label} is not valid UTF-8 text "
+            "(omit --format for binary uploads)."
+        )
+        sys.exit(1)
+    except OSError as err:
+        print(f"Error reading {local_path}: {err}")
+        sys.exit(1)
+
+    directory_path, file_name = _split_document_upload_target(
+        remote_path, local_path, format
+    )
+    resolved_title = (
+        title
+        if title is not None
+        else (
+            Path(local_path).stem
+            if format != "raw" and file_name is None and local_path != "-"
+            else None
+        )
+    )
+
+    try:
+        async with create_session() as sn:
+            extended_client = extended.ExtendedClient(sn.client)
+            source_label = "stdin" if local_path == "-" else local_path
+            print(f"Uploading {source_label} to {directory_path} (format={format})...")
+            res = await extended_client.upload_document(
+                content,
+                directory_path=directory_path,
+                file_name=file_name,
+                format=format,
+                title=resolved_title,
+                author=author,
+                overwrite=overwrite,
+            )
+            if res.file is not None:
+                print(f"✓ Uploaded {res.file.path} ({res.file.size} bytes)")
+            else:
+                print("✓ Upload successful!")
+    except SupernoteException as err:
+        print(f"Error: {err}")
+        sys.exit(1)
+
+
 def subcommand_cloud_upload(args: argparse.Namespace) -> None:
     """Handler for cloud-upload subcommand."""
+    if args.format is not None or args.local_path == "-":
+        _run_cloud(
+            args,
+            async_cloud_upload_document(
+                args.local_path,
+                args.remote_path,
+                format=args.format or "raw",
+                title=args.title,
+                author=args.author,
+                overwrite=args.overwrite,
+                verbose=args.verbose,
+            ),
+        )
+        return
+
+    if args.title is not None or args.author is not None or args.overwrite:
+        print(
+            "Error: --title, --author, and --overwrite require --format "
+            "(or '-' for stdin)."
+        )
+        sys.exit(2)
+
     # If remote_path is not provided, use the same filename in the root directory
     remote_path = args.remote_path
     if not remote_path:
@@ -1181,12 +1287,42 @@ def add_parser(subparsers: Any) -> None:
     # 'cloud upload' subcommand
     parser_upload = cloud_subparsers.add_parser(
         "upload",
-        help="Upload a file to Supernote Cloud",
+        help="Upload a file or render Markdown to EPUB/PDF/note in Supernote Cloud",
         parents=[auth_subparser],
     )
-    parser_upload.add_argument("local_path", type=str, help="Local file path")
     parser_upload.add_argument(
-        "remote_path", type=str, nargs="?", help="Cloud destination path (optional)"
+        "local_path",
+        type=str,
+        help="Local file path (or '-' to read UTF-8 text from stdin)",
+    )
+    parser_upload.add_argument(
+        "remote_path",
+        type=str,
+        nargs="?",
+        help="Cloud destination path or folder ending in '/' (optional; defaults to '/INBOX/' with --format)",
+    )
+    parser_upload.add_argument(
+        "--format",
+        choices=("raw", "epub", "pdf", "note"),
+        default=None,
+        help="Render Markdown on the server to 'epub', 'pdf', or 'note' (or upload UTF-8 verbatim with 'raw')",
+    )
+    parser_upload.add_argument(
+        "--title",
+        type=str,
+        default=None,
+        help="Document title for --format epub/pdf/note (defaults to the local file stem)",
+    )
+    parser_upload.add_argument(
+        "--author",
+        type=str,
+        default=None,
+        help="Optional author metadata for --format epub/pdf",
+    )
+    parser_upload.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Replace an existing file with the same name (requires --format or stdin)",
     )
     parser_upload.add_argument(
         "-v", "--verbose", action="store_true", help="Enable verbose logging"

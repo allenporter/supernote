@@ -830,3 +830,81 @@ class WebEpubMetadataVO(BaseResponse):
 
     class Config(BaseConfig):
         serialize_by_alias = True
+
+
+@dataclass
+class UploadDocumentRequestDTO(DataClassJSONMixin):
+    """Request body for `POST /api/extended/files/upload` (mirrors MCP `upload_document`)."""
+
+    content: str
+    """UTF-8 text or Markdown content to upload or render (`<!-- pagebreak -->` on its own line forces a page break in `epub`/`pdf`/`note`)."""
+
+    directory_path: str = "/INBOX"
+    """Target VFS folder path (default: `"/INBOX"`)."""
+
+    file_name: str | None = None
+    """Target filename; required for `format="raw"`, optional for `epub`/`pdf`/`note`."""
+
+    format: str = "raw"
+    """Output format: `"raw"` (default), `"epub"`, `"pdf"`, or `"note"`."""
+
+    title: str | None = None
+    """Document title for `epub`/`pdf`/`note` heading, metadata, and default filename."""
+
+    author: str | None = None
+    """Optional author metadata embedded in rendered `epub`/`pdf` documents."""
+
+    overwrite: bool = False
+    """Replace an existing file with the same name when True (default: False)."""
+
+    cause_seq: str | None = None
+    """Optional causal domain event sequence ID for provenance tracking."""
+
+    reason: str | None = None
+    """Optional human-readable reason for uploading the document."""
+
+
+@dataclass
+class UploadedFileVO(DataClassJSONMixin):
+    """Serialized VFS file entry returned by extended upload endpoints."""
+
+    file_id: str
+    """Stringified 64-bit VFS file ID."""
+
+    parent_id: str
+    """Stringified 64-bit parent folder ID (`"0"` for root)."""
+
+    name: str
+    """Filename within the parent folder."""
+
+    path: str
+    """Full VFS path beginning with `/`."""
+
+    is_folder: bool
+    """Whether the entry represents a folder."""
+
+    size: int
+    """Stored file size in bytes."""
+
+    md5: str | None = None
+    """MD5 hex digest of the stored content, if available."""
+
+    create_time: int = 0
+    """Creation timestamp in milliseconds."""
+
+    update_time: int = 0
+    """Last-modified timestamp in milliseconds."""
+
+
+@dataclass
+class UploadDocumentResponseVO(BaseResponse):
+    """Response VO for `POST /api/extended/files/upload`."""
+
+    file: UploadedFileVO | None = None
+    """Committed VFS file metadata."""
+
+    format: str | None = None
+    """Effective output format (`"raw"`, `"epub"`, `"pdf"`, or `"note"`)."""
+
+    media_type: str | None = None
+    """MIME media type for rendered formats."""

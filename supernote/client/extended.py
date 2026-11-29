@@ -19,6 +19,8 @@ from supernote.models.extended import (
     FileProcessingStatusVO,
     OAuthGrantListResponseVO,
     SystemTaskListVO,
+    UploadDocumentRequestDTO,
+    UploadDocumentResponseVO,
     WebAiStatusVO,
     WebEpubMetadataRequestDTO,
     WebEpubMetadataVO,
@@ -179,4 +181,35 @@ class ExtendedClient:
         dto = WebNoteMetadataRequestDTO(file_id=file_id)
         return await self._client.post_json(
             "/api/extended/file/note/metadata", WebNoteMetadataVO, json=dto.to_dict()
+        )
+
+    async def upload_document(
+        self,
+        content: str,
+        *,
+        directory_path: str = "/INBOX",
+        file_name: str | None = None,
+        format: str = "raw",
+        title: str | None = None,
+        author: str | None = None,
+        overwrite: bool = False,
+        cause_seq: str | None = None,
+        reason: str | None = None,
+    ) -> UploadDocumentResponseVO:
+        """Upload UTF-8 text or Markdown (verbatim or rendered to EPUB, PDF, or `.note`)."""
+        dto = UploadDocumentRequestDTO(
+            content=content,
+            directory_path=directory_path,
+            file_name=file_name,
+            format=format,
+            title=title,
+            author=author,
+            overwrite=overwrite,
+            cause_seq=cause_seq,
+            reason=reason,
+        )
+        return await self._client.post_json(
+            "/api/extended/files/upload",
+            UploadDocumentResponseVO,
+            json=dto.to_dict(),
         )
