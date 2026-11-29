@@ -728,6 +728,81 @@ async def test_background_backfill_runs_all_notebooks_stops_cleanly_and_resets(
         await worker.stop()
 
 
+async def test_background_backfill_stays_running_until_idle_checkpoint_commits(
+    session_manager: DatabaseSessionManager,
+) -> None:
+    """`is_backfill_running` must remain True until the final `idle` checkpoint is committed."""
+    event_bus = LocalEventBus()
+    coord = SqliteCoordinationService(session_manager)
+    event_log = EventLogService(session_manager, coord, event_bus)
+    wiki_service = WikiService(session_manager)
+
+    async with session_manager.session() as session:
+        session.add(
+            UserFileDO(
+                id=10,
+                user_id=1,
+                directory_id=0,
+                file_name="Only.note",
+                is_folder="N",
+                is_active="Y",
+            )
+        )
+        session.add(
+            NotePageContentDO(
+                file_id=10,
+                page_index=0,
+                page_id="P10",
+                text_content="Single notebook content",
+            )
+        )
+        await session.commit()
+
+    worker = WikiCompilerWorker(
+        config=WikiConfig(
+            enabled=True, auto_compile=False, max_source_pages_per_turn=1
+        ),
+        session_manager=session_manager,
+        wiki_service=wiki_service,
+        event_log_service=event_log,
+        event_bus=event_bus,
+        text_model=FakeTextGenerationModel(),
+    )
+
+    idle_write_started = asyncio.Event()
+    allow_idle_write = asyncio.Event()
+    original_update_checkpoint = worker._update_checkpoint
+
+    async def delayed_idle_update(*args: Any, **kwargs: Any) -> None:
+        if kwargs.get("status") == "idle":
+            idle_write_started.set()
+            await allow_idle_write.wait()
+        await original_update_checkpoint(*args, **kwargs)
+
+    worker._update_checkpoint = delayed_idle_update  # type: ignore[method-assign]
+
+    try:
+        started = await worker.start_backfill_job(1, max_files_per_turn=1)
+        assert started.status == "backfilling"
+
+        await asyncio.wait_for(idle_write_started.wait(), timeout=2.0)
+        # While the final `idle` checkpoint write is still in flight, the job must still report running.
+        assert worker.is_backfill_running(1)
+
+        allow_idle_write.set()
+        for _ in range(50):
+            if not worker.is_backfill_running(1):
+                break
+            await asyncio.sleep(0.01)
+
+        assert not worker.is_backfill_running(1)
+        status = await wiki_service.get_status(1)
+        assert status.status == "idle"
+    finally:
+        allow_idle_write.set()
+        await worker.stop()
+
+
 async def test_background_backfill_guards_double_start_preserves_status_and_heals_stale_on_start(
     session_manager: DatabaseSessionManager,
 ) -> None:

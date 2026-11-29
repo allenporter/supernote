@@ -803,6 +803,7 @@ class WikiCompilerWorker:
                 current = asyncio.current_task()
                 errored = False
                 paused = False
+                cancelled = False
                 try:
                     while not stop_event.is_set():
                         res = await self.run_backfill(
@@ -819,6 +820,7 @@ class WikiCompilerWorker:
                         if res.events_processed == 0 and res.pages_updated == 0:
                             break
                 except asyncio.CancelledError:
+                    cancelled = True
                     raise
                 except Exception:
                     errored = True
@@ -826,22 +828,24 @@ class WikiCompilerWorker:
                         "Background wiki backfill failed for user %s", user_id
                     )
                 finally:
-                    if self._backfill_tasks.get(user_id) is current:
-                        self._backfill_tasks.pop(user_id, None)
-                    if self._backfill_stop_events.get(user_id) is stop_event:
-                        self._backfill_stop_events.pop(user_id, None)
-                    if current is not None:
-                        self._active_tasks.discard(current)
-                    if not errored and not paused:
-                        try:
-                            await self._update_checkpoint(
-                                user_id, status="idle", last_error=None
-                            )
-                        except Exception:
-                            logger.debug(
-                                "Skipping final idle checkpoint update for user %s",
-                                user_id,
-                            )
+                    try:
+                        if not errored and not paused and not cancelled:
+                            try:
+                                await self._update_checkpoint(
+                                    user_id, status="idle", last_error=None
+                                )
+                            except Exception:
+                                logger.debug(
+                                    "Skipping final idle checkpoint update for user %s",
+                                    user_id,
+                                )
+                    finally:
+                        if self._backfill_tasks.get(user_id) is current:
+                            self._backfill_tasks.pop(user_id, None)
+                        if self._backfill_stop_events.get(user_id) is stop_event:
+                            self._backfill_stop_events.pop(user_id, None)
+                        if current is not None:
+                            self._active_tasks.discard(current)
 
             task = asyncio.create_task(_loop())
             self._backfill_tasks[user_id] = task
