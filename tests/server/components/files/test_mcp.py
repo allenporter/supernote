@@ -617,3 +617,84 @@ async def test_files_mcp_upload_from_url_maps_oversized_and_remote_errors(
             )
     assert upstream_err["success"] is False
     assert upstream_err["errorCode"] == ErrorCode.INTERNAL_ERROR
+
+
+async def test_files_mcp_upload_document_rendered_epub_and_pdf(
+    client: Any,
+    mcp_url: str,
+    auth_headers: dict[str, str],
+    test_user_id: int,
+) -> None:
+    """`upload_document` renders Markdown to EPUB/PDF in `/INBOX` when `format` is `epub` or `pdf`."""
+    event_bus = client.app[EVENT_BUS_KEY]
+    created_events: list[VfsItemCreatedEvent] = []
+
+    async def _on_created(ev: VfsItemCreatedEvent) -> None:
+        created_events.append(ev)
+
+    event_bus.subscribe(VfsItemCreatedEvent, _on_created)
+
+    async with mcp_session(mcp_url, auth_headers) as session:
+        epub_res = await call_mcp_tool(
+            session,
+            "upload_document",
+            {
+                "title": "LLM Survey",
+                "content": "# LLM Survey\n\nKey findings.\n",
+                "format": "epub",
+                "reason": "deliver survey to inbox",
+            },
+        )
+        pdf_res = await call_mcp_tool(
+            session,
+            "upload_document",
+            {
+                "title": "LLM Survey",
+                "content": "# LLM Survey\n\nKey findings.\n",
+                "format": "pdf",
+            },
+        )
+        await asyncio.sleep(0)
+
+    assert epub_res["success"] is True
+    assert epub_res["format"] == "epub"
+    assert epub_res["media_type"] == "application/epub+zip"
+    assert epub_res["file"]["path"] == "/INBOX/LLM Survey.epub"
+
+    assert pdf_res["success"] is True
+    assert pdf_res["format"] == "pdf"
+    assert pdf_res["media_type"] == "application/pdf"
+    assert pdf_res["file"]["path"] == "/INBOX/LLM Survey.pdf"
+
+    assert len(created_events) == 2
+    assert all(ev.user_id == test_user_id for ev in created_events)
+
+
+async def test_files_mcp_upload_document_rendered_handles_conflict_and_bad_format(
+    mcp_url: str,
+    auth_headers: dict[str, str],
+) -> None:
+    """`upload_document` returns `CONFLICT` on duplicate EPUB and `BAD_REQUEST` on unsupported format."""
+    async with mcp_session(mcp_url, auth_headers) as session:
+        first = await call_mcp_tool(
+            session,
+            "upload_document",
+            {"title": "Duplicate", "content": "v1", "format": "epub"},
+        )
+        assert first["success"] is True
+
+        conflict = await call_mcp_tool(
+            session,
+            "upload_document",
+            {"title": "Duplicate", "content": "v2", "format": "epub"},
+        )
+        assert conflict["success"] is False
+        assert conflict["errorCode"] == ErrorCode.CONFLICT
+
+        bad_fmt = await call_mcp_tool(
+            session,
+            "upload_document",
+            {"title": "Bad", "content": "hello", "format": "rtf"},
+        )
+        assert bad_fmt["success"] is False
+        assert bad_fmt["errorCode"] == ErrorCode.BAD_REQUEST

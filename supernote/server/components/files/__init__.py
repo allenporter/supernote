@@ -4,9 +4,10 @@ Owns Web UI file browser, upload/download, and recycle bin routes
 (`/api/file/*`, `/api/file/recycle/*`), hardware device sync routes
 (`/api/file/2/*`, `/api/file/3/*`), signed local OSS transfer routes
 (`/api/oss/*`), the `UrlSigner`-verified single-use binary upload endpoint
-(`PUT /api/extended/uploads/{upload_id}`), and MCP tools (`list_files`,
-`upload_document`, `upload_from_url`, `create_upload_url`, `create_folder`, and
-`delete_item`).
+(`PUT /api/extended/uploads/{upload_id}`), text/Markdown document upload and
+EPUB/PDF rendering (`POST /api/extended/files/upload`), and MCP tools
+(`list_files`, `upload_document`, `upload_from_url`, `create_upload_url`,
+`create_folder`, and `delete_item`).
 
 Core file storage and VFS state live directly on `ServerCore.file_service`
 (`FileService`) and `ServerCore.blob_storage` (`BlobStorage`).

@@ -7,7 +7,9 @@ tablets stay in sync automatically.
 
 Three upload tools are provided:
 
-- `upload_document`: single-call inline upload for UTF-8 text/Markdown.
+- `upload_document`: single-call upload for UTF-8 text/Markdown, either verbatim
+  (`format="raw"`) or rendered into an e-ink `.epub` or A5 `.pdf`
+  (`format="epub"` / `"pdf"`).
 - `upload_from_url`: server-side fetch of a public `https://` document URL
   (such as an arXiv PDF) directly into `/INBOX` or another cloud folder.
 - `create_upload_url`: mints a short-lived, single-use `UrlSigner`-signed HTTP
@@ -54,6 +56,7 @@ from .fetch import (
     infer_file_name,
     validate_fetch_url,
 )
+from .publish import DEFAULT_PUBLISH_DIRECTORY, upload_text_document
 from .upload import (
     MAX_UPLOAD_BYTES,
     UPLOAD_TICKET_PREFIX,
@@ -154,22 +157,30 @@ async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
 
     async def upload_document(
         ctx: Context,
-        directory_path: str,
-        file_name: str,
         content: str,
+        directory_path: str = DEFAULT_PUBLISH_DIRECTORY,
+        file_name: str | None = None,
+        format: str = "raw",
+        title: str | None = None,
+        author: str | None = None,
         overwrite: bool = False,
         cause_seq: str | None = None,
         reason: str | None = None,
     ) -> dict[str, Any]:
-        """Upload a UTF-8 text or Markdown document to Supernote cloud storage and trigger device sync.
+        """Upload text or Markdown to Supernote cloud storage (verbatim or rendered to e-ink EPUB/PDF).
 
-        For binary files (such as PDFs or EPUBs), use `create_upload_url` and upload
-        the raw bytes via HTTP `PUT` instead.
+        For binary files already on disk, use `create_upload_url`; for public
+        PDF/EPUB URLs (such as arXiv), use `upload_from_url`.
 
         Args:
-            directory_path: Existing target folder path (e.g. `"/INBOX"`, `"/DOCUMENT"`).
-            file_name: Target filename without path separators (e.g. `"brief.md"`, `"notes.txt"`).
-            content: UTF-8 text content (up to 10 MiB).
+            content: UTF-8 text or Markdown content (up to 10 MiB raw, 2 MiB for EPUB/PDF).
+            directory_path: Target folder path (default: `"/INBOX"`, e.g. `"/DOCUMENT"`).
+            file_name: Target filename without path separators. Required for `format="raw"`;
+                optional for `format="epub"` / `"pdf"` (derived from `title` when omitted).
+            format: `"raw"` (default, saves UTF-8 verbatim), `"epub"` (reflowable e-ink EPUB),
+                or `"pdf"` (A5 e-ink PDF).
+            title: Document title for `epub`/`pdf` metadata, heading, and default filename.
+            author: Optional author metadata embedded in rendered `epub`/`pdf` documents.
             overwrite: Replace an existing file with the same name when True (default: False).
             cause_seq: Optional causal domain event sequence ID for provenance tracking.
             reason: Optional human-readable reason for uploading the file.
@@ -181,43 +192,36 @@ async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
             ).to_dict()
         _, email = auth
 
-        if err_msg := validate_file_name(file_name):
-            return create_error_response(err_msg, ErrorCode.BAD_REQUEST).to_dict()
-
-        if len(content) > MAX_INLINE_UPLOAD_BYTES:
-            return create_error_response(
-                f"Upload exceeds {MAX_INLINE_UPLOAD_BYTES} bytes limit.",
-                ErrorCode.BAD_REQUEST,
-            ).to_dict()
-        raw_bytes = content.encode("utf-8")
-        if len(raw_bytes) > MAX_INLINE_UPLOAD_BYTES:
-            return create_error_response(
-                f"Upload exceeds {MAX_INLINE_UPLOAD_BYTES} bytes limit.",
-                ErrorCode.BAD_REQUEST,
-            ).to_dict()
-
         try:
-            dir_entity = await validate_upload_target(
-                file_service, email, directory_path, file_name, overwrite=overwrite
-            )
-            entity = await commit_bytes_upload(
+            result = await upload_text_document(
                 file_service,
                 blob_storage,
                 email=email,
-                directory_id=dir_entity.id,
+                content=content,
+                directory_path=directory_path,
                 file_name=file_name,
-                raw_bytes=raw_bytes,
+                format=format,
+                title=title,
+                author=author,
                 overwrite=overwrite,
                 cause_seq=cause_seq,
                 reason=reason,
+                max_raw_bytes=MAX_INLINE_UPLOAD_BYTES,
             )
+        except ValueError as err:
+            return create_error_response(str(err), ErrorCode.BAD_REQUEST).to_dict()
         except SupernoteError as err:
             return _supernote_error_response(err)
 
-        return {
+        payload: dict[str, Any] = {
             "success": True,
-            "file": serialize_file(entity),
+            "file": serialize_file(result.entity),
         }
+        if result.format != "raw":
+            payload["format"] = result.format
+        if result.media_type is not None:
+            payload["media_type"] = result.media_type
+        return payload
 
     async def create_upload_url(
         ctx: Context,

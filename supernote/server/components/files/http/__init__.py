@@ -10,28 +10,39 @@ Exposes HTTP endpoints for cloud file management:
   (`PUT /api/extended/uploads/{upload_id}`) so clients can stream raw binary
   files (such as PDFs) directly over HTTP without passing file bytes through
   MCP tool arguments.
+- Single-call text/Markdown document upload (`POST /api/extended/files/upload`),
+  saving UTF-8 verbatim (`format="raw"`) or rendered to e-ink `.epub`/`.pdf`.
 """
 
 from __future__ import annotations
 
 import hashlib
+from dataclasses import dataclass
 from http import HTTPStatus
 
 from aiohttp import web
+from mashumaro.mixins.json import DataClassJSONMixin
 
 from supernote.models.base import ErrorCode, create_error_response
-from supernote.server.components.http import HttpRegistrar, verify_signed_user
+from supernote.server.components.http import (
+    HttpRegistrar,
+    parse_json_dto,
+    verify_signed_user,
+)
 from supernote.server.core import ServerCore
 from supernote.server.events import bind_event_actor
 from supernote.server.exceptions import (
     FileAlreadyExists,
     FileNotFound,
+    InvalidInputError,
     InvalidPath,
     QuotaExceeded,
     SupernoteError,
 )
+from supernote.server.keys import REQUEST_USER_KEY
 from supernote.server.routes.decorators import public_route
 
+from ..publish import DEFAULT_PUBLISH_DIRECTORY, upload_text_document
 from ..upload import (
     MAX_UPLOAD_BYTES,
     UPLOAD_TICKET_PREFIX,
@@ -41,9 +52,41 @@ from ..upload import (
 )
 from . import file_device, file_web, oss
 
-__all__ = ["async_setup_http"]
+__all__ = ["UploadDocumentRequestDTO", "async_setup_http"]
 
 _READ_CHUNK_BYTES = 64 * 1024  # 64 KiB
+
+
+@dataclass
+class UploadDocumentRequestDTO(DataClassJSONMixin):
+    """Request body for `POST /api/extended/files/upload` (mirrors MCP `upload_document`)."""
+
+    content: str
+    """UTF-8 text or Markdown content to upload or render."""
+
+    directory_path: str = DEFAULT_PUBLISH_DIRECTORY
+    """Target VFS folder path (default: `"/INBOX"`)."""
+
+    file_name: str | None = None
+    """Target filename; required for `format="raw"`, optional for `epub`/`pdf`."""
+
+    format: str = "raw"
+    """Output format: `"raw"` (default), `"epub"`, or `"pdf"`."""
+
+    title: str | None = None
+    """Document title for `epub`/`pdf` metadata, heading, and default filename."""
+
+    author: str | None = None
+    """Optional author metadata embedded in rendered `epub`/`pdf` documents."""
+
+    overwrite: bool = False
+    """Replace an existing file with the same name when True (default: False)."""
+
+    cause_seq: str | None = None
+    """Optional causal domain event sequence ID for provenance tracking."""
+
+    reason: str | None = None
+    """Optional human-readable reason for uploading the document."""
 
 
 def _error_response(message: str, code: ErrorCode, status: HTTPStatus) -> web.Response:
@@ -164,6 +207,66 @@ async def async_setup_http(core: ServerCore, registrar: HttpRegistrar) -> None:
             return err.to_response()
 
         return web.json_response({"success": True, "file": serialize_file(entity)})
+
+    @routes.post("/api/extended/files/upload")
+    async def handle_upload_document(request: web.Request) -> web.Response:
+        email = request.get(REQUEST_USER_KEY)
+        if not email:
+            return _error_response(
+                "Authentication required.",
+                ErrorCode.UNAUTHORIZED,
+                HTTPStatus.UNAUTHORIZED,
+            )
+
+        try:
+            dto = await parse_json_dto(request, UploadDocumentRequestDTO)
+        except InvalidInputError as err:
+            return _error_response(
+                str(err), ErrorCode.BAD_REQUEST, HTTPStatus.BAD_REQUEST
+            )
+
+        try:
+            result = await upload_text_document(
+                file_service,
+                blob_storage,
+                email=email,
+                content=dto.content,
+                directory_path=dto.directory_path,
+                file_name=dto.file_name,
+                format=dto.format,
+                title=dto.title,
+                author=dto.author,
+                overwrite=dto.overwrite,
+                cause_seq=dto.cause_seq,
+                reason=dto.reason,
+            )
+        except ValueError as err:
+            return _error_response(
+                str(err), ErrorCode.BAD_REQUEST, HTTPStatus.BAD_REQUEST
+            )
+        except FileNotFound as err:
+            return _error_response(str(err), ErrorCode.NOT_FOUND, HTTPStatus.NOT_FOUND)
+        except InvalidPath as err:
+            return _error_response(
+                str(err), ErrorCode.BAD_REQUEST, HTTPStatus.BAD_REQUEST
+            )
+        except FileAlreadyExists as err:
+            return _error_response(str(err), ErrorCode.CONFLICT, HTTPStatus.CONFLICT)
+        except QuotaExceeded as err:
+            return _error_response(
+                str(err), ErrorCode.QUOTA_EXCEEDED, HTTPStatus.INSUFFICIENT_STORAGE
+            )
+        except SupernoteError as err:
+            return err.to_response()
+
+        payload: dict[str, object] = {
+            "success": True,
+            "file": serialize_file(result.entity),
+            "format": result.format,
+        }
+        if result.media_type is not None:
+            payload["media_type"] = result.media_type
+        return web.json_response(payload)
 
     registrar.router.add_routes(file_web.routes)
     registrar.router.add_routes(file_device.routes)
