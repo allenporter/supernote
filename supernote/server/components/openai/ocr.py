@@ -63,4 +63,9 @@ async def async_setup_ocr(core: ServerCore, registrar: AiRegistrar) -> None:
         backend = resolve_openai_backend(core, provider)
         return OpenAIOcrModel(backend, model) if backend is not None else None
 
+    async def _list_models(provider: str) -> list[str] | None:
+        backend = resolve_openai_backend(core, provider)
+        return await backend.list_models() if backend is not None else None
+
     registrar.register_ocr("openai", _create)
+    registrar.register_model_lister("openai", _list_models)

@@ -599,6 +599,36 @@ class WebAiStatusVO(BaseResponse):
 
 
 @dataclass
+class WebAiProviderModelsVO(DataClassJSONMixin):
+    """Configured AI provider entry with its supported roles and discovered models."""
+
+    name: str
+    """Configured provider name (e.g. ``'gemini'``, ``'local'``, ``'apple'``)."""
+    provider_type: str = field(metadata=field_options(alias="providerType"))
+    """Backend provider type (e.g. ``'gemini'``, ``'openai'``, ``'apple'``, ``'fake_ai'``)."""
+    capabilities: list[str] = field(default_factory=list)
+    """Supported AI role names (subset of ``'ocr'``, ``'summary'``, ``'embedding'``, ``'text'``)."""
+    models: list[str] = field(default_factory=list)
+    """Sorted model IDs discovered from this provider."""
+    error: str | None = None
+    """Non-fatal error message if live model discovery failed."""
+
+    class Config(BaseConfig):
+        serialize_by_alias = True
+
+
+@dataclass
+class WebAiModelsResponseVO(BaseResponse):
+    """Response payload for ``GET /api/extended/ai/models``."""
+
+    providers: list[WebAiProviderModelsVO] = field(default_factory=list)
+    """Configured and running AI providers with their discovered model lists."""
+
+    class Config(BaseConfig):
+        serialize_by_alias = True
+
+
+@dataclass
 class WebNoteMetadataRequestDTO(DataClassJSONMixin):
     """Request DTO for retrieving structured notebook and page metadata."""
 

@@ -168,6 +168,20 @@ class GeminiBackend:
             )
         return response
 
+    async def list_models(self) -> list[str]:
+        """Return sorted Gemini model IDs advertised by ``models.list()``."""
+        with self._handle_api_errors("list_models"):
+            pager = await self.client.aio.models.list()
+            model_ids: set[str] = set()
+            async for model in pager:
+                raw_name = getattr(model, "name", None)
+                if not isinstance(raw_name, str):
+                    continue
+                cleaned = raw_name.removeprefix("models/").strip()
+                if cleaned:
+                    model_ids.add(cleaned)
+            return sorted(model_ids)
+
 
 def create_gemini_backend(
     providers: Mapping[str, ProviderConfig],

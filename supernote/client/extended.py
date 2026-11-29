@@ -21,6 +21,7 @@ from supernote.models.extended import (
     SystemTaskListVO,
     UploadDocumentRequestDTO,
     UploadDocumentResponseVO,
+    WebAiModelsResponseVO,
     WebAiStatusVO,
     WebEpubMetadataRequestDTO,
     WebEpubMetadataVO,
@@ -161,6 +162,12 @@ class ExtendedClient:
     async def get_ai_status(self) -> WebAiStatusVO:
         """Query server AI processing configuration and status (Extension)."""
         return await self._client.get_json("/api/extended/ai/status", WebAiStatusVO)
+
+    async def get_ai_models(self) -> WebAiModelsResponseVO:
+        """Discover available models across configured AI providers (Admin Extension)."""
+        return await self._client.get_json(
+            "/api/extended/ai/models", WebAiModelsResponseVO
+        )
 
     async def get_note_cover(self, file_id: int) -> WebNoteCoverVO:
         """Retrieve a single-page cover preview URL for a notebook (Extension)."""

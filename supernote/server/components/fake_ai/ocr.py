@@ -47,7 +47,12 @@ class FakeOcrModel(OcrModel):
 
 async def async_setup_ocr(core: ServerCore, registrar: AiRegistrar) -> None:
     """Register the ``fake_ai`` OCR provider with `AiRegistrar`."""
+
+    async def _list_models(_provider: str) -> list[str]:
+        return ["fake-embed", "fake-ocr", "fake-summary", "fake-text"]
+
     registrar.register_ocr(
         "fake_ai",
         lambda provider, model: FakeOcrModel(model_id=model, provider=provider),
     )
+    registrar.register_model_lister("fake_ai", _list_models, singleton=True)

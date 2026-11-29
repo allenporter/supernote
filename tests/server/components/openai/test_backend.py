@@ -6,7 +6,9 @@ from unittest.mock import patch
 
 import aiohttp
 import pytest
+from aiohttp import web
 from prometheus_client import REGISTRY
+from pytest_aiohttp import AiohttpServer
 
 from supernote.server.ai.base import AIError
 from supernote.server.ai.models.embedding import EmbeddingTaskType
@@ -275,3 +277,48 @@ async def test_openai_backend_standalone_fallback_without_injected_session(
     assert reply == "transcribed text"
     assert backend._session is None
     assert len(fake_openai.requests) == 1
+
+
+async def test_openai_backend_list_models_success_and_errors(
+    aiohttp_server: AiohttpServer,
+) -> None:
+    """`list_models()` fetches `/models`, sorts/deduplicates IDs, and translates errors to `AIError`."""
+    status = 200
+    payload: object = {
+        "data": [
+            {"id": "qwen2.5-vl"},
+            {"id": "llama3"},
+            {"id": "llama3"},
+            {"id": "  "},
+        ]
+    }
+    seen_auth: list[str] = []
+
+    async def handle_models(request: web.Request) -> web.Response:
+        seen_auth.append(request.headers.get("Authorization", ""))
+        return web.json_response(payload, status=status)
+
+    app = web.Application()
+    app.router.add_get("/v1/models", handle_models)
+    server = await aiohttp_server(app)
+    base_url = f"http://{server.host}:{server.port}/v1"
+
+    backend = OpenAIBackend(base_url, api_key="sk-discover", provider="local")
+    assert await backend.list_models() == ["llama3", "qwen2.5-vl"]
+    assert seen_auth == ["Bearer sk-discover"]
+
+    async with aiohttp.ClientSession() as session:
+        shared_backend = OpenAIBackend(
+            base_url, api_key="sk-discover", provider="local", session=session
+        )
+        assert await shared_backend.list_models() == ["llama3", "qwen2.5-vl"]
+        assert not session.closed
+
+    status = 500
+    with pytest.raises(AIError, match="HTTP 500"):
+        await backend.list_models()
+
+    status = 200
+    payload = {"unexpected": True}
+    with pytest.raises(AIError, match="missing 'data' list"):
+        await backend.list_models()
