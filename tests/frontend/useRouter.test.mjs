@@ -144,12 +144,28 @@ test('useRouter.js: parseUrlHash, buildUrlHash, and breadcrumb builders', () => 
     });
     assert.deepEqual(parseUrlHash('#/settings'), {
         tab: 'settings',
+        settingsSection: 'activity',
+        view: 'grid',
+        dirId: '0',
+        showSystem: false,
+    });
+    assert.deepEqual(parseUrlHash('#/settings/access'), {
+        tab: 'settings',
+        settingsSection: 'access',
+        view: 'grid',
+        dirId: '0',
+        showSystem: false,
+    });
+    assert.deepEqual(parseUrlHash('#/settings/system'), {
+        tab: 'settings',
+        settingsSection: 'system',
         view: 'grid',
         dirId: '0',
         showSystem: false,
     });
     assert.deepEqual(parseUrlHash('#/system'), {
         tab: 'system',
+        settingsSection: 'system',
         view: 'grid',
         dirId: '0',
         showSystem: true,
@@ -163,11 +179,16 @@ test('useRouter.js: parseUrlHash, buildUrlHash, and breadcrumb builders', () => 
         '#/file/9001?page=3',
     );
     assert.equal(buildUrlHash('tasks', '0', 'grid', null, false, null), '#/tasks');
-    assert.equal(buildUrlHash('settings', '0', 'grid', null, false, null), '#/settings');
-    assert.equal(buildUrlHash('settings', '0', 'recycle', null, false, null), '#/settings');
-    assert.equal(buildUrlHash('files', '0', 'grid', null, 'settings', null), '#/settings');
-    assert.equal(buildUrlHash('files', '0', 'grid', null, true, null), '#/system');
-    assert.equal(buildUrlHash('files', '0', 'grid', null, 'system', null), '#/system');
+    assert.equal(buildUrlHash('settings', '0', 'grid', null, false, null), '#/settings/activity');
+    assert.equal(
+        buildUrlHash('settings', '0', 'recycle', null, false, null),
+        '#/settings/activity',
+    );
+    assert.equal(buildUrlHash('files', '0', 'grid', null, 'settings', null), '#/settings/activity');
+    assert.equal(buildUrlHash('files', '0', 'grid', null, 'activity', null), '#/settings/activity');
+    assert.equal(buildUrlHash('files', '0', 'grid', null, 'access', null), '#/settings/access');
+    assert.equal(buildUrlHash('files', '0', 'grid', null, true, null), '#/settings/system');
+    assert.equal(buildUrlHash('files', '0', 'grid', null, 'system', null), '#/settings/system');
 
     assert.equal(formatCrumbName('INBOX', 0), 'Inbox');
     assert.equal(formatCrumbName('Projects', 1), 'Projects');
@@ -218,13 +239,19 @@ test('useRouter.js: navigates folders/files, replaces history on page scroll & s
         assert.equal(router.selectedFile.value, null);
 
         router.openSettingsPanel('access');
-        assert.equal(globalThis.window.location.hash, '#/settings');
+        assert.equal(globalThis.window.location.hash, '#/settings/access');
         assert.equal(router.showSystemPanel.value, true);
         assert.equal(router.settingsModalTab.value, 'access');
         const stackLenOnSystem = historyStack.length;
 
+        router.setSettingsModalTab('activity');
+        assert.equal(globalThis.window.location.hash, '#/settings/activity');
+        assert.equal(router.showSystemPanel.value, true);
+        assert.equal(router.settingsModalTab.value, 'activity');
+        assert.equal(historyStack.length, stackLenOnSystem);
+
         router.setSettingsModalTab('system');
-        assert.equal(globalThis.window.location.hash, '#/system');
+        assert.equal(globalThis.window.location.hash, '#/settings/system');
         assert.equal(router.showSystemPanel.value, true);
         assert.equal(router.settingsModalTab.value, 'system');
         assert.equal(historyStack.length, stackLenOnSystem);

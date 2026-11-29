@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { normalizeTitleTranscripts } from '../../supernote/server/static/js/api/client.js';
 import { logout, setToken } from '../../supernote/server/static/js/api/http.js';
+import ActivityPanel from '../../supernote/server/static/js/components/ActivityPanel.js';
 import AiModelConfigCard from '../../supernote/server/static/js/components/AiModelConfigCard.js';
 import DigestCard from '../../supernote/server/static/js/components/digests/DigestCard.js';
 import FileBrowserPanel, {
@@ -575,13 +576,6 @@ test('SystemPanel.js: loads read-only system components, active counts, and conf
                 ['max_retries: 3'],
             );
 
-            // Subsequent refresh keeps loading=false so the activity list does not flicker
-            const refreshPromise = scope.result.loadData();
-            assert.equal(scope.result.loading.value, false);
-            assert.equal(scope.result.refreshing.value, true);
-            await refreshPromise;
-            assert.equal(scope.result.refreshing.value, false);
-
             await scope.result.handleToggleComponent(scope.result.systemComponents.value[0]);
             assert.equal(scope.result.systemComponents.value[0].enabled, false);
         } finally {
@@ -595,7 +589,67 @@ test('SystemPanel.js: loads read-only system components, active counts, and conf
     }
 });
 
-test('SystemPanel.js: skips queue and AI status requests when processor and ai are disabled', async () => {
+test('ActivityPanel.js: refreshes in place without flicker and skips queue requests when processor is disabled', async () => {
+    const origFetch = globalThis.fetch;
+    /** @type {string[]} */
+    const requestedUrls = [];
+
+    try {
+        setToken('act-tok');
+        globalThis.fetch = async (url) => {
+            const urlStr = String(url);
+            requestedUrls.push(urlStr);
+            if (urlStr === '/api/extended/system/tasks') {
+                return new Response(
+                    JSON.stringify({
+                        tasks: [],
+                        paused: false,
+                        queueSize: 0,
+                        processingFileIds: [],
+                    }),
+                );
+            }
+            if (urlStr === '/api/extended/system/features') {
+                return new Response(
+                    JSON.stringify({
+                        success: true,
+                        runningComponents: ['config', 'http', 'web_ui'],
+                    }),
+                );
+            }
+            return new Response('Not Found', { status: 404 });
+        };
+
+        const scope = await mountComposable(() => ActivityPanel.setup());
+        try {
+            await scope.result.loadData();
+            assert.equal(scope.result.loading.value, false);
+            assert.equal(scope.result.refreshing.value, false);
+
+            const refreshPromise = scope.result.loadData();
+            assert.equal(scope.result.loading.value, false);
+            assert.equal(scope.result.refreshing.value, true);
+            await refreshPromise;
+            assert.equal(scope.result.refreshing.value, false);
+
+            await loadServerFeatures();
+            requestedUrls.length = 0;
+            await scope.result.loadData();
+            assert.equal(scope.result.processorEnabled.value, false);
+            assert.equal(scope.result.queueBadgeLabel.value, 'DISABLED');
+            assert.equal(scope.result.queueHeadline.value, 'Background processing is disabled');
+            assert.ok(!requestedUrls.includes('/api/extended/system/tasks'));
+        } finally {
+            scope.unmount();
+        }
+    } finally {
+        resetServerFeatures();
+        await logout({ reload: false });
+        globalThis.fetch = origFetch;
+    }
+});
+
+test('SystemPanel.js: skips AI status request when ai is disabled', async () => {
     const origFetch = globalThis.fetch;
     /** @type {string[]} */
     const requestedUrls = [];
@@ -627,25 +681,16 @@ test('SystemPanel.js: skips queue and AI status requests when processor and ai a
         await loadServerFeatures();
         requestedUrls.length = 0;
 
-        globalThis.window = /** @type {any} */ ({
-            addEventListener() {},
-            removeEventListener() {},
-        });
         const scope = await mountComposable(() => SystemPanel.setup());
         try {
             await scope.result.loadData();
-            assert.equal(scope.result.processorEnabled.value, false);
             assert.equal(scope.result.aiEnabled.value, false);
             assert.equal(scope.result.error.value, null);
-            assert.equal(scope.result.queueBadgeLabel.value, 'DISABLED');
-            assert.equal(scope.result.queueHeadline.value, 'Background processing is disabled');
             assert.equal(scope.result.aiStatus.value, null);
             assert.equal(scope.result.capacity.value?.usedCapacity, 512);
-            assert.ok(!requestedUrls.includes('/api/extended/system/tasks'));
             assert.ok(!requestedUrls.includes('/api/extended/ai/status'));
         } finally {
             scope.unmount();
-            delete (/** @type {any} */ (globalThis).window);
         }
     } finally {
         resetServerFeatures();

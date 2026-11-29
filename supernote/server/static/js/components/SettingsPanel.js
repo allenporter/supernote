@@ -1,7 +1,8 @@
 /**
- * Unified Settings & System modal (`#/settings` and `#/system`):
- * - Access & API Keys tab (`#/settings`): connected MCP OAuth clients and static `sn_...` API keys.
- * - System & Queue tab (`#/system`): storage quota, AI processing pipeline status, and worker queue.
+ * Unified Settings modal (`#/settings/activity`, `#/settings/access`, `#/settings/system`):
+ * - Activity tab (`#/settings/activity`): live worker queue status, retries, and recent notebook activity.
+ * - Access tab (`#/settings/access`): static `sn_...` API keys and connected MCP OAuth clients.
+ * - System tab (`#/settings/system`): storage quota, AI pipeline configuration, and admin server components.
  */
 
 import { nextTick, onMounted, ref, watch } from 'vue';
@@ -17,6 +18,7 @@ import { showToast } from '../composables/useToast.js';
 import { copyTextToClipboard } from '../utils/clipboard.js';
 import { formatShortDate, getErrorMessage } from '../utils/format.js';
 import { describeRedirectTarget, describeScope } from '../utils/oauth.js';
+import ActivityPanel from './ActivityPanel.js';
 import SystemPanel from './SystemPanel.js';
 
 const EXPIRY_OPTIONS = [
@@ -33,12 +35,13 @@ const EXPIRY_OPTIONS = [
 export default {
     name: 'SettingsPanel',
     components: {
+        'activity-panel': ActivityPanel,
         'system-panel': SystemPanel,
     },
     props: {
         activeSection: {
             type: String,
-            default: 'access',
+            default: 'activity',
         },
     },
     emits: ['close', 'open-file', 'switch-section'],
@@ -150,7 +153,7 @@ export default {
         watch(
             () => props.activeSection,
             (section) => {
-                if (section !== 'system' && !hasLoadedAccess.value && !isLoading.value) {
+                if (section === 'access' && !hasLoadedAccess.value && !isLoading.value) {
                     loadAll();
                 }
             },
@@ -183,11 +186,11 @@ export default {
     },
     template: `
         <div class="fixed inset-0 bg-slate-900/40 backdrop-blur-[2px] flex items-center justify-center p-4 z-[120] animate-fade-in" @click.self="$emit('close')">
-            <div ref="dialogRef" tabindex="-1" role="dialog" aria-modal="true" aria-label="Settings & System"
+            <div ref="dialogRef" tabindex="-1" role="dialog" aria-modal="true" aria-label="Settings"
                 class="bg-white rounded-2xl border border-stone-200 shadow-2xl w-full max-w-4xl max-h-[88vh] flex flex-col overflow-hidden outline-none">
                 <!-- Header -->
                 <div class="shrink-0 flex items-center justify-between px-4 sm:px-6 py-3.5 border-b border-stone-200/80 bg-[#F7F6F2]/60">
-                    <h2 class="text-base font-bold text-slate-900">Settings &amp; System</h2>
+                    <h2 class="text-base font-bold text-slate-900">Settings</h2>
                     <button @click="$emit('close')" type="button"
                         class="p-1.5 rounded-lg text-stone-500 hover:text-slate-900 hover:bg-stone-200/60 transition-colors"
                         aria-label="Close settings">
@@ -199,14 +202,23 @@ export default {
 
                 <!-- Section Navigation Tabs -->
                 <nav aria-label="Settings sections" class="shrink-0 flex items-center gap-1 px-4 sm:px-6 pt-1.5 border-b border-stone-200/80 bg-white overflow-x-auto">
+                    <button @click="$emit('switch-section', 'activity')" type="button"
+                        :aria-current="activeSection === 'activity' ? 'page' : undefined"
+                        :class="activeSection === 'activity' ? 'border-slate-900 text-slate-900 font-semibold' : 'border-transparent text-stone-500 hover:text-slate-900 font-medium'"
+                        class="px-3 py-2.5 text-xs sm:text-sm border-b-2 flex items-center gap-1.5 whitespace-nowrap shrink-0">
+                        <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M22 12h-4l-3 9L9 3l-3 9H2"></path>
+                        </svg>
+                        <span>Activity</span>
+                    </button>
                     <button @click="$emit('switch-section', 'access')" type="button"
-                        :aria-current="activeSection !== 'system' ? 'page' : undefined"
-                        :class="activeSection !== 'system' ? 'border-slate-900 text-slate-900 font-semibold' : 'border-transparent text-stone-500 hover:text-slate-900 font-medium'"
+                        :aria-current="activeSection === 'access' ? 'page' : undefined"
+                        :class="activeSection === 'access' ? 'border-slate-900 text-slate-900 font-semibold' : 'border-transparent text-stone-500 hover:text-slate-900 font-medium'"
                         class="px-3 py-2.5 text-xs sm:text-sm border-b-2 flex items-center gap-1.5 whitespace-nowrap shrink-0">
                         <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z"></path>
                         </svg>
-                        <span>Access &amp; API Keys</span>
+                        <span>Access</span>
                     </button>
                     <button @click="$emit('switch-section', 'system')" type="button"
                         :aria-current="activeSection === 'system' ? 'page' : undefined"
@@ -214,17 +226,20 @@ export default {
                         class="px-3 py-2.5 text-xs sm:text-sm border-b-2 flex items-center gap-1.5 whitespace-nowrap shrink-0">
                         <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                                d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z">
+                                d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4">
                             </path>
                         </svg>
-                        <span>System &amp; Queue</span>
+                        <span>System</span>
                     </button>
                 </nav>
 
                 <!-- Content Body -->
                 <div class="flex-1 overflow-y-auto p-4 sm:p-6">
-                    <!-- TAB 1: ACCESS & API KEYS -->
-                    <div v-if="activeSection !== 'system'" class="divide-y divide-stone-200/80">
+                    <!-- TAB 1: ACTIVITY & PROCESSING QUEUE -->
+                    <activity-panel v-if="activeSection === 'activity'" @open-file="$emit('open-file', $event)"></activity-panel>
+
+                    <!-- TAB 2: ACCESS & API KEYS -->
+                    <div v-else-if="activeSection === 'access'" class="divide-y divide-stone-200/80">
                         <section aria-labelledby="api-keys-heading" class="pb-6 space-y-3.5">
                             <div>
                                 <h3 id="api-keys-heading" class="text-sm font-bold text-slate-900">API keys</h3>
@@ -296,8 +311,8 @@ export default {
                         </section>
                     </div>
 
-                    <!-- TAB 2: SYSTEM & PROCESSING QUEUE -->
-                    <system-panel v-else @open-file="$emit('open-file', $event)"></system-panel>
+                    <!-- TAB 3: SYSTEM CONFIGURATION -->
+                    <system-panel v-else></system-panel>
                 </div>
             </div>
 
