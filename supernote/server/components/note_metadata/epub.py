@@ -171,10 +171,6 @@ def read_epub_metadata(data: bytes) -> WebEpubMetadataVO:
         opf = ElementTree.fromstring(_read(zf, opf_path))
         opf_dir = posixpath.dirname(opf_path)
 
-        def rel(path: str, fragment: str = "") -> str:
-            href = posixpath.relpath(path, opf_dir) if opf_dir else path
-            return f"{href}#{fragment}" if fragment else href
-
         manifest = {
             item.get("id"): item
             for item in opf.iterfind(".//{*}item")
@@ -184,211 +180,259 @@ def read_epub_metadata(data: bytes) -> WebEpubMetadataVO:
         if spine is None:
             raise ValueError("EPUB package has no spine")
 
-        # Navigation lists: nav document first, NCX as fallback per list.
-        nav_item = next(
+        nav_lists = _parse_navigation(zf, opf, opf_dir, manifest, spine)
+        spine_items, spine_index_by_path = _parse_spine(
+            zf, opf_dir, manifest, spine, nav_lists.get("toc", [])
+        )
+        return _parse_package_metadata(
+            opf, opf_dir, manifest, spine, spine_items, nav_lists, spine_index_by_path
+        )
+
+
+def _rel_href(opf_dir: str, path: str, fragment: str = "") -> str:
+    """Return `path` relative to `opf_dir`, re-attaching any `#fragment`."""
+    href = posixpath.relpath(path, opf_dir) if opf_dir else path
+    return f"{href}#{fragment}" if fragment else href
+
+
+def _parse_navigation(
+    zf: zipfile.ZipFile,
+    opf: ElementTree.Element,
+    opf_dir: str,
+    manifest: dict[str | None, ElementTree.Element],
+    spine: ElementTree.Element,
+) -> dict[str, list[_NavEntry]]:
+    """Extract `toc`, `page-list`, and `landmarks` preferring EPUB3 nav over EPUB2 NCX/guide."""
+    nav_item = next(
+        (i for i in manifest.values() if "nav" in (i.get("properties") or "").split()),
+        None,
+    )
+    # Elements without children are falsy, so fall back with `is None`, not `or`.
+    ncx_item = manifest.get(spine.get("toc") or "")
+    if ncx_item is None:
+        ncx_item = next(
             (
                 i
                 for i in manifest.values()
-                if "nav" in (i.get("properties") or "").split()
+                if i.get("media-type") == "application/x-dtbncx+xml"
             ),
             None,
         )
-        # Elements without children are falsy, so fall back with `is None`, not `or`.
-        ncx_item = manifest.get(spine.get("toc") or "")
-        if ncx_item is None:
-            ncx_item = next(
-                (
-                    i
-                    for i in manifest.values()
-                    if i.get("media-type") == "application/x-dtbncx+xml"
-                ),
-                None,
+    lists: dict[str, list[_NavEntry]] = {}
+    for item, parse in ((nav_item, _nav_lists), (ncx_item, _ncx_lists)):
+        if item is None:
+            continue
+        path, _ = _resolve(opf_dir, item.get("href") or "")
+        try:
+            root = ElementTree.fromstring(_read(zf, path))
+        except (KeyError, ElementTree.ParseError):
+            continue
+        for kind, entries in parse(root, posixpath.dirname(path)).items():
+            if entries and not lists.get(kind):
+                lists[kind] = entries
+    if not lists.get("landmarks"):
+        lists["landmarks"] = [
+            _NavEntry(
+                ref.get("title") or "",
+                *_resolve(opf_dir, href),
+                type=ref.get("type"),
             )
-        lists: dict[str, list[_NavEntry]] = {}
-        for item, parse in ((nav_item, _nav_lists), (ncx_item, _ncx_lists)):
-            if item is None:
-                continue
-            path, _ = _resolve(opf_dir, item.get("href") or "")
-            try:
-                root = ElementTree.fromstring(_read(zf, path))
-            except (KeyError, ElementTree.ParseError):
-                continue
-            for kind, entries in parse(root, posixpath.dirname(path)).items():
-                if entries and not lists.get(kind):
-                    lists[kind] = entries
-        if not lists.get("landmarks"):
-            lists["landmarks"] = [
-                _NavEntry(
-                    ref.get("title") or "",
-                    *_resolve(opf_dir, href),
-                    type=ref.get("type"),
-                )
-                for ref in opf.iterfind("{*}guide/{*}reference")
-                if (href := ref.get("href"))
-            ]
+            for ref in opf.iterfind("{*}guide/{*}reference")
+            if (href := ref.get("href"))
+        ]
+    return lists
 
-        titles: dict[str, str] = {}
-        for entry in lists.get("toc", []):
-            titles.setdefault(entry.path, entry.title)
 
-        spine_items: list[EpubSpineItemVO] = []
-        spine_index_by_path: dict[str, int] = {}
-        title: str | None = None
-        # Index counts every itemref so it lines up with the device's spine index.
-        for spine_index, itemref in enumerate(spine.iterfind(".//{*}itemref")):
-            item = manifest.get(itemref.get("idref"))
-            if item is None:
-                continue
-            path, _ = _resolve(opf_dir, item.get("href") or "")
-            spine_index_by_path.setdefault(path, spine_index)
-            title = titles.get(path, title)
-            try:
-                length = _text_length(_read(zf, path))
-            except KeyError:
-                length = 0
-            spine_items.append(
-                EpubSpineItemVO(
-                    spine_index=spine_index,
-                    href=rel(path),
-                    title=title,
-                    text_length=length,
-                )
+def _parse_spine(
+    zf: zipfile.ZipFile,
+    opf_dir: str,
+    manifest: dict[str | None, ElementTree.Element],
+    spine: ElementTree.Element,
+    toc_entries: list[_NavEntry],
+) -> tuple[list[EpubSpineItemVO], dict[str, int]]:
+    """Build ordered spine items with inherited TOC titles and a path-to-spine-index map."""
+    titles: dict[str, str] = {}
+    for entry in toc_entries:
+        titles.setdefault(entry.path, entry.title)
+
+    spine_items: list[EpubSpineItemVO] = []
+    spine_index_by_path: dict[str, int] = {}
+    title: str | None = None
+    # Index counts every itemref so it lines up with the device's spine index.
+    for spine_index, itemref in enumerate(spine.iterfind(".//{*}itemref")):
+        item = manifest.get(itemref.get("idref"))
+        if item is None:
+            continue
+        path, _ = _resolve(opf_dir, item.get("href") or "")
+        spine_index_by_path.setdefault(path, spine_index)
+        title = titles.get(path, title)
+        try:
+            length = _text_length(_read(zf, path))
+        except KeyError:
+            length = 0
+        spine_items.append(
+            EpubSpineItemVO(
+                spine_index=spine_index,
+                href=_rel_href(opf_dir, path),
+                title=title,
+                text_length=length,
             )
+        )
+    return spine_items, spine_index_by_path
 
-        def nav_vos(kind: str) -> list[EpubNavItemVO]:
-            return [
-                EpubNavItemVO(
-                    title=e.title,
-                    href=rel(e.path, e.fragment),
-                    spine_index=spine_index_by_path.get(e.path),
-                    level=e.level,
-                    type=e.type,
-                )
-                for e in lists.get(kind, [])
-            ]
 
-        # Package metadata: EPUB3 `<meta property refines>` and EPUB2 `opf:` attributes.
-        md = opf.find("{*}metadata")
-        if md is None:
-            md = ElementTree.Element("metadata")
-        refines: dict[str, dict[str, str]] = {}
-        props: dict[str, str] = {}
-        names: dict[str, str] = {}
-        collections: list[tuple[str, str]] = []
-        for meta in md.iterfind(".//{*}meta"):
-            if (name := meta.get("name")) is not None:
-                names.setdefault(name, meta.get("content") or "")
-            elif prop := meta.get("property"):
-                value = _text(meta)
-                if ref := meta.get("refines"):
-                    refines.setdefault(ref.lstrip("#"), {}).setdefault(prop, value)
-                else:
-                    props.setdefault(prop, value)
-                    if prop == "belongs-to-collection":
-                        collections.append((meta.get("id") or "", value))
+def _nav_vos(
+    entries: list[_NavEntry], opf_dir: str, spine_index_by_path: dict[str, int]
+) -> list[EpubNavItemVO]:
+    """Convert internal navigation entries into serialized `EpubNavItemVO` instances."""
+    return [
+        EpubNavItemVO(
+            title=e.title,
+            href=_rel_href(opf_dir, e.path, e.fragment),
+            spine_index=spine_index_by_path.get(e.path),
+            level=e.level,
+            type=e.type,
+        )
+        for e in entries
+    ]
 
-        def dc(tag: str) -> list[ElementTree.Element]:
-            return [el for el in md.iterfind(f".//{_DC}{tag}") if _text(el)]
 
-        def refined(el: ElementTree.Element, prop: str) -> str | None:
-            return el.get(f"{_OPF}{prop}") or refines.get(el.get("id") or "", {}).get(
-                prop
+def _dc_elements(md: ElementTree.Element, tag: str) -> list[ElementTree.Element]:
+    return [el for el in md.iterfind(f".//{_DC}{tag}") if _text(el)]
+
+
+def _refined_attr(
+    el: ElementTree.Element, refines: dict[str, dict[str, str]], prop: str
+) -> str | None:
+    return el.get(f"{_OPF}{prop}") or refines.get(el.get("id") or "", {}).get(prop)
+
+
+def _parse_package_metadata(
+    opf: ElementTree.Element,
+    opf_dir: str,
+    manifest: dict[str | None, ElementTree.Element],
+    spine: ElementTree.Element,
+    spine_items: list[EpubSpineItemVO],
+    nav_lists: dict[str, list[_NavEntry]],
+    spine_index_by_path: dict[str, int],
+) -> WebEpubMetadataVO:
+    """Assemble `WebEpubMetadataVO` from EPUB3 `<meta property refines>` and EPUB2 `opf:` metadata."""
+    md = opf.find("{*}metadata")
+    if md is None:
+        md = ElementTree.Element("metadata")
+    refines: dict[str, dict[str, str]] = {}
+    props: dict[str, str] = {}
+    names: dict[str, str] = {}
+    collections: list[tuple[str, str]] = []
+    for meta in md.iterfind(".//{*}meta"):
+        if (name := meta.get("name")) is not None:
+            names.setdefault(name, meta.get("content") or "")
+        elif prop := meta.get("property"):
+            value = _text(meta)
+            if ref := meta.get("refines"):
+                refines.setdefault(ref.lstrip("#"), {}).setdefault(prop, value)
+            else:
+                props.setdefault(prop, value)
+                if prop == "belongs-to-collection":
+                    collections.append((meta.get("id") or "", value))
+
+    titles_el = _dc_elements(md, "title")
+    main_title = next(
+        (el for el in titles_el if _refined_attr(el, refines, "title-type") == "main"),
+        titles_el[0] if titles_el else None,
+    )
+    identifiers = _dc_elements(md, "identifier")
+    unique_id = opf.get("unique-identifier")
+    dates = _dc_elements(md, "date")
+    published = next(
+        (_text(el) for el in dates if el.get(f"{_OPF}event") in (None, "publication")),
+        None,
+    )
+    modified = props.get("dcterms:modified") or next(
+        (_text(el) for el in dates if el.get(f"{_OPF}event") == "modification"),
+        None,
+    )
+    description = next(
+        ("".join(el.itertext()).strip() for el in _dc_elements(md, "description")),
+        None,
+    )
+
+    # Calibre writes `series_index` 1 even for books without a series.
+    series = names.get("calibre:series") or None
+    series_index = _parse_float(names.get("calibre:series_index")) if series else None
+    for collection_id, value in collections:
+        refs = refines.get(collection_id, {})
+        if refs.get("collection-type", "series") == "series":
+            series = value
+            series_index = _parse_float(refs.get("group-position"))
+            break
+
+    cover_item = next(
+        (
+            i
+            for i in manifest.values()
+            if "cover-image" in (i.get("properties") or "").split()
+        ),
+        None,
+    )
+    if cover_item is None:
+        cover_item = manifest.get(names.get("cover"))
+
+    creators = [
+        EpubCreatorVO(
+            name=_text(el),
+            role=_refined_attr(el, refines, "role"),
+            file_as=_refined_attr(el, refines, "file-as"),
+        )
+        for el in _dc_elements(md, "creator")
+    ]
+    contributors = [
+        EpubCreatorVO(
+            name=_text(el),
+            role=_refined_attr(el, refines, "role"),
+            file_as=_refined_attr(el, refines, "file-as"),
+        )
+        for el in _dc_elements(md, "contributor")
+    ]
+
+    return WebEpubMetadataVO(
+        version=opf.get("version"),
+        title=_text(main_title) if main_title is not None else None,
+        creators=creators,
+        contributors=contributors,
+        languages=[_text(el) for el in _dc_elements(md, "language")],
+        identifiers=[
+            EpubIdentifierVO(
+                value=_text(el),
+                scheme=el.get(f"{_OPF}scheme")
+                or refines.get(el.get("id") or "", {}).get("identifier-type"),
             )
-
-        def people(tag: str) -> list[EpubCreatorVO]:
-            return [
-                EpubCreatorVO(
-                    name=_text(el),
-                    role=refined(el, "role"),
-                    file_as=refined(el, "file-as"),
-                )
-                for el in dc(tag)
-            ]
-
-        titles_el = dc("title")
-        main_title = next(
-            (el for el in titles_el if refined(el, "title-type") == "main"),
-            titles_el[0] if titles_el else None,
-        )
-        identifiers = dc("identifier")
-        unique_id = opf.get("unique-identifier")
-        dates = dc("date")
-        published = next(
-            (
-                _text(el)
-                for el in dates
-                if el.get(f"{_OPF}event") in (None, "publication")
-            ),
-            None,
-        )
-        modified = props.get("dcterms:modified") or next(
-            (_text(el) for el in dates if el.get(f"{_OPF}event") == "modification"),
-            None,
-        )
-        description = next(
-            ("".join(el.itertext()).strip() for el in dc("description")), None
-        )
-
-        # Calibre writes `series_index` 1 even for books without a series.
-        series = names.get("calibre:series") or None
-        series_index = (
-            _parse_float(names.get("calibre:series_index")) if series else None
-        )
-        for collection_id, value in collections:
-            refs = refines.get(collection_id, {})
-            if refs.get("collection-type", "series") == "series":
-                series = value
-                series_index = _parse_float(refs.get("group-position"))
-                break
-
-        cover_item = next(
-            (
-                i
-                for i in manifest.values()
-                if "cover-image" in (i.get("properties") or "").split()
-            ),
-            None,
-        )
-        if cover_item is None:
-            cover_item = manifest.get(names.get("cover"))
-
-        def first(tag: str) -> str | None:
-            return next((_text(el) for el in dc(tag)), None)
-
-        return WebEpubMetadataVO(
-            version=opf.get("version"),
-            title=_text(main_title) if main_title is not None else None,
-            creators=people("creator"),
-            contributors=people("contributor"),
-            languages=[_text(el) for el in dc("language")],
-            identifiers=[
-                EpubIdentifierVO(
-                    value=_text(el),
-                    scheme=el.get(f"{_OPF}scheme")
-                    or refines.get(el.get("id") or "", {}).get("identifier-type"),
-                )
-                for el in identifiers
-            ],
-            unique_identifier=next(
-                (_text(el) for el in identifiers if el.get("id") == unique_id), None
-            ),
-            publisher=first("publisher"),
-            published=published,
-            modified=modified,
-            description=description,
-            subjects=[_text(el) for el in dc("subject")],
-            rights=first("rights"),
-            series=series,
-            series_index=series_index,
-            cover_href=(
-                rel(_resolve(opf_dir, cover_item.get("href") or "")[0])
-                if cover_item is not None
-                else None
-            ),
-            layout=props.get("rendition:layout"),
-            page_progression_direction=spine.get("page-progression-direction"),
-            spine=spine_items,
-            toc=nav_vos("toc"),
-            page_list=nav_vos("page-list"),
-            landmarks=nav_vos("landmarks"),
-        )
+            for el in identifiers
+        ],
+        unique_identifier=next(
+            (_text(el) for el in identifiers if el.get("id") == unique_id), None
+        ),
+        publisher=next((_text(el) for el in _dc_elements(md, "publisher")), None),
+        published=published,
+        modified=modified,
+        description=description,
+        subjects=[_text(el) for el in _dc_elements(md, "subject")],
+        rights=next((_text(el) for el in _dc_elements(md, "rights")), None),
+        series=series,
+        series_index=series_index,
+        cover_href=(
+            _rel_href(opf_dir, _resolve(opf_dir, cover_item.get("href") or "")[0])
+            if cover_item is not None
+            else None
+        ),
+        layout=props.get("rendition:layout"),
+        page_progression_direction=spine.get("page-progression-direction"),
+        spine=spine_items,
+        toc=_nav_vos(nav_lists.get("toc", []), opf_dir, spine_index_by_path),
+        page_list=_nav_vos(
+            nav_lists.get("page-list", []), opf_dir, spine_index_by_path
+        ),
+        landmarks=_nav_vos(
+            nav_lists.get("landmarks", []), opf_dir, spine_index_by_path
+        ),
+    )
