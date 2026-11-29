@@ -5,7 +5,7 @@ Owns Web UI file browser, upload/download, and recycle bin routes
 (`/api/file/2/*`, `/api/file/3/*`), signed local OSS transfer routes
 (`/api/oss/*`), the `UrlSigner`-verified single-use binary upload endpoint
 (`PUT /api/extended/uploads/{upload_id}`), text/Markdown document upload and
-EPUB/PDF rendering (`POST /api/extended/files/upload`), and MCP tools
+EPUB/PDF/note rendering (`POST /api/extended/files/upload`), and MCP tools
 (`list_files`, `upload_document`, `upload_from_url`, `create_upload_url`,
 `create_folder`, and `delete_item`).
 

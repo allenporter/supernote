@@ -174,7 +174,9 @@ async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
 
         Args:
             content: UTF-8 text or Markdown content (up to 10 MiB raw, 2 MiB for EPUB/PDF,
-                256 KiB for `.note`).
+                256 KiB for `.note`). Place `<!-- pagebreak -->` on its own line to insert
+                an explicit page break in `epub`, `pdf`, or `note` (`---` renders as a
+                horizontal rule in `epub`/`pdf` and as a page break in `note`).
             directory_path: Target folder path (default: `"/INBOX"`, e.g. `"/DOCUMENT"`, `"/NOTE"`).
             file_name: Target filename without path separators. Required for `format="raw"`;
                 optional for `format="epub"` / `"pdf"` / `"note"` (derived from `title` when omitted).

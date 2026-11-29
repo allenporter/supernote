@@ -62,7 +62,7 @@ class UploadDocumentRequestDTO(DataClassJSONMixin):
     """Request body for `POST /api/extended/files/upload` (mirrors MCP `upload_document`)."""
 
     content: str
-    """UTF-8 text or Markdown content to upload or render."""
+    """UTF-8 text or Markdown content to upload or render (`<!-- pagebreak -->` on its own line forces a page break in `epub`/`pdf`/`note`)."""
 
     directory_path: str = DEFAULT_PUBLISH_DIRECTORY
     """Target VFS folder path (default: `"/INBOX"`)."""

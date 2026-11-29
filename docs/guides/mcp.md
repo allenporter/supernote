@@ -106,6 +106,8 @@ All tools scope queries strictly to the authenticated user's account.
 | `create_folder` | Create a new folder path in your cloud storage (including missing parent directories). | `path` |
 | `delete_item` | Move a file or folder to the recycle bin (soft delete); protected system folders cannot be deleted. | `file_id` |
 
+> **Page breaks in `upload_document`**: Put `<!-- pagebreak -->` on its own line (outside fenced code blocks) to insert an explicit page break in `epub`, `pdf`, or `note`. In `epub` and `pdf`, `---` renders as a horizontal rule; in `note`, `---` and `===` also trigger a page break (`***` or `___` draws a horizontal rule).
+
 ### Tasks & schedule
 
 | Tool | Purpose | Key arguments |

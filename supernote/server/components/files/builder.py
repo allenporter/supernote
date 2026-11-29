@@ -12,6 +12,18 @@ from Markdown without requiring native browser or LaTeX dependencies:
   stationery template via `supernote.notebook.author.create_notebook` with
   automatic heading TOC entries and `#keyword` extraction, leaving `MAINLAYER`
   blank for freehand stylus annotation on the tablet.
+
+Markdown & Page Break Syntax
+----------------------------
+- **Standard Markdown** (headings `#`–`######`, bold/italic/strikethrough,
+  inline code, fenced code blocks, lists, blockquotes, tables, and links) is
+  supported across all three rendered formats.
+- **Explicit page breaks**: place `<!-- pagebreak -->` on its own line (outside
+  fenced code blocks) to force a page break in `epub`, `pdf`, and `note`.
+- **Horizontal rules vs. page breaks**:
+  - In `epub` and `pdf`, `---` renders as a horizontal rule (`<hr/>`).
+  - In `note`, `---` and `===` act as explicit page breaks, while `***` and
+    `___` draw a horizontal rule (matching `supernote.notebook.renderer`).
 """
 
 from __future__ import annotations
