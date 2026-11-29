@@ -117,6 +117,10 @@ def _register_factory(
     registry[key] = factory
 
 
+class _UnsupportedProviderError(ValueError):
+    """Raised when a configured AI role references a provider type that is not registered."""
+
+
 def _instantiate_raw_model(
     registry: Mapping[str, Callable[[str, str], _ModelT | None]],
     capability: str,
@@ -129,7 +133,7 @@ def _instantiate_raw_model(
     key = raw_provider_type.strip().lower()
     factory = registry.get(key)
     if factory is None:
-        raise ValueError(
+        raise _UnsupportedProviderError(
             f"Unsupported {capability} model provider type: {raw_provider_type!r}"
         )
     model = factory(model_cfg.provider, model_cfg.model)
@@ -280,7 +284,7 @@ class AiRegistrar:
         ) -> _ModelT | None:
             try:
                 return factory(config)
-            except ValueError as err:
+            except _UnsupportedProviderError as err:
                 if strict:
                     raise
                 logger.warning(
