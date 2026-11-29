@@ -36,8 +36,6 @@ from supernote.server.events import bind_event_actor
 from supernote.server.exceptions import (
     FileAlreadyExists,
     FileNotFound,
-    InvalidInputError,
-    InvalidPath,
     QuotaExceeded,
 )
 from supernote.server.keys import REQUEST_USER_KEY
@@ -159,10 +157,6 @@ async def async_setup_http(core: ServerCore, registrar: HttpRegistrar) -> None:
                 )
         except FileNotFound as err:
             return _error_response(str(err), ErrorCode.NOT_FOUND, HTTPStatus.NOT_FOUND)
-        except InvalidPath as err:
-            return _error_response(
-                str(err), ErrorCode.BAD_REQUEST, HTTPStatus.BAD_REQUEST
-            )
         except FileAlreadyExists as err:
             return _error_response(str(err), ErrorCode.CONFLICT, HTTPStatus.CONFLICT)
         except QuotaExceeded as err:
@@ -182,12 +176,7 @@ async def async_setup_http(core: ServerCore, registrar: HttpRegistrar) -> None:
                 HTTPStatus.UNAUTHORIZED,
             )
 
-        try:
-            dto = await parse_json_dto(request, UploadDocumentRequestDTO)
-        except InvalidInputError as err:
-            return _error_response(
-                str(err), ErrorCode.BAD_REQUEST, HTTPStatus.BAD_REQUEST
-            )
+        dto = await parse_json_dto(request, UploadDocumentRequestDTO)
 
         try:
             result = await upload_text_document(
@@ -210,10 +199,6 @@ async def async_setup_http(core: ServerCore, registrar: HttpRegistrar) -> None:
             )
         except FileNotFound as err:
             return _error_response(str(err), ErrorCode.NOT_FOUND, HTTPStatus.NOT_FOUND)
-        except InvalidPath as err:
-            return _error_response(
-                str(err), ErrorCode.BAD_REQUEST, HTTPStatus.BAD_REQUEST
-            )
         except FileAlreadyExists as err:
             return _error_response(str(err), ErrorCode.CONFLICT, HTTPStatus.CONFLICT)
         except QuotaExceeded as err:
@@ -256,12 +241,7 @@ async def async_setup_http(core: ServerCore, registrar: HttpRegistrar) -> None:
                 HTTPStatus.BAD_REQUEST,
             )
 
-        try:
-            dto = await parse_json_dto(request, AppendNotePagesRequestDTO)
-        except InvalidInputError as err:
-            return _error_response(
-                str(err), ErrorCode.BAD_REQUEST, HTTPStatus.BAD_REQUEST
-            )
+        dto = await parse_json_dto(request, AppendNotePagesRequestDTO)
 
         try:
             result = await append_note_pages(
@@ -274,7 +254,7 @@ async def async_setup_http(core: ServerCore, registrar: HttpRegistrar) -> None:
                 cause_seq=dto.cause_seq,
                 reason=dto.reason,
             )
-        except (ValueError, InvalidPath) as err:
+        except ValueError as err:
             return _error_response(
                 str(err), ErrorCode.BAD_REQUEST, HTTPStatus.BAD_REQUEST
             )
