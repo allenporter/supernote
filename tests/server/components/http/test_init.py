@@ -17,6 +17,14 @@ from supernote.server.components.http import (
 )
 from supernote.server.core import Component, ServerCore
 from supernote.server.exceptions import FileNotFound, InvalidInputError
+from supernote.server.keys import (
+    REQUEST_ACTOR_KEY,
+    REQUEST_EQUIPMENT_NO_KEY,
+    REQUEST_USER_ID_KEY,
+    REQUEST_USER_KEY,
+    USER_SERVICE_KEY,
+)
+from supernote.server.services.user import SessionState, UserService
 from supernote.server.trace import trace_middleware
 from tests.server.components.conftest import LoadComponents
 
@@ -159,3 +167,45 @@ async def test_error_handling_middleware_translates_exceptions() -> None:
 
         resp = await client.get("/does-not-exist")
         assert resp.status == 404
+
+
+async def test_jwt_auth_middleware_populates_request_user_context() -> None:
+    """Verify jwt_auth_middleware binds email, user_id, equipment_no, and actor on request."""
+
+    class _FakeUserService(UserService):
+        def __init__(self) -> None:
+            pass
+
+        async def verify_token(self, token: str) -> SessionState | None:
+            if token == "valid-token":
+                return SessionState(
+                    token=token,
+                    email="alice@example.com",
+                    user_id=42,
+                    equipment_no="SN123",
+                )
+            return None
+
+    async def handle_whoami(request: web.Request) -> web.Response:
+        return web.json_response(
+            {
+                "email": request[REQUEST_USER_KEY],
+                "user_id": request[REQUEST_USER_ID_KEY],
+                "equipment_no": request[REQUEST_EQUIPMENT_NO_KEY],
+                "actor": request[REQUEST_ACTOR_KEY],
+            }
+        )
+
+    app = web.Application(middlewares=[jwt_auth_middleware])
+    app[USER_SERVICE_KEY] = _FakeUserService()
+    app.router.add_get("/whoami", handle_whoami)
+
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.get("/whoami", headers={"x-access-token": "valid-token"})
+        assert resp.status == 200
+        assert await resp.json() == {
+            "email": "alice@example.com",
+            "user_id": 42,
+            "equipment_no": "SN123",
+            "actor": "device:SN123",
+        }

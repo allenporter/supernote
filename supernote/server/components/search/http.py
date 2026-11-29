@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from aiohttp import web
 
-from supernote.models.base import create_error_response
 from supernote.models.extended import (
     SearchResultVO,
     WebSearchRequestDTO,
@@ -16,8 +15,7 @@ from supernote.models.extended import (
 )
 from supernote.server.components.http import HttpRegistrar, parse_json_dto
 from supernote.server.core import ServerCore
-from supernote.server.keys import REQUEST_USER_KEY, USER_SERVICE_KEY
-from supernote.server.services.user import UserService
+from supernote.server.keys import REQUEST_USER_ID_KEY
 
 from .service import SEARCH_SERVICE_KEY, SearchService
 
@@ -31,16 +29,9 @@ routes = web.RouteTableDef()
 @routes.post("/api/extended/search")
 async def handle_extended_search(request: web.Request) -> web.Response:
     """Serve hybrid `#keyword`, transcript, and semantic search (`POST /api/extended/search`)."""
-    user_email = request[REQUEST_USER_KEY]
     req_dto = await parse_json_dto(request, WebSearchRequestDTO)
-
-    user_service: UserService = request.app[USER_SERVICE_KEY]
+    user_id = request[REQUEST_USER_ID_KEY]
     search_service: SearchService = request.app[SEARCH_SERVICE_KEY]
-
-    if not (user_id := await user_service.get_user_id(user_email)):
-        return web.json_response(
-            create_error_response("User not found").to_dict(), status=404
-        )
 
     results = await search_service.search_chunks(
         user_id=user_id,

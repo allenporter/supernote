@@ -28,7 +28,6 @@ from __future__ import annotations
 
 from aiohttp import web
 
-from supernote.models.base import create_error_response
 from supernote.models.events import (
     EventFeedListVO,
     EventFeedRequestDTO,
@@ -37,10 +36,8 @@ from supernote.server.components.http import HttpRegistrar, parse_query_dto
 from supernote.server.core import ServerCore
 from supernote.server.keys import (
     REQUEST_ACTOR_KEY,
-    REQUEST_USER_KEY,
-    USER_SERVICE_KEY,
+    REQUEST_USER_ID_KEY,
 )
-from supernote.server.services.user import UserService
 
 from .service import EVENT_LOG_SERVICE_KEY, EventLogService
 
@@ -55,17 +52,9 @@ routes = web.RouteTableDef()
 @routes.get("/api/extended/events")
 async def handle_list_events(request: web.Request) -> web.Response:
     """Serve the incremental per-user domain event feed (`GET /api/extended/events`)."""
-    user_email = request[REQUEST_USER_KEY]
     req_dto = parse_query_dto(request, EventFeedRequestDTO)
-
-    user_service: UserService = request.app[USER_SERVICE_KEY]
+    user_id = request[REQUEST_USER_ID_KEY]
     event_log_service: EventLogService = request.app[EVENT_LOG_SERVICE_KEY]
-
-    user_id = await user_service.get_user_id(user_email)
-    if not user_id:
-        return web.json_response(
-            create_error_response("User not found").to_dict(), status=404
-        )
 
     caller_actor = request[REQUEST_ACTOR_KEY]
     exclude_actors = (

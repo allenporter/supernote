@@ -27,6 +27,7 @@ from supernote.server.components.http import (
 from supernote.server.constants import CACHE_BUCKET
 from supernote.server.core import ServerCore
 from supernote.server.keys import (
+    REQUEST_USER_ID_KEY,
     REQUEST_USER_KEY,
     URL_SIGNER_KEY,
     USER_SERVICE_KEY,
@@ -49,18 +50,10 @@ routes = web.RouteTableDef()
 async def handle_extended_note_metadata(request: web.Request) -> web.Response:
     """Return structured notebook and per-page metadata for an active `.note` file."""
     user_email = request[REQUEST_USER_KEY]
+    user_id = request[REQUEST_USER_ID_KEY]
     req_dto = await parse_json_dto(request, WebNoteMetadataRequestDTO)
 
-    user_service: UserService = request.app[USER_SERVICE_KEY]
     metadata_service: NoteMetadataService = request.app[NOTE_METADATA_SERVICE_KEY]
-
-    try:
-        user_id = await user_service.get_user_id(user_email)
-    except ValueError:
-        return web.json_response(
-            create_error_response("User not found").to_dict(), status=404
-        )
-
     metadata_vo: WebNoteMetadataVO | None = await metadata_service.get_note_metadata(
         user_id=user_id,
         file_id=req_dto.file_id,
@@ -91,15 +84,8 @@ async def handle_extended_note_metadata(request: web.Request) -> web.Response:
 async def handle_extended_epub_metadata(request: web.Request) -> web.Response:
     """Return an EPUB's package metadata, spine and navigation lists."""
     req_dto = await parse_json_dto(request, WebEpubMetadataRequestDTO)
-
-    user_service: UserService = request.app[USER_SERVICE_KEY]
+    user_id = request[REQUEST_USER_ID_KEY]
     metadata_service: NoteMetadataService = request.app[NOTE_METADATA_SERVICE_KEY]
-    try:
-        user_id = await user_service.get_user_id(request[REQUEST_USER_KEY])
-    except ValueError:
-        return web.json_response(
-            create_error_response("User not found").to_dict(), status=404
-        )
     metadata_vo = await metadata_service.get_epub_metadata(user_id, req_dto.file_id)
     return web.json_response(metadata_vo.to_dict())
 

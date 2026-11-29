@@ -51,16 +51,15 @@ from supernote.server.keys import (
     COORDINATION_SERVICE_KEY,
     EVENT_BUS_KEY,
     FILE_SERVICE_KEY,
+    REQUEST_USER_ID_KEY,
     REQUEST_USER_KEY,
     URL_SIGNER_KEY,
-    USER_SERVICE_KEY,
 )
 from supernote.server.services.coordination import CoordinationService
 from supernote.server.services.file import (
     FileEntity,
     FileService,
 )
-from supernote.server.services.user import UserService
 from supernote.server.utils.paths import generate_inner_name
 from supernote.server.utils.request import parse_json_dto, parse_json_object
 from supernote.server.utils.url_signer import UrlSigner, get_request_base_url
@@ -108,13 +107,12 @@ async def handle_sync_start(request: web.Request) -> web.Response:
     # Purpose: Start a file synchronization session.
     # Response: SynchronousStartLocalVO
     user_email = request[REQUEST_USER_KEY]
+    user_id = request[REQUEST_USER_ID_KEY]
     file_service: FileService = request.app[FILE_SERVICE_KEY]
-    user_service: UserService = request.app[USER_SERVICE_KEY]
     coordination_service: CoordinationService = request.app[COORDINATION_SERVICE_KEY]
 
     req_data = await parse_json_dto(request, SynchronousStartLocalDTO)
     equipment_no = req_data.equipment_no or ""
-    user_id = await user_service.get_user_id(user_email)
     is_empty = await file_service.is_empty(user_email)
     sync_init_key = _sync_initialized_key(user_id)
 
@@ -152,11 +150,9 @@ async def handle_sync_end(request: web.Request) -> web.Response:
     # Purpose: End a file synchronization session.
     # Response: SynchronousEndLocalVO
     req_data = await parse_json_dto(request, SynchronousEndLocalDTO)
-    user_email = request[REQUEST_USER_KEY]
-    user_service: UserService = request.app[USER_SERVICE_KEY]
+    user_id = request[REQUEST_USER_ID_KEY]
     file_service: FileService = request.app[FILE_SERVICE_KEY]
     coordination_service: CoordinationService = request.app[COORDINATION_SERVICE_KEY]
-    user_id = await user_service.get_user_id(user_email)
 
     # Release lock if held by this equipment
     lock_key = _sync_lock_key(user_id)

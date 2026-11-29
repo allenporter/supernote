@@ -16,8 +16,7 @@ from supernote.models.extended import (
 )
 from supernote.server.components.http import HttpRegistrar, parse_json_dto
 from supernote.server.core import ServerCore
-from supernote.server.keys import REQUEST_USER_KEY, USER_SERVICE_KEY
-from supernote.server.services.user import UserService
+from supernote.server.keys import REQUEST_USER_ID_KEY
 
 from .service import TRANSCRIPT_SERVICE_KEY, TranscriptService
 
@@ -31,16 +30,9 @@ routes = web.RouteTableDef()
 @routes.post("/api/extended/transcript")
 async def handle_extended_transcript(request: web.Request) -> web.Response:
     """Serve structured per-page notebook transcripts (`POST /api/extended/transcript`)."""
-    user_email = request[REQUEST_USER_KEY]
     req_dto = await parse_json_dto(request, WebTranscriptRequestDTO)
-
-    user_service: UserService = request.app[USER_SERVICE_KEY]
+    user_id = request[REQUEST_USER_ID_KEY]
     transcript_service: TranscriptService = request.app[TRANSCRIPT_SERVICE_KEY]
-
-    if not (user_id := await user_service.get_user_id(user_email)):
-        return web.json_response(
-            create_error_response("User not found").to_dict(), status=404
-        )
 
     page_transcripts = await transcript_service.get_page_transcripts(
         user_id=user_id,

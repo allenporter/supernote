@@ -29,11 +29,9 @@ from supernote.server.components.http import HttpRegistrar, parse_json_dto
 from supernote.server.core import ServerCore
 from supernote.server.keys import (
     REQUEST_ACTOR_KEY,
-    REQUEST_USER_KEY,
-    USER_SERVICE_KEY,
+    REQUEST_USER_ID_KEY,
 )
 from supernote.server.routes.decorators import interactive_session_only
-from supernote.server.services.user import UserService
 
 from .compiler import WIKI_COMPILER_KEY, WikiCompileResult, WikiCompilerWorker
 from .export import WIKI_EXPORT_SERVICE_KEY, WikiExportService
@@ -126,11 +124,6 @@ class WikiDryRunRequestDTO(DataClassJSONMixin):
             raise ValueError("max_pages must be between 1 and 20")
 
 
-async def _resolve_user_id(request: web.Request) -> int | None:
-    user_service: UserService = request.app[USER_SERVICE_KEY]
-    return await user_service.get_user_id(request[REQUEST_USER_KEY])
-
-
 def _parse_int_param(
     raw: str | None, default: int, *, min_val: int, max_val: int
 ) -> int:
@@ -163,10 +156,7 @@ def _compile_result_response(
 @routes.get("/api/extended/wiki/pages")
 async def handle_list_wiki_pages(request: web.Request) -> web.Response:
     """List active wiki pages for the authenticated user."""
-    if (user_id := await _resolve_user_id(request)) is None:
-        return web.json_response(
-            create_error_response("User not found").to_dict(), status=404
-        )
+    user_id = request[REQUEST_USER_ID_KEY]
 
     try:
         limit = _parse_int_param(
@@ -195,10 +185,7 @@ async def handle_list_wiki_pages(request: web.Request) -> web.Response:
 @routes.get("/api/extended/wiki/pages/{slug:.+}")
 async def handle_get_wiki_page(request: web.Request) -> web.Response:
     """Fetch a single active wiki page by slug."""
-    if (user_id := await _resolve_user_id(request)) is None:
-        return web.json_response(
-            create_error_response("User not found").to_dict(), status=404
-        )
+    user_id = request[REQUEST_USER_ID_KEY]
 
     service: WikiService = request.app[WIKI_SERVICE_KEY]
     try:
@@ -215,10 +202,7 @@ async def handle_get_wiki_page(request: web.Request) -> web.Response:
 @routes.put("/api/extended/wiki/pages/{slug:.+}")
 async def handle_put_wiki_page(request: web.Request) -> web.Response:
     """Create or update a wiki page with optimistic concurrency."""
-    if (user_id := await _resolve_user_id(request)) is None:
-        return web.json_response(
-            create_error_response("User not found").to_dict(), status=404
-        )
+    user_id = request[REQUEST_USER_ID_KEY]
 
     req_dto = await parse_json_dto(request, WikiUpsertRequestDTO)
 
@@ -268,10 +252,7 @@ async def handle_put_wiki_page(request: web.Request) -> web.Response:
 @interactive_session_only
 async def handle_delete_wiki_page(request: web.Request) -> web.Response:
     """Soft-delete a wiki page tombstone."""
-    if (user_id := await _resolve_user_id(request)) is None:
-        return web.json_response(
-            create_error_response("User not found").to_dict(), status=404
-        )
+    user_id = request[REQUEST_USER_ID_KEY]
 
     service: WikiService = request.app[WIKI_SERVICE_KEY]
     try:
@@ -286,10 +267,7 @@ async def handle_delete_wiki_page(request: web.Request) -> web.Response:
 @routes.get("/api/extended/wiki/revisions/{slug:.+}")
 async def handle_list_wiki_revisions(request: web.Request) -> web.Response:
     """List immutable revision snapshots for a wiki slug."""
-    if (user_id := await _resolve_user_id(request)) is None:
-        return web.json_response(
-            create_error_response("User not found").to_dict(), status=404
-        )
+    user_id = request[REQUEST_USER_ID_KEY]
 
     service: WikiService = request.app[WIKI_SERVICE_KEY]
     try:
@@ -304,10 +282,7 @@ async def handle_list_wiki_revisions(request: web.Request) -> web.Response:
 @routes.get("/api/extended/wiki/search")
 async def handle_search_wiki(request: web.Request) -> web.Response:
     """Search active wiki pages with 1-hop neighbor links and source refs."""
-    if (user_id := await _resolve_user_id(request)) is None:
-        return web.json_response(
-            create_error_response("User not found").to_dict(), status=404
-        )
+    user_id = request[REQUEST_USER_ID_KEY]
 
     query = request.query.get("q", "").strip()
     try:
@@ -323,10 +298,7 @@ async def handle_search_wiki(request: web.Request) -> web.Response:
 @routes.get("/api/extended/wiki/status")
 async def handle_wiki_status(request: web.Request) -> web.Response:
     """Return wiki inventory counts, cursor status, and open lint count."""
-    if (user_id := await _resolve_user_id(request)) is None:
-        return web.json_response(
-            create_error_response("User not found").to_dict(), status=404
-        )
+    user_id = request[REQUEST_USER_ID_KEY]
 
     service: WikiService = request.app[WIKI_SERVICE_KEY]
     status = await service.get_status(user_id)
@@ -337,10 +309,7 @@ async def handle_wiki_status(request: web.Request) -> web.Response:
 @interactive_session_only
 async def handle_wiki_compile(request: web.Request) -> web.Response:
     """Trigger incremental compile, historical backfill, or semantic lint."""
-    if (user_id := await _resolve_user_id(request)) is None:
-        return web.json_response(
-            create_error_response("User not found").to_dict(), status=404
-        )
+    user_id = request[REQUEST_USER_ID_KEY]
 
     req_dto = await parse_json_dto(request, WikiCompileRequestDTO, allow_empty=True)
 
@@ -392,10 +361,7 @@ async def handle_wiki_compile(request: web.Request) -> web.Response:
 @routes.get("/api/extended/wiki/lint")
 async def handle_list_wiki_lint(request: web.Request) -> web.Response:
     """List wiki lint issues for the authenticated user."""
-    if (user_id := await _resolve_user_id(request)) is None:
-        return web.json_response(
-            create_error_response("User not found").to_dict(), status=404
-        )
+    user_id = request[REQUEST_USER_ID_KEY]
 
     status_filter = request.query.get("status", "open")
     if status_filter not in _VALID_LINT_STATUS_FILTERS:
@@ -416,10 +382,7 @@ async def handle_list_wiki_lint(request: web.Request) -> web.Response:
 @routes.post("/api/extended/wiki/lint/{issue_id}/resolve")
 async def handle_resolve_wiki_lint(request: web.Request) -> web.Response:
     """Resolve or dismiss a wiki lint issue."""
-    if (user_id := await _resolve_user_id(request)) is None:
-        return web.json_response(
-            create_error_response("User not found").to_dict(), status=404
-        )
+    user_id = request[REQUEST_USER_ID_KEY]
 
     try:
         issue_id = int(request.match_info["issue_id"])
@@ -445,10 +408,7 @@ async def handle_resolve_wiki_lint(request: web.Request) -> web.Response:
 @routes.get("/api/extended/wiki/export.zip")
 async def handle_export_wiki_zip(request: web.Request) -> web.Response:
     """Stream an Obsidian-compatible `.zip` vault of all active wiki pages."""
-    if (user_id := await _resolve_user_id(request)) is None:
-        return web.json_response(
-            create_error_response("User not found").to_dict(), status=404
-        )
+    user_id = request[REQUEST_USER_ID_KEY]
 
     exporter: WikiExportService = request.app[WIKI_EXPORT_SERVICE_KEY]
     raw_zip = await exporter.export_vault_zip(user_id)
@@ -462,10 +422,7 @@ async def handle_export_wiki_zip(request: web.Request) -> web.Response:
 @routes.get("/api/extended/wiki/export/{slug:.+}.md")
 async def handle_export_wiki_markdown(request: web.Request) -> web.Response:
     """Export one active wiki page as Obsidian-compatible Markdown."""
-    if (user_id := await _resolve_user_id(request)) is None:
-        return web.json_response(
-            create_error_response("User not found").to_dict(), status=404
-        )
+    user_id = request[REQUEST_USER_ID_KEY]
 
     exporter: WikiExportService = request.app[WIKI_EXPORT_SERVICE_KEY]
     try:
@@ -482,10 +439,7 @@ async def handle_export_wiki_markdown(request: web.Request) -> web.Response:
 @routes.get("/api/extended/wiki/diagnostics")
 async def handle_wiki_diagnostics(request: web.Request) -> web.Response:
     """Return per-notebook OCR vs. wiki citation coverage for live quality debugging."""
-    if (user_id := await _resolve_user_id(request)) is None:
-        return web.json_response(
-            create_error_response("User not found").to_dict(), status=404
-        )
+    user_id = request[REQUEST_USER_ID_KEY]
 
     service: WikiService = request.app[WIKI_SERVICE_KEY]
     notebooks = await service.get_notebook_coverage(user_id)
@@ -496,10 +450,7 @@ async def handle_wiki_diagnostics(request: web.Request) -> web.Response:
 @interactive_session_only
 async def handle_wiki_dry_run(request: web.Request) -> web.Response:
     """Run the production compile pipeline read-only on a notebook or date slice."""
-    if (user_id := await _resolve_user_id(request)) is None:
-        return web.json_response(
-            create_error_response("User not found").to_dict(), status=404
-        )
+    user_id = request[REQUEST_USER_ID_KEY]
 
     dto = await parse_json_dto(request, WikiDryRunRequestDTO, allow_empty=True)
 

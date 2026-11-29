@@ -8,7 +8,7 @@ from unittest.mock import patch
 import pytest
 from aiohttp.test_utils import TestClient
 
-from supernote.client.exceptions import ApiException, NotFoundException
+from supernote.client.exceptions import ApiException
 from supernote.client.extended import ExtendedClient
 from supernote.models.extended import SearchResultVO
 from supernote.server.ai.models.embedding import EmbeddingTaskType
@@ -21,7 +21,6 @@ from supernote.server.db.models.note_processing import (
     NotePageMetadataDO,
 )
 from supernote.server.db.session import DatabaseSessionManager
-from supernote.server.services.user import UserService
 
 
 @pytest.fixture
@@ -471,17 +470,6 @@ async def test_search_route_rejects_invalid_payload_with_400(
         headers=auth_headers,
     )
     assert bad_resp.status == 400
-
-
-async def test_search_route_returns_404_when_authenticated_user_missing(
-    extended_client: ExtendedClient,
-    user_service: UserService,
-) -> None:
-    with (
-        patch.object(user_service, "get_user_id", return_value=None),
-        pytest.raises(NotFoundException),
-    ):
-        await extended_client.search(query="test")
 
 
 async def test_search_route_returns_500_when_service_raises(

@@ -23,6 +23,7 @@ from supernote.server.exceptions import SupernoteError
 from supernote.server.keys import (
     REQUEST_ACTOR_KEY,
     REQUEST_EQUIPMENT_NO_KEY,
+    REQUEST_USER_ID_KEY,
     REQUEST_USER_KEY,
     USER_SERVICE_KEY,
 )
@@ -117,6 +118,7 @@ async def jwt_auth_middleware(
         )
 
     request[REQUEST_USER_KEY] = session.email
+    request[REQUEST_USER_ID_KEY] = session.user_id
     request[REQUEST_EQUIPMENT_NO_KEY] = session.equipment_no
     request[REQUEST_ACTOR_KEY] = session.actor
     with bind_event_actor(session.actor):
