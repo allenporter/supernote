@@ -4,7 +4,9 @@ import { normalizeTitleTranscripts } from '../../supernote/server/static/js/api/
 import { logout, setToken } from '../../supernote/server/static/js/api/http.js';
 import AiModelConfigCard from '../../supernote/server/static/js/components/AiModelConfigCard.js';
 import DigestCard from '../../supernote/server/static/js/components/digests/DigestCard.js';
-import { compareItems } from '../../supernote/server/static/js/components/FileBrowserPanel.js';
+import FileBrowserPanel, {
+    compareItems,
+} from '../../supernote/server/static/js/components/FileBrowserPanel.js';
 import NewDocumentModal, {
     resolveDefaultDirectoryPath,
     titleFromFilename,
@@ -176,6 +178,48 @@ test('FileBrowserPanel.js: compareItems groups folders first across name, size, 
         [...items].sort((a, b) => compareItems(a, b, 'updatedAt', 'asc')).map((i) => i.name),
         ['Archive', 'Note 10.note', 'Note 2.note'],
     );
+});
+
+test('FileBrowserPanel.js: + New menu actions close the menu and open target modals', async () => {
+    const noop = async () => {};
+    const panel = await mountComposable(() =>
+        FileBrowserPanel.setup(
+            {
+                files: [],
+                currentDirectoryId: '0',
+                breadcrumbs: [{ id: '0', name: 'Cloud' }],
+                isLoading: false,
+                error: null,
+                processingStatuses: {},
+                selectedIds: [],
+                createFolder: noop,
+                uploadFiles: noop,
+                publishDocument: noop,
+                deleteItems: noop,
+                moveItems: noop,
+                renameItem: noop,
+            },
+            { emit() {} },
+        ),
+    );
+    try {
+        panel.result.showNewMenu.value = true;
+        panel.result.openNewFolderFromMenu();
+        assert.equal(panel.result.showNewMenu.value, false);
+        assert.equal(panel.result.showNewFolderModal.value, true);
+
+        panel.result.showNewFolderModal.value = false;
+        panel.result.showNewMenu.value = true;
+        panel.result.openNewDocFromMenu();
+        assert.equal(panel.result.showNewMenu.value, false);
+        assert.equal(panel.result.showNewDocModal.value, true);
+
+        panel.result.showNewMenu.value = true;
+        panel.result.handleNewMenuFocusOut({ relatedTarget: null });
+        assert.equal(panel.result.showNewMenu.value, false);
+    } finally {
+        panel.unmount();
+    }
 });
 
 test('ViewerSidePanel.js: renders standalone image OCR & scene description as sanitized Markdown without notebook tabs', async () => {
