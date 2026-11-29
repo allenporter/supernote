@@ -62,4 +62,9 @@ async def async_setup_ocr(core: ServerCore, registrar: AiRegistrar) -> None:
         backend = resolve_gemini_backend(core, provider)
         return GeminiOcrModel(backend, model) if backend is not None else None
 
+    async def _list_models(provider: str) -> list[str] | None:
+        backend = resolve_gemini_backend(core, provider)
+        return await backend.list_models() if backend is not None else None
+
     registrar.register_ocr("gemini", _create)
+    registrar.register_model_lister("gemini", _list_models)

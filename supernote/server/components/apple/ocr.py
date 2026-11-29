@@ -74,4 +74,8 @@ async def async_setup_ocr(core: ServerCore, registrar: AiRegistrar) -> None:
         backend = create_apple_backend(provider)
         return AppleOcrModel(backend, model)
 
+    async def _list_models(_provider: str) -> list[str]:
+        return sorted(SUPPORTED_APPLE_OCR_MODELS)
+
     registrar.register_ocr("apple", _create)
+    registrar.register_model_lister("apple", _list_models, singleton=True)

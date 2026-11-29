@@ -285,3 +285,45 @@ async def test_gemini_backend_uses_injected_session_and_closes_client_idempotent
         await backend.close()
         assert aclose_calls == 1
         assert close_calls == 1
+
+
+async def test_gemini_backend_list_models_strips_prefix_and_handles_errors(
+    aiohttp_server: AiohttpServer,
+) -> None:
+    """`list_models()` calls `v1beta/models`, strips `models/` prefixes, and translates errors."""
+    status = 200
+
+    async def handle_models(_request: web.Request) -> web.Response:
+        if status >= 400:
+            return web.json_response(
+                {"error": {"code": status, "message": "forbidden"}}, status=status
+            )
+        return web.json_response(
+            {
+                "models": [
+                    {"name": "models/gemini-2.5-pro"},
+                    {"name": "models/gemini-2.5-flash"},
+                    {"name": "models/gemini-2.5-flash"},
+                ]
+            }
+        )
+
+    app = web.Application()
+    app.router.add_get("/v1beta/models", handle_models)
+    server = await aiohttp_server(app)
+    base_url = f"http://{server.host}:{server.port}"
+
+    async with aiohttp.ClientSession() as session:
+        backend = GeminiBackend(
+            "test-key", base_url=base_url, provider="gemini", session=session
+        )
+        try:
+            assert await backend.list_models() == [
+                "gemini-2.5-flash",
+                "gemini-2.5-pro",
+            ]
+            status = 403
+            with pytest.raises(AIError, match="403"):
+                await backend.list_models()
+        finally:
+            await backend.close()

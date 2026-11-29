@@ -22,6 +22,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "DEFAULT_BASE_URL",
+    "DISCOVERY_TIMEOUT",
     "OpenAIBackend",
     "REQUEST_TIMEOUT",
     "create_openai_backend",
@@ -33,6 +34,8 @@ DEFAULT_BASE_URL = "https://api.openai.com/v1"
 
 # Local vision models can take minutes on a large page image.
 REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=600)
+# Model discovery runs interactively from the Admin Web UI, so fail fast.
+DISCOVERY_TIMEOUT = aiohttp.ClientTimeout(total=10)
 
 # Transport failures and responses that are not shaped as expected.
 _RESPONSE_ERRORS = (
@@ -169,6 +172,45 @@ class OpenAIBackend:
             data = await self._post("/embeddings", {"model": model, "input": text})
             _record_usage(data, provider=self._provider)
             return [float(value) for value in data["data"][0]["embedding"]]
+
+    async def _get_with_session(
+        self,
+        session: aiohttp.ClientSession,
+        path: str,
+        headers: dict[str, str],
+    ) -> Any:
+        async with session.get(
+            f"{self._base_url}{path}",
+            headers=headers,
+            timeout=DISCOVERY_TIMEOUT,
+        ) as response:
+            if response.status >= 400:
+                body = await response.text()
+                raise AIError(f"{path} returned HTTP {response.status}: {body[:500]}")
+            return await response.json(content_type=None)
+
+    async def list_models(self) -> list[str]:
+        """Return sorted model IDs advertised by ``GET /models``."""
+        headers = {}
+        if self._api_key:
+            headers["Authorization"] = f"Bearer {self._api_key}"
+        with self._handle_api_errors("list_models"):
+            if self._session is not None:
+                data = await self._get_with_session(self._session, "/models", headers)
+            else:
+                async with aiohttp.ClientSession(timeout=DISCOVERY_TIMEOUT) as session:
+                    data = await self._get_with_session(session, "/models", headers)
+            items = data.get("data") if isinstance(data, Mapping) else None
+            if not isinstance(items, list):
+                raise TypeError("models response missing 'data' list")
+            model_ids = {
+                item["id"].strip()
+                for item in items
+                if isinstance(item, Mapping)
+                and isinstance(item.get("id"), str)
+                and item["id"].strip()
+            }
+            return sorted(model_ids)
 
 
 def create_openai_backend(

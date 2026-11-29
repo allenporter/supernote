@@ -1,22 +1,25 @@
-"""HTTP platform setup for the AI component (`GET /api/extended/ai/status`)."""
+"""HTTP platform setup for the AI component (`GET /api/extended/ai/status`, `GET /api/extended/ai/models`)."""
 
 from __future__ import annotations
 
 from aiohttp import web
 
-from supernote.models.extended import WebAiStatusVO
+from supernote.models.extended import WebAiModelsResponseVO, WebAiStatusVO
 from supernote.server.ai.models.embedding import EmbeddingModel
 from supernote.server.ai.models.ocr import OcrModel
 from supernote.server.ai.models.summary import SummaryModel
 from supernote.server.ai.models.text import TextGenerationModel
 from supernote.server.components.http import HttpRegistrar
 from supernote.server.core import ServerCore
+from supernote.server.keys import COMPONENT_LOADER_KEY
+from supernote.server.routes.decorators import require_admin
 
 from . import (
     EMBEDDING_MODEL_KEY,
     OCR_MODEL_KEY,
     SUMMARY_MODEL_KEY,
     TEXT_MODEL_KEY,
+    AiComponent,
 )
 
 __all__ = ["async_setup_http", "routes"]
@@ -67,6 +70,18 @@ async def handle_extended_ai_status(request: web.Request) -> web.Response:
             model=primary_model,
         ).to_dict()
     )
+
+
+@routes.get("/api/extended/ai/models")
+@require_admin
+async def handle_extended_ai_models(request: web.Request) -> web.Response:
+    """Discover available AI models across configured providers (admin-only)."""
+    loader = request.app.get(COMPONENT_LOADER_KEY)
+    ai_comp = loader.get("ai") if loader is not None else None
+    providers = (
+        await ai_comp.discover_models() if isinstance(ai_comp, AiComponent) else []
+    )
+    return web.json_response(WebAiModelsResponseVO(providers=providers).to_dict())
 
 
 async def async_setup_http(core: ServerCore, registrar: HttpRegistrar) -> None:

@@ -13,14 +13,17 @@ and `AiRegistrar` (passed into
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from aiohttp import web
 
+from supernote.models.extended import WebAiProviderModelsVO
+from supernote.server.ai.base import AIError
 from supernote.server.ai.models.embedding import (
     ConcurrencyLimitedEmbeddingModel,
     EmbeddingModel,
@@ -96,6 +99,8 @@ OcrModelFactory = Callable[[str, str], OcrModel | None]
 SummaryModelFactory = Callable[[str, str], SummaryModel | None]
 EmbeddingModelFactory = Callable[[str, str], EmbeddingModel | None]
 TextModelFactory = Callable[[str, str], TextGenerationModel | None]
+ModelLister = Callable[[str], Awaitable[list[str] | None]]
+_DISCOVERY_TIMEOUT_SECONDS = 10.0
 
 
 def _normalize_provider_type(provider_type: str) -> str:
@@ -150,6 +155,8 @@ class AiRegistrar:
         self._summary_factories: dict[str, SummaryModelFactory] = {}
         self._embedding_factories: dict[str, EmbeddingModelFactory] = {}
         self._text_factories: dict[str, TextModelFactory] = {}
+        self._model_listers: dict[str, ModelLister] = {}
+        self._singleton_providers: set[str] = set()
 
     @property
     def platforms(self) -> tuple[str, ...]:
@@ -177,6 +184,95 @@ class AiRegistrar:
     def register_text(self, provider_type: str, factory: TextModelFactory) -> None:
         """Register a text generation model factory for ``provider_type``."""
         _register_factory(self._text_factories, "Text", provider_type, factory)
+
+    def register_model_lister(
+        self,
+        provider_type: str,
+        lister: ModelLister,
+        *,
+        singleton: bool = False,
+    ) -> None:
+        """Register an async model discovery callback for ``provider_type``."""
+        key = _normalize_provider_type(provider_type)
+        if key in self._model_listers:
+            raise ValueError(f"Model lister for provider {key!r} is already registered")
+        self._model_listers[key] = lister
+        if singleton:
+            self._singleton_providers.add(key)
+
+    def capabilities_for(self, provider_type: str) -> list[str]:
+        """Return the ordered list of AI roles supported by ``provider_type``."""
+        key = _normalize_provider_type(provider_type)
+        registries: tuple[tuple[str, Mapping[str, Any]], ...] = (
+            ("ocr", self._ocr_factories),
+            ("summary", self._summary_factories),
+            ("embedding", self._embedding_factories),
+            ("text", self._text_factories),
+        )
+        return [role for role, reg in registries if key in reg]
+
+    async def discover_models(
+        self, config: AiComponentConfig
+    ) -> list[WebAiProviderModelsVO]:
+        """Discover available model IDs across all configured and singleton AI providers."""
+        targets: list[tuple[str, str]] = []
+        seen_names_lower: set[str] = set()
+        for name in sorted(config.providers):
+            p_type = config.provider_type(name).strip().lower()
+            if not p_type:
+                continue
+            if self.capabilities_for(p_type):
+                targets.append((name, p_type))
+                seen_names_lower.add(name.strip().lower())
+        for singleton_type in sorted(self._singleton_providers):
+            if singleton_type not in seen_names_lower and self.capabilities_for(
+                singleton_type
+            ):
+                targets.append((singleton_type, singleton_type))
+
+        async def _discover_one(name: str, p_type: str) -> WebAiProviderModelsVO | None:
+            capabilities = self.capabilities_for(p_type)
+            lister = self._model_listers.get(p_type)
+            if lister is None:
+                return WebAiProviderModelsVO(
+                    name=name,
+                    provider_type=p_type,
+                    capabilities=capabilities,
+                    models=[],
+                )
+            try:
+                models = await asyncio.wait_for(
+                    lister(name), timeout=_DISCOVERY_TIMEOUT_SECONDS
+                )
+                if models is None:
+                    return None
+                return WebAiProviderModelsVO(
+                    name=name,
+                    provider_type=p_type,
+                    capabilities=capabilities,
+                    models=sorted({m for m in models if m}),
+                )
+            except TimeoutError:
+                return WebAiProviderModelsVO(
+                    name=name,
+                    provider_type=p_type,
+                    capabilities=capabilities,
+                    models=[],
+                    error=f"Timed out after {int(_DISCOVERY_TIMEOUT_SECONDS)}s listing models",
+                )
+            except AIError as err:
+                return WebAiProviderModelsVO(
+                    name=name,
+                    provider_type=p_type,
+                    capabilities=capabilities,
+                    models=[],
+                    error=str(err),
+                )
+
+        if not targets:
+            return []
+        discovered = await asyncio.gather(*(_discover_one(n, t) for n, t in targets))
+        return [entry for entry in discovered if entry is not None]
 
     @property
     def ocr_providers(self) -> tuple[str, ...]:
@@ -387,6 +483,10 @@ class AiComponent:
         registrar.bind_to_app(core.app, models)
         self._config = new_config
         await core.event_bus.publish(models)
+
+    async def discover_models(self) -> list[WebAiProviderModelsVO]:
+        """Discover available models for all currently configured and running AI providers."""
+        return await self.get_platform_registrar().discover_models(self._config)
 
     async def async_start(self, core: ServerCore) -> None:
         """No-op; AI model clients are invoked on demand by workers and services."""

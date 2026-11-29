@@ -27,6 +27,8 @@ from supernote.models.extended import (
     SearchResultVO,
     SystemTaskListVO,
     SystemTaskVO,
+    WebAiModelsResponseVO,
+    WebAiProviderModelsVO,
     WebAiStatusVO,
     WebEpubMetadataRequestDTO,
     WebEpubMetadataVO,
@@ -555,3 +557,46 @@ def test_web_epub_metadata_models() -> None:
     assert {"uniqueIdentifier", "seriesIndex", "coverHref"} <= data.keys()
     assert data["pageProgressionDirection"] == "ltr"
     assert WebEpubMetadataVO.from_dict(data) == vo
+
+
+def test_web_ai_models_response_vo() -> None:
+    vo = WebAiModelsResponseVO(
+        providers=[
+            WebAiProviderModelsVO(
+                name="local",
+                provider_type="openai",
+                capabilities=["ocr", "summary", "embedding", "text"],
+                models=["llama3", "qwen2.5-vl"],
+            ),
+            WebAiProviderModelsVO(
+                name="gemini",
+                provider_type="gemini",
+                capabilities=["ocr", "summary", "embedding", "text"],
+                models=[],
+                error="Timed out after 10s listing models",
+            ),
+        ]
+    )
+    data = vo.to_dict()
+    assert data == {
+        "success": True,
+        "errorCode": None,
+        "errorMsg": None,
+        "providers": [
+            {
+                "name": "local",
+                "providerType": "openai",
+                "capabilities": ["ocr", "summary", "embedding", "text"],
+                "models": ["llama3", "qwen2.5-vl"],
+                "error": None,
+            },
+            {
+                "name": "gemini",
+                "providerType": "gemini",
+                "capabilities": ["ocr", "summary", "embedding", "text"],
+                "models": [],
+                "error": "Timed out after 10s listing models",
+            },
+        ],
+    }
+    assert WebAiModelsResponseVO.from_dict(data) == vo
