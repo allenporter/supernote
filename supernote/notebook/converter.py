@@ -51,12 +51,12 @@ class VisibilityOverlay(Enum):
 
 
 def build_visibility_overlay(
-    background=VisibilityOverlay.DEFAULT,
-    main=VisibilityOverlay.DEFAULT,
-    layer1=VisibilityOverlay.DEFAULT,
-    layer2=VisibilityOverlay.DEFAULT,
-    layer3=VisibilityOverlay.DEFAULT,
-):
+    background: VisibilityOverlay = VisibilityOverlay.DEFAULT,
+    main: VisibilityOverlay = VisibilityOverlay.DEFAULT,
+    layer1: VisibilityOverlay = VisibilityOverlay.DEFAULT,
+    layer2: VisibilityOverlay = VisibilityOverlay.DEFAULT,
+    layer3: VisibilityOverlay = VisibilityOverlay.DEFAULT,
+) -> dict[str, VisibilityOverlay]:
     return {
         "BGLAYER": background,
         "MAINLAYER": main,
@@ -73,11 +73,15 @@ _TRANSPARENT_LUT = [1 if x == color.TRANSPARENT else 0 for x in range(256)]
 class ImageConverter:
     SPECIAL_WHITE_STYLE_BLOCK_SIZE = 0x140E
 
-    def __init__(self, notebook, palette=None):
+    def __init__(self, notebook: Notebook, palette: ColorPalette | None = None) -> None:
         self.note = notebook
         self.palette = palette
 
-    def convert(self, page_number, visibility_overlay=None):
+    def convert(
+        self,
+        page_number: int,
+        visibility_overlay: Mapping[str, VisibilityOverlay] | None = None,
+    ) -> Image.Image:
         """Returns an image of the given page.
 
         Parameters
@@ -348,14 +352,18 @@ class ImageConverter:
 
 
 class SvgConverter:
-    def __init__(self, notebook, palette=None):
+    def __init__(self, notebook: Notebook, palette: ColorPalette | None = None) -> None:
         self.note = notebook
         self.palette = palette if palette is not None else color.DEFAULT_COLORPALETTE
         self.image_converter = ImageConverter(
             notebook, palette=color.DEFAULT_COLORPALETTE
         )  # use default palette
 
-    def convert(self, page_number, visibility_overlay=None):
+    def convert(
+        self,
+        page_number: int,
+        visibility_overlay: Mapping[str, VisibilityOverlay] | None = None,
+    ) -> str:
         """Returns SVG string of the given page.
 
         Parameters
@@ -742,7 +750,9 @@ class PdfConverter:
 
 
 class TextConverter:
-    def __init__(self, notebook: fileformat.Notebook, palette=None) -> None:
+    def __init__(
+        self, notebook: fileformat.Notebook, palette: ColorPalette | None = None
+    ) -> None:
         self.note = notebook
         self.palette = palette
 

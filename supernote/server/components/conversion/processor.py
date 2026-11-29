@@ -49,8 +49,8 @@ PNG_COMPRESS_LEVEL = 1
 def _convert_helper(path: str, page_index: int) -> bytes:
     # Use loose policy to attempt parsing even if signature is unknown
     notebook = load_notebook(path, policy="loose", page_number=page_index)
-    converter = ImageConverter(notebook)  # type: ignore[no-untyped-call]
-    img = converter.convert(page_index)  # type: ignore[no-untyped-call]
+    converter = ImageConverter(notebook)
+    img = converter.convert(page_index)
     buf = io.BytesIO()
     img.save(buf, format="PNG", compress_level=PNG_COMPRESS_LEVEL)
     return buf.getvalue()

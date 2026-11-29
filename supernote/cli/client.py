@@ -10,6 +10,7 @@ This module implements the `supernote cloud` command group, including authentica
 import argparse
 import asyncio
 import getpass
+import hashlib
 import json
 import logging
 import os
@@ -17,7 +18,7 @@ import posixpath
 import sys
 import time
 import traceback
-from collections.abc import AsyncIterator, Coroutine, Generator
+from collections.abc import AsyncGenerator, Coroutine, Generator
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from datetime import datetime
@@ -31,7 +32,12 @@ from supernote.client.schedule import ScheduleClient
 from supernote.client.socket import SupernoteSocketClient
 from supernote.client.wiki import WikiClient
 from supernote.models.extended import WebSummaryListVO
-from supernote.models.socket import SocketHandshakeParams
+from supernote.models.socket import (
+    DigestMessageTemplate,
+    ScheduleMessageTemplate,
+    SocketHandshakeParams,
+    SocketIoMessageTemplate,
+)
 from supernote.server.socket_auth import compute_handshake_signature
 
 _server_url_override: ContextVar[str | None] = ContextVar(
@@ -118,7 +124,7 @@ def load_cached_auth() -> tuple[ConstantAuth | FileCacheAuth, str]:
 
 
 @asynccontextmanager
-async def create_session() -> AsyncIterator[Supernote]:
+async def create_session() -> AsyncGenerator[Supernote]:
     """Initialize Supernote session with API key or cached credentials."""
     auth, url = load_cached_auth()
     async with Supernote.from_auth(auth, host=url) as sn:
@@ -180,10 +186,14 @@ async def async_cloud_login(
 
         async with sn:
             access_token = sn.token
+            if not access_token:
+                raise SupernoteException(
+                    "Login succeeded without returning an access token."
+                )
             print("✓ Login successful!")
             print(
                 f"Access Token: {access_token[:20]}..."
-                if access_token and len(access_token) > 20
+                if len(access_token) > 20
                 else access_token
             )
             print()
@@ -713,6 +723,43 @@ def subcommand_cloud_search(args: argparse.Namespace) -> None:
     )
 
 
+def _format_socket_event_item(
+    item: SocketIoMessageTemplate | ScheduleMessageTemplate | DigestMessageTemplate,
+) -> list[str]:
+    """Format a Socket.IO push notification payload item for CLI display."""
+    lines = [f"  - Action: {item.message_type or 'UNKNOWN'}"]
+    if item.equipment_no:
+        lines.append(f"    Equipment: {item.equipment_no}")
+    if isinstance(item, SocketIoMessageTemplate):
+        if item.id is not None:
+            lines.append(f"    Item ID: {item.id}")
+        if item.file_type:
+            lines.append(f"    File Type: {item.file_type}")
+        name = item.new_name or item.original_name
+        if name:
+            lines.append(f"    File Name: {name}")
+        path = item.new_path or item.original_path
+        if path:
+            lines.append(f"    File Path: {path}")
+    elif isinstance(item, ScheduleMessageTemplate):
+        if item.task_list_id:
+            lines.append(f"    Task List ID: {item.task_list_id}")
+        if item.task_id:
+            lines.append(f"    Task ID: {item.task_id}")
+    elif isinstance(item, DigestMessageTemplate):
+        if item.data_type:
+            lines.append(f"    Data Type: {item.data_type}")
+        if item.id is not None:
+            lines.append(f"    Item ID: {item.id}")
+        if item.summary_group_id:
+            lines.append(f"    Summary Group ID: {item.summary_group_id}")
+        if item.summary_id:
+            lines.append(f"    Summary ID: {item.summary_id}")
+        if item.file_id is not None:
+            lines.append(f"    File ID: {item.file_id}")
+    return lines
+
+
 async def async_cloud_socket(
     duration: float = 10.0,
     conn_type: str = "ANDROID",
@@ -776,17 +823,8 @@ async def async_cloud_socket(
                 )
                 if msg.data:
                     for item in msg.data:
-                        print(f"  - Action: {item.message_type or item.action}")
-                        if item.equipment_no:
-                            print(f"    Equipment: {item.equipment_no}")
-                        if item.id:
-                            print(f"    Item ID: {item.id}")
-                        if item.file_type:
-                            print(f"    File Type: {item.file_type}")
-                        if item.file_name:
-                            print(f"    File Name: {item.file_name}")
-                        if item.file_path:
-                            print(f"    File Path: {item.file_path}")
+                        for line in _format_socket_event_item(item):
+                            print(line)
 
         try:
             if duration > 0:
@@ -1128,10 +1166,12 @@ async def async_cloud_seed(
         import aiohttp  # noqa: PLC0415
 
         from supernote.client.admin import AdminClient  # noqa: PLC0415
+        from supernote.client.client import Client  # noqa: PLC0415
 
         async with aiohttp.ClientSession() as session:
-            admin_client = AdminClient(session, host=url)
-            await admin_client.register(email, password, "Debug User")
+            admin_client = AdminClient(Client(session, host=url))
+            password_md5 = hashlib.md5(password.encode("utf-8")).hexdigest()
+            await admin_client.register(email, password_md5, "Debug User")
         sn = await Supernote.login(email, password, host=url)
 
     async with sn:
