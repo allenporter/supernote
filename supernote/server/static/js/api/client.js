@@ -506,6 +506,8 @@ const DEFAULT_AI_STATUS = {
     summaryModel: null,
     vectorSearchEnabled: false,
     embeddingModel: null,
+    textEnabled: false,
+    textModel: null,
     model: null,
 };
 
@@ -528,8 +530,37 @@ export async function fetchAiStatus() {
         summaryModel: data.summaryModel ?? null,
         vectorSearchEnabled: Boolean(data.vectorSearchEnabled),
         embeddingModel: data.embeddingModel ?? null,
+        textEnabled: Boolean(data.textEnabled),
+        textModel: data.textModel ?? null,
         model: data.model ?? null,
     };
+}
+
+/**
+ * Discover available models across configured AI providers (admin-only).
+ * Returns `[]` for non-admin sessions or when discovery is unavailable.
+ * @returns {Promise<AiProviderModels[]>}
+ */
+export async function fetchAiModels() {
+    try {
+        const data = await apiRequest('/api/extended/ai/models', {
+            method: 'GET',
+            errorPrefix: 'Failed to discover AI models',
+        });
+        if (!Array.isArray(data?.providers)) return [];
+        return data.providers.map((/** @type {any} */ p) => ({
+            name: String(p?.name || ''),
+            providerType: String(p?.providerType || ''),
+            capabilities: Array.isArray(p?.capabilities) ? p.capabilities.map(String) : [],
+            models: Array.isArray(p?.models) ? p.models.map(String) : [],
+            error: typeof p?.error === 'string' && p.error ? p.error : null,
+        }));
+    } catch (e) {
+        if (e instanceof ApiError && e.status === 403) {
+            return [];
+        }
+        throw e;
+    }
 }
 
 /**

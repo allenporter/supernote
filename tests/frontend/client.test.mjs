@@ -9,6 +9,7 @@ import {
     deleteRecycleItems,
     disconnectSocket,
     exportNoteToPdf,
+    fetchAiModels,
     fetchAiStatus,
     fetchApiKeys,
     fetchFiles,
@@ -430,9 +431,53 @@ test('client.js: fetchSummaries, fetchProcessingStatus, fetchSystemTasks, and fe
             summaryModel: null,
             vectorSearchEnabled: false,
             embeddingModel: null,
+            textEnabled: false,
+            textModel: null,
             model: 'gemini',
         });
         assert.deepEqual(await retryFailedSystemTasks('20'), ['20']);
+    } finally {
+        await logout({ reload: false });
+        globalThis.fetch = origFetch;
+    }
+});
+
+test('client.js: fetchAiModels unwraps provider discovery list and returns [] on 403', async () => {
+    const origFetch = globalThis.fetch;
+    try {
+        setToken('admin-tok');
+        globalThis.fetch = async (url) => {
+            if (url === '/api/extended/ai/models') {
+                return new Response(
+                    JSON.stringify({
+                        success: true,
+                        providers: [
+                            {
+                                name: 'local',
+                                providerType: 'openai',
+                                capabilities: ['ocr', 'summary', 'embedding', 'text'],
+                                models: ['qwen2.5-vl:7b'],
+                                error: null,
+                            },
+                        ],
+                    }),
+                    { status: 200 },
+                );
+            }
+            throw new Error(`Unexpected URL: ${url}`);
+        };
+        assert.deepEqual(await fetchAiModels(), [
+            {
+                name: 'local',
+                providerType: 'openai',
+                capabilities: ['ocr', 'summary', 'embedding', 'text'],
+                models: ['qwen2.5-vl:7b'],
+                error: null,
+            },
+        ]);
+
+        globalThis.fetch = async () => new Response('Forbidden', { status: 403 });
+        assert.deepEqual(await fetchAiModels(), []);
     } finally {
         await logout({ reload: false });
         globalThis.fetch = origFetch;
