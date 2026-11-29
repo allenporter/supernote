@@ -603,11 +603,11 @@ class WebAiProviderModelsVO(DataClassJSONMixin):
     """Configured AI provider entry with its supported roles and discovered models."""
 
     name: str
-    """Configured provider name (e.g. ``'gemini'``, ``'local'``, ``'apple'``)."""
+    """Configured provider key from `ai.providers` or a built-in provider name (e.g. ``'ollama'``, ``'openrouter'``)."""
     provider_type: str = field(metadata=field_options(alias="providerType"))
-    """Backend provider type (e.g. ``'gemini'``, ``'openai'``, ``'apple'``, ``'fake_ai'``)."""
+    """Backend implementation type handling this provider (``'openai'``, ``'gemini'``, ``'apple'``, or ``'fake_ai'``)."""
     capabilities: list[str] = field(default_factory=list)
-    """Supported AI role names (subset of ``'ocr'``, ``'summary'``, ``'embedding'``, ``'text'``)."""
+    """AI roles this provider backend can serve (e.g. ``['ocr']`` for Apple Vision, or all four for Gemini/OpenAI)."""
     models: list[str] = field(default_factory=list)
     """Sorted model IDs discovered from this provider."""
     error: str | None = None
