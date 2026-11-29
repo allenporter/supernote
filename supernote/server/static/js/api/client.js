@@ -538,7 +538,7 @@ export async function fetchAiStatus() {
 
 /**
  * Discover available models across configured AI providers (admin-only).
- * Returns `[]` for non-admin sessions or when discovery is unavailable.
+ * Returns `[]` for non-admin sessions (`403`); rethrows other HTTP or network errors.
  * @returns {Promise<AiProviderModels[]>}
  */
 export async function fetchAiModels() {

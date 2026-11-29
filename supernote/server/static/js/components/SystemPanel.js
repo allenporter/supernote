@@ -694,7 +694,15 @@ export default {
             systemComponents.value = systemComponents.value.map((c) =>
                 c.domain === updated.domain ? updated : c,
             );
-            aiStatus.value = await fetchAiStatus();
+            const seq = ++loadSeq;
+            try {
+                const nextStatus = await fetchAiStatus();
+                if (seq === loadSeq) {
+                    aiStatus.value = nextStatus;
+                }
+            } catch (e) {
+                showToast(getErrorMessage(e));
+            }
         };
 
         /**

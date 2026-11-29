@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { normalizeTitleTranscripts } from '../../supernote/server/static/js/api/client.js';
 import { logout, setToken } from '../../supernote/server/static/js/api/http.js';
+import AiModelConfigCard from '../../supernote/server/static/js/components/AiModelConfigCard.js';
 import DigestCard from '../../supernote/server/static/js/components/digests/DigestCard.js';
 import { compareItems } from '../../supernote/server/static/js/components/FileBrowserPanel.js';
 import NewDocumentModal, {
@@ -778,5 +779,154 @@ test('NewDocumentModal.js: derives default path, validates formats, and emits no
         ]);
     } finally {
         scope.unmount();
+    }
+});
+
+test('AiModelConfigCard: preserves prompt_override, clears stale model on provider change, validates, and handles discovery errors', async () => {
+    const origFetch = globalThis.fetch;
+    /** @type {any[]} */
+    const putPayloads = [];
+    /** @type {Array<[string, any[]]>} */
+    const emitted = [];
+    let failModels = false;
+
+    const props = {
+        aiStatus: {
+            hasApiKey: true,
+            ocrEnabled: true,
+            ocrModel: 'DeepSeek-OCR',
+            summaryEnabled: true,
+            summaryModel: 'gemini-2.5-flash',
+            vectorSearchEnabled: true,
+            embeddingModel: 'gemini-embedding-001',
+            textEnabled: true,
+            textModel: 'gemini-2.5-flash',
+            model: 'DeepSeek-OCR',
+        },
+        aiComponent: {
+            domain: 'ai',
+            enabled: true,
+            running: true,
+            source: 'database',
+            readOnly: false,
+            runtimeConfigurable: true,
+            restartRequired: false,
+            config: {
+                enabled: true,
+                ocr: {
+                    provider: 'local',
+                    model: 'DeepSeek-OCR',
+                    max_concurrency: 2,
+                    prompt_override: 'Convert to markdown.',
+                },
+                summary: {
+                    provider: 'gemini',
+                    model: 'gemini-2.5-flash',
+                    max_concurrency: 5,
+                },
+                embedding: {
+                    provider: 'gemini',
+                    model: 'gemini-embedding-001',
+                    max_concurrency: 5,
+                },
+            },
+            fields: [],
+        },
+    };
+
+    try {
+        setToken('admin-tok');
+        globalThis.fetch = async (url, init) => {
+            if (url === '/api/extended/ai/models') {
+                if (failModels) {
+                    return new Response(JSON.stringify({ errorMsg: 'discovery down' }), {
+                        status: 500,
+                    });
+                }
+                return new Response(
+                    JSON.stringify({
+                        success: true,
+                        providers: [
+                            {
+                                name: 'local',
+                                providerType: 'openai',
+                                capabilities: ['ocr', 'summary', 'embedding', 'text'],
+                                models: ['DeepSeek-OCR', 'qwen2.5-vl:7b'],
+                                error: null,
+                            },
+                            {
+                                name: 'gemini',
+                                providerType: 'gemini',
+                                capabilities: ['ocr', 'summary', 'embedding', 'text'],
+                                models: ['gemini-2.5-flash', 'gemini-2.5-pro'],
+                                error: null,
+                            },
+                        ],
+                    }),
+                    { status: 200 },
+                );
+            }
+            if (url === '/api/extended/system/components/ai' && init?.method === 'PUT') {
+                const body = JSON.parse(String(init.body));
+                putPayloads.push(body);
+                return new Response(
+                    JSON.stringify({
+                        success: true,
+                        component: {
+                            ...props.aiComponent,
+                            config: { ...props.aiComponent.config, ...body.config },
+                        },
+                    }),
+                    { status: 200 },
+                );
+            }
+            throw new Error(`Unexpected fetch: ${url}`);
+        };
+
+        const scope = await mountComposable(() =>
+            AiModelConfigCard.setup(props, {
+                emit: (event, ...args) => emitted.push([event, args]),
+            }),
+        );
+        try {
+            assert.equal(scope.result.textStatusLabel.value, 'gemini-2.5-flash (Summary)');
+            assert.equal(scope.result.embeddingChanged.value, false);
+
+            await scope.result.toggleEditor();
+            assert.equal(scope.result.editing.value, true);
+            assert.equal(scope.result.discoveredProviders.value.length, 2);
+
+            scope.result.drafts.value.summary.provider = 'local';
+            scope.result.onProviderChange('summary');
+            assert.equal(scope.result.drafts.value.summary.model, '');
+
+            await scope.result.handleSave();
+            assert.match(String(scope.result.saveError.value), /model ID for Summaries/);
+            assert.equal(putPayloads.length, 0);
+
+            scope.result.drafts.value.summary.model = 'qwen2.5-vl:7b';
+            scope.result.drafts.value.embedding.model = 'gemini-embedding-002';
+            assert.equal(scope.result.embeddingChanged.value, true);
+
+            await scope.result.handleSave();
+            assert.equal(scope.result.saveError.value, null);
+            assert.equal(scope.result.editing.value, false);
+            assert.equal(putPayloads.length, 1);
+            assert.equal(putPayloads[0].config.ocr.prompt_override, 'Convert to markdown.');
+            assert.equal(putPayloads[0].config.summary.provider, 'local');
+            assert.equal(putPayloads[0].config.summary.model, 'qwen2.5-vl:7b');
+            assert.equal(putPayloads[0].config.text, null);
+            assert.equal(emitted.length, 1);
+            assert.equal(emitted[0][0], 'updated');
+
+            failModels = true;
+            await scope.result.loadModels();
+            assert.match(String(scope.result.loadModelsError.value), /discovery down/);
+        } finally {
+            scope.unmount();
+        }
+    } finally {
+        await logout({ reload: false });
+        globalThis.fetch = origFetch;
     }
 });
