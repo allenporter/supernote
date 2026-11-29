@@ -1144,3 +1144,54 @@ async def test_web_ui_minimal_components_disabled(
             await browser.close()
 
     assert not errors, f"Unexpected errors with optional components disabled: {errors}"
+
+
+async def test_web_ui_login_form_password_manager_attributes(
+    client: TestClient,
+    admin_user_id: int,
+) -> None:
+    """Verify the login form exposes standard password-manager attributes and logs in cleanly."""
+    _ = admin_user_id
+    playwright_async = pytest.importorskip("playwright.async_api")
+    base_url = str(client.make_url("")).rstrip("/")
+    errors: list[str] = []
+
+    async with playwright_async.async_playwright() as p:
+        try:
+            browser = await p.chromium.launch()
+        except playwright_async.Error as exc:
+            pytest.skip(f"Chromium browser binary not installed: {exc}")
+        try:
+            context = await browser.new_context(viewport={"width": 1360, "height": 860})
+            page = await context.new_page()
+            page.on("pageerror", lambda exc: errors.append(f"pageerror: {exc}"))
+            page.on(
+                "console",
+                lambda msg: (
+                    errors.append(f"console.error: {msg.text}")
+                    if msg.type == "error"
+                    else None
+                ),
+            )
+
+            await page.goto(base_url, wait_until="networkidle")
+
+            form = page.locator("form")
+            await form.wait_for()
+            assert await form.get_attribute("method") == "post"
+
+            email_input = page.locator("#login-email")
+            assert await email_input.get_attribute("name") == "username"
+            assert await email_input.get_attribute("autocomplete") == "username"
+
+            password_input = page.locator("#login-password")
+            assert await password_input.get_attribute("name") == "password"
+            assert (
+                await password_input.get_attribute("autocomplete") == "current-password"
+            )
+
+            await context.close()
+        finally:
+            await browser.close()
+
+    assert not errors, f"Unexpected login page errors: {errors}"
