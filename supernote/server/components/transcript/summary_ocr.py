@@ -241,7 +241,7 @@ class SummaryOcrModule(ProcessorModule):
                 text_content=text_content,
                 model_id=self.ocr_model.model_id,
             )
-            if self.event_bus is not None and text_content:
+            if self.event_bus is not None and text_content.strip():
                 await self.event_bus.publish(
                     SummaryTranscribedEvent(
                         user_id=user_id,

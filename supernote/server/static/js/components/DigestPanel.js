@@ -304,7 +304,7 @@ export default {
                 link.click();
                 document.body.removeChild(link);
             } finally {
-                URL.revokeObjectURL(url);
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
             }
             showToast(
                 `Exported ${items.length} digest${items.length === 1 ? '' : 's'} as Markdown`,
