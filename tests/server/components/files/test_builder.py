@@ -200,3 +200,28 @@ def test_build_pdf_handles_ragged_tables_nested_lists_and_multi_paragraph_quotes
     pdf_bytes = build_pdf("Edge Cases", edge_md)
     assert pdf_bytes.startswith(b"%PDF-")
     assert b"%%EOF" in pdf_bytes
+
+
+def test_build_epub_and_pdf_support_explicit_pagebreak_comment() -> None:
+    """Standalone `<!-- pagebreak -->` inserts page breaks in EPUB/PDF but not inside code fences."""
+    md = (
+        "Page one.\n\n"
+        "<!-- pagebreak -->\n\n"
+        "Page two.\n\n"
+        "```md\n"
+        "<!-- pagebreak -->\n"
+        "```\n"
+    )
+    epub_bytes = build_epub("Paged", md)
+    with zipfile.ZipFile(io.BytesIO(epub_bytes), "r") as zf:
+        content = zf.read("OEBPS/content.xhtml").decode("utf-8")
+        css = zf.read("OEBPS/style.css").decode("utf-8")
+        ET.fromstring(content)
+        assert content.count('class="page-break"') == 1
+        assert "&lt;!-- pagebreak --&gt;" in content
+        assert ".page-break" in css
+
+    pdf_bytes = build_pdf("Paged", md)
+    assert pdf_bytes.startswith(b"%PDF-")
+    # ReportLab writes `/Count 2` in the Pages dictionary for a 2-page PDF.
+    assert b"/Count 2" in pdf_bytes

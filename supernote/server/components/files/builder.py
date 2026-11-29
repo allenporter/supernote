@@ -35,6 +35,7 @@ from reportlab.lib.units import mm
 from reportlab.platypus import (
     Flowable,
     HRFlowable,
+    PageBreak,
     Paragraph,
     Preformatted,
     SimpleDocTemplate,
@@ -62,6 +63,8 @@ _EPUB_MEDIA_TYPE = "application/epub+zip"
 _PDF_MEDIA_TYPE = "application/pdf"
 _NOTE_MEDIA_TYPE = "application/octet-stream"
 _LEADING_HEADING_RE = re.compile(r"^\s*#{1,6}[ \t]+\S")
+_PAGEBREAK_LINE_RE = re.compile(r"^[ \t]*<!--\s*pagebreak\s*-->[ \t]*$", re.IGNORECASE)
+_FENCE_LINE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
 _PDF_MARGIN = 14 * mm
 _PDF_CONTENT_WIDTH = A5[0] - (2 * _PDF_MARGIN)
 _PDF_MAX_CODE_LINE_CHARS = 65
@@ -157,6 +160,7 @@ th, td {
 th { background-color: #eaeaea; font-weight: bold; }
 hr { border: none; border-top: 1px solid #666666; margin: 1.2em 0; }
 a { color: #000000; text-decoration: underline; }
+.page-break { page-break-before: always; break-before: page; }
 """
 
 
@@ -256,17 +260,51 @@ class _HtmlToXhtmlTreeBuilder(HTMLParser):
             last.tail = (last.tail or "") + data
 
 
+def _split_markdown_pagebreaks(markdown: str) -> list[str]:
+    """Split Markdown on standalone `<!-- pagebreak -->` lines outside fenced code blocks."""
+    sections: list[str] = []
+    current: list[str] = []
+    in_fence = False
+    fence_char = ""
+    for line in markdown.splitlines():
+        if fence_match := _FENCE_LINE_RE.match(line):
+            marker = fence_match.group(1)[0]
+            if not in_fence:
+                in_fence = True
+                fence_char = marker
+            elif marker == fence_char:
+                in_fence = False
+                fence_char = ""
+        if not in_fence and _PAGEBREAK_LINE_RE.match(line):
+            sections.append("\n".join(current))
+            current = []
+        else:
+            current.append(line)
+    sections.append("\n".join(current))
+    return sections
+
+
 def _markdown_to_xhtml_tree(markdown: str) -> ET.Element:
     """Convert Markdown text into a sanitized, well-formed XHTML `<div>` element."""
-    raw_html = markdown2.markdown(
-        _strip_xml_illegal_chars(markdown),
-        extras=["fenced-code-blocks", "tables", "strike", "cuddled-lists"],
-        safe_mode="escape",
-    )
-    builder = _HtmlToXhtmlTreeBuilder()
-    builder.feed(str(raw_html))
-    builder.close()
-    return builder.root
+    cleaned = _strip_xml_illegal_chars(markdown)
+    sections = _split_markdown_pagebreaks(cleaned)
+    root = ET.Element("div")
+    for idx, section in enumerate(sections):
+        if idx > 0:
+            ET.SubElement(root, "div", {"class": "page-break"})
+        if not section.strip():
+            continue
+        raw_html = markdown2.markdown(
+            section,
+            extras=["fenced-code-blocks", "tables", "strike", "cuddled-lists"],
+            safe_mode="escape",
+        )
+        builder = _HtmlToXhtmlTreeBuilder()
+        builder.feed(str(raw_html))
+        builder.close()
+        for child in builder.root:
+            root.append(child)
+    return root
 
 
 def _assign_heading_ids(body: ET.Element) -> list[tuple[str, str]]:
@@ -616,7 +654,10 @@ def _append_pdf_flowables(
                 flowables.append(table)
                 flowables.append(Spacer(1, 6))
         elif tag == "div":
-            _append_pdf_flowables(elem, flowables, styles)
+            if elem.get("class") == "page-break":
+                flowables.append(PageBreak())
+            else:
+                _append_pdf_flowables(elem, flowables, styles)
 
 
 def build_pdf(title: str, markdown: str, *, author: str | None = None) -> bytes:
