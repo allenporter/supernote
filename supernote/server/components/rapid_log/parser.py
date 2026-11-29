@@ -2,9 +2,11 @@
 
 This module defines `parse_rapid_log`, `RapidLogItem`, `RapidLogKind` (`TASK`, `EVENT`, `NOTE`),
 and `RapidLogTaskState` (`INCOMPLETE`, `COMPLETED`, `MIGRATED_FORWARD`, `MIGRATED_SCHEDULED`,
-`CANCELLED`) for extracting structured tasks, signifiers (`*`, `!`), and nested hierarchy from
+`CANCELLED`) for extracting structured tasks, signifiers (`*`), and nested hierarchy from
 handwritten page transcripts.
 """
+
+from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
@@ -41,14 +43,31 @@ class RapidLogItem:
     """Structured representation of a Rapid Logging entry and its nested hierarchy."""
 
     kind: RapidLogKind
+    """Entry category (`TASK`, `EVENT`, or `NOTE`)."""
+
     text: str
+    """Cleaned entry text with leading signifier, bullet, and strikethrough markers stripped."""
+
     task_state: RapidLogTaskState | None = None
+    """Task lifecycle state for `TASK` entries, or `None` for events and notes."""
+
     is_starred: bool = False
+    """Whether the entry carries the `* ` priority signifier."""
+
     is_cancelled: bool = False
+    """Whether the entry is struck through (`~~...~~`)."""
+
     has_explicit_bullet: bool = True
+    """Whether the line began with an explicit Rapid Log bullet or checkbox marker."""
+
     detail: str | None = None
-    children: list["RapidLogItem"] = field(default_factory=list)
+    """Dedented text of all indented lines nested under this entry, or `None`."""
+
+    children: list[RapidLogItem] = field(default_factory=list)
+    """Direct child entries parsed from indented lines under this entry."""
+
     line_number: int = 0
+    """1-based line number in the source transcript."""
 
 
 _HORIZONTAL_RULE_RE = re.compile(r"^(?:-\s*){3,}$|^(?:\*\s*){3,}$|^(?:_\s*){3,}$")
@@ -112,7 +131,7 @@ def _parse_rapid_log_line(stripped: str, line_number: int) -> RapidLogItem | Non
     if not stripped or _HORIZONTAL_RULE_RE.match(stripped):
         return None
 
-    # 1. Bullet followed by strikethrough text: "• ~~Call Bob~~", "o ~~Sync~~", "- ~~Note~~"
+    # Bullet followed by strikethrough text: "• ~~Call Bob~~", "o ~~Sync~~", "- ~~Note~~"
     bullet_strike = _BULLET_STRIKETHROUGH_RE.match(stripped)
     if bullet_strike:
         text = bullet_strike.group("text").strip()
@@ -144,7 +163,7 @@ def _parse_rapid_log_line(stripped: str, line_number: int) -> RapidLogItem | Non
             line_number=line_number,
         )
 
-    # 2. Full-line strikethrough: "~~• Call Bob~~", "~~o 4pm Sync~~", "~~- Old note~~", or "~~Call Bob~~"
+    # Full-line strikethrough: "~~• Call Bob~~", "~~o 4pm Sync~~", "~~- Old note~~", or "~~Call Bob~~"
     full_strike = _FULL_STRIKETHROUGH_RE.match(stripped)
     if full_strike:
         is_starred = bool(full_strike.group("star"))
@@ -192,7 +211,7 @@ def _parse_rapid_log_line(stripped: str, line_number: int) -> RapidLogItem | Non
             line_number=line_number,
         )
 
-    # 3. Standard Rapid Logging task or Markdown checkbox (checked before `-` note)
+    # Standard Rapid Logging task or Markdown checkbox (checked before `-` note)
     task_match = _TASK_LINE_RE.match(stripped)
     if task_match:
         is_starred = bool(task_match.group("star"))
@@ -218,7 +237,7 @@ def _parse_rapid_log_line(stripped: str, line_number: int) -> RapidLogItem | Non
             line_number=line_number,
         )
 
-    # 4. Event ("o ...") or Note ("- ...")
+    # Event ("o ...") or Note ("- ...")
     ev_note_match = _EVENT_OR_NOTE_LINE_RE.match(stripped)
     if ev_note_match:
         is_starred = bool(ev_note_match.group("star"))

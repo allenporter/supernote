@@ -193,9 +193,9 @@ Stores per-page change hashes, extracted OCR text, and vector embeddings:
 
 ---
 
-## Rapid Logging Markdown Parser (`supernote.server.utils.rapid_log`)
+## Rapid Logging Component (`supernote.server.components.rapid_log`)
 
-The built-in OCR prompts (`supernote/server/resources/prompts/ocr/`) transcribe handwritten Bullet Journal / Rapid Logging syntax into structured Markdown signifiers. `supernote.server.utils.rapid_log.parse_rapid_log` parses these OCR transcripts into typed `RapidLogItem` hierarchies for downstream task extraction and analysis:
+The built-in OCR prompts (`supernote/server/resources/prompts/ocr/`) transcribe handwritten Bullet Journal / Rapid Logging syntax into structured Markdown signifiers. `supernote.server.components.rapid_log.parse_rapid_log` parses these OCR transcripts into typed `RapidLogItem` hierarchies, and `diff_rapid_log` / `diff_rapid_log_text` computes item-level structural diffs (`ADDED`, `REMOVED`, `STATE_CHANGED`, `UPDATED`) across page revisions:
 
 | Signifier Syntax | `RapidLogKind` | `RapidLogTaskState` | Modifiers |
 | :--- | :--- | :--- | :--- |
