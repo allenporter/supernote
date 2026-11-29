@@ -90,10 +90,9 @@ export default {
             <div class="flex items-center justify-between gap-2 flex-wrap">
                 <div class="flex items-center gap-2 flex-wrap">
                     <span class="text-xs font-bold uppercase tracking-wider text-stone-500">AI Processing Pipeline</span>
-                    <span v-if="aiStatus"
-                        :class="isAnyRoleActive ? 'text-emerald-700 bg-emerald-50 border-emerald-200' : 'text-stone-600 bg-stone-100 border-stone-200'"
-                        class="px-2 py-0.5 text-[10px] font-mono font-semibold rounded-md border">
-                        {{ isAnyRoleActive ? 'Active' : 'Standby' }}
+                    <span v-if="aiStatus && isAnyRoleActive"
+                        class="text-emerald-700 bg-emerald-50 border-emerald-200 px-2 py-0.5 text-[10px] font-mono font-semibold rounded-md border">
+                        Active
                     </span>
                     <span v-if="aiComponent && aiComponent.source !== 'default'"
                         :class="sourceBadgeClass"
@@ -106,7 +105,7 @@ export default {
                     type="button"
                     :aria-expanded="String(editing)"
                     class="px-2.5 py-1 rounded-lg border border-stone-200/90 bg-white hover:bg-stone-50 text-xs font-semibold text-slate-700 shadow-sm transition-colors">
-                    {{ editing ? 'Close' : (aiComponent.readOnly ? 'View Config' : 'Configure') }}
+                    {{ editing ? 'Hide' : (aiComponent.readOnly ? 'Details' : 'Configure') }}
                 </button>
             </div>
 

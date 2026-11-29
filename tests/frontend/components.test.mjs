@@ -567,6 +567,20 @@ test('SystemPanel.js: loads read-only system components, active counts, and conf
             assert.deepEqual(scope.result.componentConfigSummary(initialComponents[1]), [
                 'debounce_seconds: 60',
             ]);
+            assert.deepEqual(
+                scope.result.componentConfigSummary({
+                    ...initialComponents[0],
+                    config: { enabled: true, providers: { gemini: {} }, max_retries: 3 },
+                }),
+                ['max_retries: 3'],
+            );
+
+            // Subsequent refresh keeps loading=false so the activity list does not flicker
+            const refreshPromise = scope.result.loadData();
+            assert.equal(scope.result.loading.value, false);
+            assert.equal(scope.result.refreshing.value, true);
+            await refreshPromise;
+            assert.equal(scope.result.refreshing.value, false);
 
             await scope.result.handleToggleComponent(scope.result.systemComponents.value[0]);
             assert.equal(scope.result.systemComponents.value[0].enabled, false);
