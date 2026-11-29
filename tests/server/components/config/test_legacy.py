@@ -62,7 +62,9 @@ mcp:
   enabled: false
 openai:
   enabled: true
-  base_url: http://localhost:11434/v1
+  providers:
+    ollama:
+      base_url: http://localhost:11434/v1
 """
     )
 
@@ -73,6 +75,9 @@ openai:
     assert static_configs["mcp"]["enabled"] is False
     assert static_configs["oauth"]["enabled"] is False
     assert static_configs["openai"]["enabled"] is True
-    assert static_configs["openai"]["base_url"] == "http://localhost:11434/v1"
+    assert (
+        static_configs["openai"]["providers"]["ollama"]["base_url"]
+        == "http://localhost:11434/v1"
+    )
     assert static_sources["mcp"] is ComponentConfigSource.YAML
     assert static_sources["openai"] is ComponentConfigSource.YAML

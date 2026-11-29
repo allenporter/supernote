@@ -511,9 +511,14 @@ async def test_legacy_and_root_yaml_resolve_identically(
         ),
         (
             "gemini",
-            {"gemini": {"enabled": True, "api_key": "yaml-gemini-key"}},
+            {
+                "gemini": {
+                    "enabled": True,
+                    "providers": {"gemini": {"api_key": "yaml-gemini-key"}},
+                }
+            },
             {"SUPERNOTE_GEMINI_API_KEY": "env-gemini-key"},
-            {"api_key": "env-gemini-key"},
+            {"providers": {"gemini": {"api_key": "env-gemini-key"}}},
         ),
         (
             "ai",
@@ -578,7 +583,10 @@ async def test_ai_and_provider_root_yaml_compatibility(
     (root_dir / "config.yaml").write_text(
         yaml.safe_dump(
             {
-                "gemini": {"enabled": True, "api_key": "root-gemini-key"},
+                "gemini": {
+                    "enabled": True,
+                    "providers": {"gemini": {"api_key": "root-gemini-key"}},
+                },
                 "openai": {
                     "enabled": True,
                     "providers": {
@@ -600,8 +608,7 @@ async def test_ai_and_provider_root_yaml_compatibility(
     assert resolved["gemini"].enabled is True
     assert resolved["gemini"].source == ComponentConfigSource.YAML
     gemini_cfg = GeminiConfig.from_dict(resolved["gemini"].config)
-    assert gemini_cfg.api_key == "root-gemini-key"
-    assert gemini_cfg.resolved_providers["gemini"].api_key == "root-gemini-key"
+    assert gemini_cfg.providers["gemini"].api_key == "root-gemini-key"
 
     assert resolved["openai"].enabled is True
     assert resolved["openai"].source == ComponentConfigSource.YAML
@@ -620,7 +627,10 @@ async def test_ai_and_provider_root_yaml_compatibility(
             ServerConfig.load(root_dir), coordination_service
         )
     assert env_resolved["gemini"].source == ComponentConfigSource.ENV
-    assert env_resolved["gemini"].config["api_key"] == "env-gemini-key"
+    assert (
+        env_resolved["gemini"].config["providers"]["gemini"]["api_key"]
+        == "env-gemini-key"
+    )
 
 
 async def test_ai_provider_config_does_not_lock_roles_and_role_clearing_persists(
@@ -675,7 +685,10 @@ async def test_ai_provider_config_does_not_lock_roles_and_role_clearing_persists
     re_resolved = await service.resolve_all()
     assert re_resolved["ai"].config["ocr"]["model"] == "gemini-2.5-pro"
     assert "embedding" not in re_resolved["ai"].config
-    assert re_resolved["gemini"].config["api_key"] == "secret-gemini-key"
+    assert (
+        re_resolved["gemini"].config["providers"]["gemini"]["api_key"]
+        == "secret-gemini-key"
+    )
 
     # Pinning SUPERNOTE_GEMINI_OCR_MODEL marks `ai` as ENV-managed (whole-component read-only).
     with patch.dict(
@@ -1110,38 +1123,38 @@ async def test_gemini_live_api_key_rotation_and_clearing(
     component_core: ServerCore,
     load_components: LoadComponents,
 ) -> None:
-    """`PUT` on `gemini` rotates top-level `api_key`, preserves it when omitted, and clears cleanly."""
+    """`PUT` on `gemini` rotates `providers.gemini.api_key`, preserves it when omitted, and clears cleanly."""
     loader = await load_components("ai")
     specs = tuple(s for s in BUILTIN_COMPONENTS if s.domain in {"ai", "gemini"})
     service = ConfigService(core=component_core, loader=loader, specs=specs)
 
     created = await service.update_component_config(
-        "gemini", {"enabled": True, "api_key": "sk-old"}
+        "gemini",
+        {"enabled": True, "providers": {"gemini": {"api_key": "sk-old"}}},
     )
     assert created.running is True
-    assert "api_key" not in created.config
+    assert "api_key" not in created.config["providers"]["gemini"]
     assert (
         GeminiConfig.from_dict((await service.resolve_all())["gemini"].config)
-        .resolved_providers["gemini"]
+        .providers["gemini"]
         .api_key
         == "sk-old"
     )
 
-    # Rotating `api_key` updates cleanly without stale copies in `providers`.
-    await service.update_component_config("gemini", {"api_key": "sk-new"})
-    resolved = (await service.resolve_all())["gemini"].config
-    assert resolved["api_key"] == "sk-new"
-    assert (
-        GeminiConfig.from_dict(resolved).resolved_providers["gemini"].api_key
-        == "sk-new"
+    # Rotating `api_key` updates `providers.gemini.api_key` cleanly.
+    await service.update_component_config(
+        "gemini", {"providers": {"gemini": {"api_key": "sk-new"}}}
     )
+    resolved = (await service.resolve_all())["gemini"].config
+    assert GeminiConfig.from_dict(resolved).providers["gemini"].api_key == "sk-new"
 
-    # Omitting `api_key` on a partial update preserves `sk-new`.
+    # Omitting `providers` on a partial update preserves `sk-new`.
     await service.update_component_config("gemini", {"enabled": True})
-    assert (await service.resolve_all())["gemini"].config["api_key"] == "sk-new"
+    assert (await service.resolve_all())["gemini"].config["providers"]["gemini"][
+        "api_key"
+    ] == "sk-new"
 
-    # Clearing `api_key` to `None` removes the old key instead of resurrecting it.
-    await service.update_component_config("gemini", {"api_key": None})
+    # Clearing `providers` removes the key cleanly.
+    await service.update_component_config("gemini", {"providers": {}})
     cleared = (await service.resolve_all())["gemini"].config
-    assert "api_key" not in cleared
-    assert "gemini" not in GeminiConfig.from_dict(cleared).resolved_providers
+    assert GeminiConfig.from_dict(cleared).providers == {}

@@ -808,9 +808,6 @@ class ServerConfig(DataClassYAMLMixin):
             config.ai.providers.setdefault(
                 "gemini", ProviderConfig()
             ).api_key = gemini_api_key
-            config._root_component_configs.setdefault("gemini", {})["api_key"] = (
-                gemini_api_key
-            )
             config._component_sources["gemini"] = ComponentConfigSource.ENV
             logger.info(
                 f"Using SUPERNOTE_GEMINI_API_KEY: xxx...{config.gemini_api_key[-3:]}"

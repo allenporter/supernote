@@ -41,12 +41,12 @@ class OpenAIComponent:
     @property
     def provider_names(self) -> tuple[str, ...]:
         """Configured provider names owned by this component."""
-        return tuple(sorted(self._config.resolved_providers))
+        return tuple(sorted(self._config.providers))
 
     def get_backend(self, provider: str) -> OpenAIBackend | None:
         """Create an `OpenAIBackend` for ``provider`` backed by this component's session."""
         return create_openai_backend(
-            self._config.resolved_providers, provider, session=self._session
+            self._config.providers, provider, session=self._session
         )
 
     async def async_setup(self, core: ServerCore, config: Mapping[str, Any]) -> None:
