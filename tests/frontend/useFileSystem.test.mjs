@@ -141,3 +141,76 @@ test('useFileSystem.js: uploadFiles pins target directory across mid-upload navi
         globalThis.SparkMD5 = origSpark;
     }
 });
+
+test('useFileSystem.js: publishDocument reloads only when target matches current directory or root', async () => {
+    const origFetch = globalThis.fetch;
+    /** @type {string[]} */
+    const listQueries = [];
+    try {
+        setToken('pub-tok');
+        globalThis.fetch = async (url, init) => {
+            const urlStr = String(url);
+            if (urlStr === '/api/user/logout') return new Response('{}', { status: 200 });
+            const body = JSON.parse(String(init?.body || '{}'));
+            if (urlStr === '/api/extended/files/upload') {
+                return new Response(
+                    JSON.stringify({
+                        success: true,
+                        file: {
+                            file_id: 501,
+                            parent_id: 10,
+                            name: 'Doc.epub',
+                            path: '/INBOX/Doc.epub',
+                            is_folder: false,
+                            size: 1200,
+                            update_time: 100,
+                        },
+                        format: 'epub',
+                        media_type: 'application/epub+zip',
+                    }),
+                    { status: 200 },
+                );
+            }
+            if (urlStr === '/api/file/list/query') {
+                listQueries.push(String(body.directoryId));
+                return new Response(JSON.stringify({ userFileVOList: [] }), { status: 200 });
+            }
+            return new Response('{}', { status: 200 });
+        };
+
+        const vfs = useFileSystem();
+        // Viewing a different directory ('99') -> should NOT reload '99'
+        vfs.currentDirectoryId.value = '99';
+        const res = await vfs.publishDocument({
+            content: '# Hi',
+            title: 'Doc',
+            format: 'epub',
+            directoryPath: '/INBOX',
+        });
+        assert.equal(res.file.id, '501');
+        assert.deepEqual(listQueries, []);
+
+        // Viewing the target directory ('10') -> reloads '10'
+        vfs.currentDirectoryId.value = '10';
+        await vfs.publishDocument({
+            content: '# Hi',
+            title: 'Doc',
+            format: 'epub',
+            directoryPath: '/INBOX',
+        });
+        assert.deepEqual(listQueries, ['10']);
+
+        // Viewing root ('0') -> reloads '0' in case /INBOX was auto-created
+        vfs.currentDirectoryId.value = '0';
+        await vfs.publishDocument({
+            content: '# Hi',
+            title: 'Doc',
+            format: 'epub',
+            directoryPath: '/INBOX',
+        });
+        assert.deepEqual(listQueries, ['10', '0']);
+    } finally {
+        await logout({ reload: false });
+        globalThis.fetch = origFetch;
+    }
+});

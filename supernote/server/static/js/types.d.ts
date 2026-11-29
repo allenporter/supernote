@@ -176,6 +176,27 @@ interface FileItem {
     pageIndex?: number;
 }
 
+type DocumentFormat = 'epub' | 'pdf' | 'note' | 'raw';
+
+interface UploadDocumentRequest {
+    content: string;
+    directoryPath?: string;
+    fileName?: string | null;
+    format?: DocumentFormat;
+    title?: string | null;
+    author?: string | null;
+    overwrite?: boolean;
+}
+
+interface UploadedDocumentResult {
+    file: FileItem & {
+        parentId: string;
+        path: string;
+    };
+    format: DocumentFormat;
+    mediaType: string | null;
+}
+
 interface RecycleItem {
     id: string;
     name: string;

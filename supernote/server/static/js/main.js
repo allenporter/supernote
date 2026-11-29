@@ -86,6 +86,7 @@ createApp({
             moveSelectedItems,
             uploadFiles,
             renameSelectedItem,
+            publishDocument,
             resetFileSystem,
         } = useFileSystem();
 
@@ -476,6 +477,7 @@ createApp({
             deleteSelectedItems,
             moveSelectedItems,
             uploadFiles,
+            publishDocument,
             handleRenameItem,
             switchTab,
             openTimeline,

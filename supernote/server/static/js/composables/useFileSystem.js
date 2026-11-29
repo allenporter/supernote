@@ -5,6 +5,7 @@ import {
     fetchFiles,
     moveItems,
     renameItem,
+    uploadDocument,
     uploadFile,
 } from '../api/client.js';
 import { ApiError } from '../api/http.js';
@@ -161,6 +162,24 @@ export function useFileSystem() {
         await runMutation(() => renameItem(id, newName), 'Failed to rename item', [sourceDirId]);
     }
 
+    /**
+     * Publish Markdown or UTF-8 text as EPUB, PDF, `.note`, or raw file, refreshing the
+     * active directory when the created item lands in it (or at root where `/INBOX` may be created).
+     * @param {UploadDocumentRequest} options
+     * @returns {Promise<UploadedDocumentResult>}
+     */
+    async function publishDocument(options) {
+        const epoch = resetEpoch;
+        const result = await uploadDocument(options);
+        if (epoch === resetEpoch) {
+            const activeDirId = String(currentDirectoryId.value);
+            if (activeDirId === result.file.parentId || activeDirId === '0') {
+                await loadDirectory(activeDirId);
+            }
+        }
+        return result;
+    }
+
     return {
         files,
         currentDirectoryId,
@@ -173,6 +192,7 @@ export function useFileSystem() {
         moveSelectedItems,
         uploadFiles,
         renameSelectedItem,
+        publishDocument,
         resetFileSystem,
     };
 }

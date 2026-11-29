@@ -14,6 +14,7 @@ import { showToast } from '../composables/useToast.js';
 import { getErrorMessage, normalizeEpochMs } from '../utils/format.js';
 import FileCard from './FileCard.js';
 import MoveModal from './MoveModal.js';
+import NewDocumentModal, { resolveDefaultDirectoryPath } from './NewDocumentModal.js';
 import RenameModal from './RenameModal.js';
 
 const GRID_PAGE_SIZE = 50;
@@ -69,6 +70,7 @@ export default {
     components: {
         FileCard,
         MoveModal,
+        NewDocumentModal,
         RenameModal,
     },
     props: {
@@ -108,6 +110,10 @@ export default {
             type: Function,
             required: true,
         },
+        publishDocument: {
+            type: Function,
+            required: true,
+        },
         deleteItems: {
             type: Function,
             required: true,
@@ -137,6 +143,7 @@ export default {
      *   selectedIds: string[],
      *   createFolder: (name: string) => Promise<any>,
      *   uploadFiles: (files: FileList | File[]) => Promise<any>,
+     *   publishDocument: (options: UploadDocumentRequest) => Promise<UploadedDocumentResult>,
      *   deleteItems: (ids: string[]) => Promise<any>,
      *   moveItems: (ids: string[], targetDirId: string) => Promise<any>,
      *   renameItem: (id: string | number, newName: string) => Promise<any>
@@ -154,6 +161,10 @@ export default {
         const showNewFolderModal = ref(false);
         const newFolderName = ref('');
         const isCreatingFolder = ref(false);
+        const showNewDocModal = ref(false);
+        const isPublishingDoc = ref(false);
+        /** @type {import('vue').Ref<string | null>} */
+        const publishDocError = ref(null);
         /** @type {import('vue').Ref<HTMLInputElement | null>} */
         const newFolderInput = ref(null);
         const showMoveModal = ref(false);
@@ -276,6 +287,40 @@ export default {
                 clearSelection();
             } else {
                 setSelectedIds([...visibleIdsList.value]);
+            }
+        }
+
+        const defaultDocumentDirectoryPath = computed(() =>
+            resolveDefaultDirectoryPath(props.breadcrumbs),
+        );
+
+        function openNewDocModal() {
+            publishDocError.value = null;
+            showNewDocModal.value = true;
+        }
+
+        function closeNewDocModal() {
+            if (isPublishingDoc.value) return;
+            showNewDocModal.value = false;
+            publishDocError.value = null;
+        }
+
+        /**
+         * @param {UploadDocumentRequest} payload
+         */
+        async function handlePublishDocument(payload) {
+            if (isPublishingDoc.value) return;
+            isPublishingDoc.value = true;
+            publishDocError.value = null;
+            try {
+                const result = await props.publishDocument(payload);
+                showNewDocModal.value = false;
+                const dest = result.file.path || result.file.name;
+                showToast(`Created ${dest}`, 'success');
+            } catch (e) {
+                publishDocError.value = getErrorMessage(e);
+            } finally {
+                isPublishingDoc.value = false;
             }
         }
 
@@ -489,6 +534,13 @@ export default {
             newFolderName,
             isCreatingFolder,
             newFolderInput,
+            showNewDocModal,
+            isPublishingDoc,
+            publishDocError,
+            defaultDocumentDirectoryPath,
+            openNewDocModal,
+            closeNewDocModal,
+            handlePublishDocument,
             showMoveModal,
             isMovingItems,
             showRenameModal,
@@ -629,6 +681,17 @@ export default {
                     New Folder
                 </button>
 
+                <!-- New Document (Markdown to EPUB/PDF/Note) Button -->
+                <button @click="openNewDocModal" type="button"
+                    aria-label="New Document"
+                    title="Create EPUB, PDF, Note, or text from Markdown"
+                    class="flex items-center gap-1.5 bg-white hover:bg-stone-50 text-slate-700 border border-stone-200/90 px-3 py-1.5 rounded-lg text-xs font-semibold shadow-sm transition-all">
+                    <svg class="w-3.5 h-3.5 text-stone-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path>
+                    </svg>
+                    New Doc
+                </button>
+
                 <!-- Primary Upload CTA -->
                 <button @click="triggerUpload" type="button"
                     class="flex items-center gap-1.5 bg-slate-900 hover:bg-slate-800 text-white px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all shadow-sm">
@@ -696,10 +759,14 @@ export default {
             </div>
             <h3 class="text-sm font-bold text-slate-900 mb-1">This folder is empty</h3>
             <p class="text-xs text-stone-500 mb-6">Drag and drop <code class="font-mono text-[11px] bg-stone-100 px-1 py-0.5 rounded text-slate-700">.note</code>, PDF, EPUB, or image files here, or use the actions below.</p>
-            <div class="flex items-center justify-center gap-2.5">
+            <div class="flex flex-wrap items-center justify-center gap-2.5">
                 <button @click="showNewFolderModal = true" type="button"
                     class="px-3.5 py-2 bg-white hover:bg-stone-50 text-slate-700 border border-stone-200 rounded-lg text-xs font-semibold transition-colors">
                     + New Folder
+                </button>
+                <button @click="openNewDocModal" type="button"
+                    class="px-3.5 py-2 bg-white hover:bg-stone-50 text-slate-700 border border-stone-200 rounded-lg text-xs font-semibold transition-colors">
+                    New Document
                 </button>
                 <button @click="triggerUpload" type="button"
                     class="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-semibold transition-colors">
@@ -833,7 +900,14 @@ export default {
             </div>
         </div>
 
-        <!-- Move & Rename Modals -->
+        <!-- New Document, Move & Rename Modals -->
+        <NewDocumentModal v-if="showNewDocModal"
+            :default-directory-path="defaultDocumentDirectoryPath"
+            :is-submitting="isPublishingDoc"
+            :error-message="publishDocError"
+            @close="closeNewDocModal"
+            @submit="handlePublishDocument" />
+
         <MoveModal v-if="showMoveModal" :item-ids="selectedIds" :is-submitting="isMovingItems" @close="!isMovingItems && (showMoveModal = false)"
             @confirm="onConfirmMove" />
 

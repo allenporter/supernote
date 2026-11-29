@@ -804,6 +804,56 @@ export async function uploadFile(directoryId, file) {
 }
 
 /**
+ * Upload raw UTF-8 text or convert Markdown into an e-ink EPUB, A5 PDF, or editable `.note`
+ * file via `POST /api/extended/files/upload`.
+ * @param {UploadDocumentRequest} options
+ * @returns {Promise<UploadedDocumentResult>}
+ */
+export async function uploadDocument(options) {
+    /** @type {Record<string, unknown>} */
+    const body = {
+        content: options.content,
+        directory_path: options.directoryPath || '/INBOX',
+        format: options.format || 'epub',
+    };
+    if (options.fileName) body.file_name = options.fileName;
+    if (options.title) body.title = options.title;
+    if (options.author) body.author = options.author;
+    if (options.overwrite) body.overwrite = true;
+
+    const data = await apiRequest('/api/extended/files/upload', {
+        body,
+        errorPrefix: 'Failed to publish document',
+    });
+    const raw = data?.file || {};
+    const name = String(raw.name || '');
+    const isDirectory = Boolean(raw.is_folder);
+    const ext = isDirectory ? null : getFileExtension(name) || null;
+    /** @type {DocumentFormat} */
+    const format =
+        data?.format === 'epub' ||
+        data?.format === 'pdf' ||
+        data?.format === 'note' ||
+        data?.format === 'raw'
+            ? data.format
+            : options.format || 'epub';
+    return {
+        file: {
+            id: String(raw.file_id ?? ''),
+            parentId: String(raw.parent_id ?? '0'),
+            name,
+            path: String(raw.path || ''),
+            isDirectory,
+            size: typeof raw.size === 'number' ? raw.size : 0,
+            updatedAt: raw.update_time ?? undefined,
+            extension: ext,
+        },
+        format,
+        mediaType: typeof data?.media_type === 'string' ? data.media_type : null,
+    };
+}
+
+/**
  * @param {Blob} file
  * @returns {Promise<string>}
  */
