@@ -26,19 +26,17 @@ class OpenAIConfig(DataClassJSONMixin):
     providers: dict[str, ProviderConfig] = field(default_factory=dict)
     """Named OpenAI-compatible provider entries (supports multiple servers such as `ollama` and `llamacpp`)."""
 
-    def __post_init__(self) -> None:
-        if (self.api_key or self.base_url) and "openai" not in self.providers:
-            self.providers["openai"] = ProviderConfig(
+    @property
+    def resolved_providers(self) -> dict[str, ProviderConfig]:
+        """Return effective provider entries, including a synthesized ``'openai'`` entry from top-level shortcuts."""
+        result = dict(self.providers)
+        if (self.api_key or self.base_url) and "openai" not in result:
+            result["openai"] = ProviderConfig(
                 api_key=self.api_key,
                 base_url=self.base_url,
                 type="openai",
             )
-        elif "openai" in self.providers:
-            openai_entry = self.providers["openai"]
-            if self.api_key is None:
-                self.api_key = openai_entry.api_key
-            if self.base_url is None:
-                self.base_url = openai_entry.base_url
+        return result
 
     class Config(BaseConfig):
         omit_none = True

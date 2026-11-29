@@ -36,7 +36,7 @@ async def test_gemini_component_registers_all_ai_platforms(
     assert component.dependencies == ("ai",)
     assert component.platforms == ("ocr", "summary", "embedding", "text")
     assert component._config.api_key == "test-gemini-key"
-    assert component._config.providers["gemini"].api_key == "test-gemini-key"
+    assert component._config.resolved_providers["gemini"].api_key == "test-gemini-key"
 
     ai_component = loader.get("ai")
     assert isinstance(ai_component, AiComponent)

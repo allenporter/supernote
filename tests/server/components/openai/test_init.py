@@ -45,7 +45,10 @@ async def test_openai_component_registers_all_ai_platforms(
     assert component.dependencies == ("ai",)
     assert component.platforms == ("ocr", "summary", "embedding", "text")
     assert component._config.base_url == "http://localhost:11434/v1"
-    assert component._config.providers["openai"].base_url == "http://localhost:11434/v1"
+    assert (
+        component._config.resolved_providers["openai"].base_url
+        == "http://localhost:11434/v1"
+    )
 
     ai_component = loader.get("ai")
     assert isinstance(ai_component, AiComponent)

@@ -26,19 +26,17 @@ class GeminiConfig(DataClassJSONMixin):
     providers: dict[str, ProviderConfig] = field(default_factory=dict)
     """Named Gemini provider entries (populated automatically from `api_key`/`base_url` when `gemini` is not explicitly in `providers`)."""
 
-    def __post_init__(self) -> None:
-        if (self.api_key or self.base_url) and "gemini" not in self.providers:
-            self.providers["gemini"] = ProviderConfig(
+    @property
+    def resolved_providers(self) -> dict[str, ProviderConfig]:
+        """Return effective provider entries, including a synthesized ``'gemini'`` entry from top-level shortcuts."""
+        result = dict(self.providers)
+        if (self.api_key or self.base_url) and "gemini" not in result:
+            result["gemini"] = ProviderConfig(
                 api_key=self.api_key,
                 base_url=self.base_url,
                 type="gemini",
             )
-        elif "gemini" in self.providers:
-            gemini_entry = self.providers["gemini"]
-            if self.api_key is None:
-                self.api_key = gemini_entry.api_key
-            if self.base_url is None:
-                self.base_url = gemini_entry.base_url
+        return result
 
     class Config(BaseConfig):
         omit_none = True

@@ -46,7 +46,6 @@ from supernote.server.exceptions import (
 )
 
 from .legacy import build_static_component_configs, resolve_static_component_sources
-from .secrets import redact_secrets, restore_redacted_secrets
 
 if TYPE_CHECKING:
     from supernote.server.services.coordination import CoordinationService
@@ -71,6 +70,20 @@ _COMPONENT_CONFIG_KEY_PREFIX = "component_config:"
 _PROTECTED_DYNAMIC_DOMAINS: frozenset[str] = frozenset(
     {"config", "fake_ai", "http", "web_ui"}
 )
+_SECRET_FIELD_NAMES: frozenset[str] = frozenset({"api_key", "secret"})
+
+
+def _strip_secrets(value: Any) -> Any:
+    """Return a copy of ``value`` with secret fields (``api_key``, ``secret``) omitted."""
+    if isinstance(value, Mapping):
+        return {
+            k: _strip_secrets(v)
+            for k, v in value.items()
+            if k not in _SECRET_FIELD_NAMES
+        }
+    if isinstance(value, list):
+        return [_strip_secrets(item) for item in value]
+    return value
 
 
 class ConfigurationConflictError(SupernoteError):
@@ -82,31 +95,6 @@ class ConfigurationConflictError(SupernoteError):
             error_code=ErrorCode.CONFLICT_EXISTS,
             status_code=409,
         )
-
-
-def _reconcile_provider_shortcuts(
-    domain: str,
-    merged_config: dict[str, Any],
-    restored_updates: Mapping[str, Any],
-) -> None:
-    """Reconcile top-level `api_key`/`base_url` shortcuts with `providers[domain]`.
-
-    Prevents stale values from being resurrected by `OpenAIConfig.__post_init__` /
-    `GeminiConfig.__post_init__` when rotating, clearing, or switching to named providers.
-    """
-    if domain not in {"openai", "gemini"}:
-        return
-    if "providers" in restored_updates:
-        if "api_key" not in restored_updates:
-            merged_config.pop("api_key", None)
-        if "base_url" not in restored_updates:
-            merged_config.pop("base_url", None)
-    elif "api_key" in restored_updates or "base_url" in restored_updates:
-        existing_providers = merged_config.get("providers")
-        if isinstance(existing_providers, Mapping):
-            merged_config["providers"] = {
-                k: v for k, v in existing_providers.items() if k != domain
-            }
 
 
 @dataclass(frozen=True)
@@ -345,7 +333,7 @@ class ConfigService:
                 or isinstance(self._loader.get(spec.domain), LiveConfigurable)
             ),
             restart_required=(entry.enabled != running),
-            config=redact_secrets(entry.config),
+            config=_strip_secrets(entry.config),
             fields=extract_component_field_specs(spec),
         )
 
@@ -398,20 +386,16 @@ class ConfigService:
         updates: Mapping[str, Any],
         resolved: Mapping[str, ResolvedComponentConfig],
     ) -> dict[str, Any]:
-        """Restore redacted secrets, merge onto current config, validate schema/fields, and check dependencies."""
+        """Merge ``updates`` onto current config, validate schema/fields, and check dependencies."""
         domain = spec.domain
-        restored_updates: dict[str, Any] = restore_redacted_secrets(
-            updates, current_entry.config
-        )
         merged_config: dict[str, Any] = {
             **current_entry.config,
-            **restored_updates,
+            **updates,
         }
-        _reconcile_provider_shortcuts(domain, merged_config, restored_updates)
 
         field_specs = extract_component_field_specs(spec)
         allowed_keys = {f.name for f in field_specs}
-        extra_keys = set(restored_updates.keys()) - allowed_keys
+        extra_keys = set(updates.keys()) - allowed_keys
         if extra_keys:
             raise InvalidInputError(
                 f"Unexpected configuration field(s) for component '{domain}': "
@@ -445,7 +429,7 @@ class ConfigService:
                 ) from err
 
         if domain == "ai":
-            if restored_updates.get("providers"):
+            if updates.get("providers"):
                 raise InvalidInputError(
                     "AI providers are configured on individual provider components (`openai`, `gemini`)."
                 )

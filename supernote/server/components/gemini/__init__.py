@@ -44,14 +44,14 @@ class GeminiComponent:
     @property
     def provider_names(self) -> tuple[str, ...]:
         """Configured provider names owned by this component."""
-        return tuple(sorted(self._config.providers))
+        return tuple(sorted(self._config.resolved_providers))
 
     def get_backend(self, provider: str) -> GeminiBackend | None:
         """Return a shared `GeminiBackend` for ``provider`` backed by this component's session."""
         if provider in self._backends:
             return self._backends[provider]
         backend = create_gemini_backend(
-            self._config.providers, provider, session=self._session
+            self._config.resolved_providers, provider, session=self._session
         )
         if backend is not None:
             self._backends[provider] = backend
