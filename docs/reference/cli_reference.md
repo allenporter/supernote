@@ -344,6 +344,29 @@ cat daily_plan.md | supernote cloud upload - /NOTE/ --format note --title "Daily
 
 ---
 
+### `supernote cloud append`
+
+Append Markdown-rendered page(s) onto an existing cloud `.note` notebook via `ExtendedClient.append_notebook_pages` (`POST /api/extended/files/{file_id}/pages`), preserving all existing handwriting, `PAGEID`s, titles, keywords, and links.
+
+```bash
+supernote cloud append <remote_path> <local_path | -> [--url URL] [--api-key KEY] [-v]
+```
+
+- Place `<!-- pagebreak -->` (or `---` / `===`) on its own line for explicit page breaks.
+- Aborts with a conflict error if the notebook is modified concurrently (for example, by a tablet sync).
+
+**Examples:**
+
+```bash
+# Append a local Markdown entry to an existing cloud notebook
+supernote cloud append /NOTE/Daily.note ./entry.md
+
+# Pipe Markdown from stdin onto a cloud notebook
+printf "## 2026-11-29\n\n- Review PRs\n" | supernote cloud append /NOTE/Daily.note -
+```
+
+---
+
 ### `supernote cloud download`
 
 Download a file from the server to the local filesystem via `supernote.client.device.DeviceClient.download_content`.

@@ -13,6 +13,7 @@ from sqlalchemy import select
 from supernote.cli.client import (
     add_parser,
     api_key_override,
+    async_cloud_append,
     async_cloud_download,
     async_cloud_insights,
     async_cloud_keys_create,
@@ -706,3 +707,73 @@ async def test_async_cloud_upload_document_rejects_directory_and_binary_file(
         await async_cloud_upload_document(str(bin_file), format="epub")
     assert bin_exc.value.code == 1
     assert "not valid UTF-8 text" in capsys.readouterr().out
+
+
+async def test_async_cloud_append_from_file(
+    cli_env: CliServerEnv,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`async_cloud_append` appends Markdown pages from a local file onto an existing `.note`."""
+    _ = cli_env
+    await async_cloud_mkdir("/NOTE")
+    base_md = tmp_path / "base.md"
+    base_md.write_text("# Day 1\n\nFirst entry.\n", encoding="utf-8")
+    await async_cloud_upload_document(
+        str(base_md), "/NOTE/", format="note", title="Daily"
+    )
+    capsys.readouterr()
+
+    entry_md = tmp_path / "entry.md"
+    entry_md.write_text(
+        "# Day 2\n\nSecond entry.\n\n<!-- pagebreak -->\n\n# Day 3\n\nThird.\n",
+        encoding="utf-8",
+    )
+    await async_cloud_append("/NOTE/Daily.note", str(entry_md))
+    out = capsys.readouterr().out
+    assert "✓ Appended 2 pages to /NOTE/Daily.note (total: 3 pages)" in out
+
+
+async def test_async_cloud_append_from_stdin(
+    cli_env: CliServerEnv,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`async_cloud_append` reads Markdown from stdin (`-`) and appends to an existing `.note`."""
+    _ = cli_env
+    await async_cloud_mkdir("/NOTE")
+    with patch("sys.stdin", io.StringIO("# Page 1\n\nSeed.\n")):
+        await async_cloud_upload_document(
+            "-", "/NOTE/", format="note", title="StdinLog"
+        )
+    capsys.readouterr()
+
+    with patch("sys.stdin", io.StringIO("# Page 2\n\nFrom stdin.\n")):
+        await async_cloud_append("/NOTE/StdinLog.note", "-")
+    out = capsys.readouterr().out
+    assert "✓ Appended 1 page to /NOTE/StdinLog.note (total: 2 pages)" in out
+
+
+async def test_async_cloud_append_missing_remote_exits_with_code_1(
+    cli_env: CliServerEnv,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Appending to a nonexistent remote `.note` exits cleanly with code 1."""
+    _ = cli_env
+    entry_md = tmp_path / "entry.md"
+    entry_md.write_text("# Entry\n", encoding="utf-8")
+
+    with pytest.raises(SystemExit) as exc_info:
+        await async_cloud_append("/NOTE/DoesNotExist.note", str(entry_md))
+    assert exc_info.value.code == 1
+    assert "File not found" in capsys.readouterr().out
+
+
+def test_cloud_append_parser_parses_args() -> None:
+    """`supernote cloud append` registers `remote_path`, `local_path`, and `subcommand_cloud_append`."""
+    parser = argparse.ArgumentParser()
+    add_parser(parser.add_subparsers())
+    args = parser.parse_args(["cloud", "append", "/NOTE/Daily.note", "-"])
+    assert args.remote_path == "/NOTE/Daily.note"
+    assert args.local_path == "-"
+    assert args.func.__name__ == "subcommand_cloud_append"
