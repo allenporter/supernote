@@ -31,6 +31,7 @@ from __future__ import annotations
 import io
 import re
 import xml.etree.ElementTree as ET
+import zlib
 from dataclasses import dataclass
 from enum import StrEnum
 from html.parser import HTMLParser
@@ -54,13 +55,16 @@ from reportlab.platypus import (
 )
 
 from supernote.epub import EPUB_MEDIA_TYPE, build_epub_archive
-from supernote.notebook.author import create_notebook
+from supernote.notebook import load
+from supernote.notebook.author import NotebookAuthor, create_notebook
+from supernote.notebook.exceptions import SupernoteLibException
 from supernote.notebook.renderer import BackgroundStyle, RenderStyle
 
 __all__ = [
     "MAX_NOTE_PAGES",
     "BuiltDocument",
     "DocumentFormat",
+    "append_markdown_to_note",
     "build_document",
     "build_epub",
     "build_note",
@@ -631,6 +635,42 @@ def build_note(title: str, markdown: str) -> bytes:
         extract_keywords=True,
         max_pages=MAX_NOTE_PAGES,
     )
+
+
+def append_markdown_to_note(
+    existing_bytes: bytes,
+    markdown: str,
+    *,
+    max_pages: int = MAX_NOTE_PAGES,
+) -> tuple[bytes, int, int]:
+    """Append Markdown-rendered page(s) to an existing `.note` binary stream.
+
+    Preserves all existing pages' `PAGEID`, `TOTALPATH` vector strokes, recognition
+    payloads, titles, keywords, and links via `NotebookAuthor.from_notebook()`.
+
+    Returns:
+        `(updated_bytes, pages_added, total_pages)`.
+    """
+    cleaned_markdown = _strip_xml_illegal_chars(markdown)
+    if not cleaned_markdown.strip():
+        raise ValueError("content must be non-empty.")
+    try:
+        notebook = load(io.BytesIO(existing_bytes))
+        before_pages = notebook.total_pages
+        author = NotebookAuthor.from_notebook(notebook)
+        added = author.add_markdown(
+            cleaned_markdown,
+            style=RenderStyle.STYLIZED,
+            background=BackgroundStyle.WHITE,
+            auto_toc=True,
+            extract_keywords=True,
+            max_pages=max_pages,
+        )
+        updated_bytes = author.to_bytes()
+    except (SupernoteLibException, OSError, EOFError, zlib.error) as err:
+        raise ValueError(f"Unable to parse or update notebook: {err}") from err
+    pages_added = len(added)
+    return updated_bytes, pages_added, before_pages + pages_added
 
 
 def build_document(

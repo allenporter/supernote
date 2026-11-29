@@ -11,7 +11,14 @@ from unittest.mock import patch
 import pytest
 from sqlalchemy import update
 
+from supernote.client.exceptions import (
+    BadRequestException,
+    ConflictException,
+    NotFoundException,
+)
+from supernote.client.extended import ExtendedClient
 from supernote.models.base import ErrorCode
+from supernote.models.user import UserRegisterDTO
 from supernote.server.components.files import http as files_http
 from supernote.server.components.files import mcp as files_mcp
 from supernote.server.components.files import upload as files_upload
@@ -450,3 +457,141 @@ async def test_http_upload_document_note_format(
     assert payload["file"]["name"] == "Field Notes.note"
     assert payload["file"]["path"] == "/INBOX/Field Notes.note"
     assert payload["file"]["size"] > 0
+
+
+async def test_http_append_note_pages_appends_via_extended_client(
+    extended_client: ExtendedClient,
+) -> None:
+    """`ExtendedClient.append_notebook_pages` appends pages to an existing `.note` file."""
+    created = await extended_client.upload_document(
+        "# Entry 1\n\nFirst entry.\n",
+        title="Running Log",
+        format="note",
+    )
+    assert created.file is not None
+    file_id = int(created.file.file_id)
+    initial_md5 = created.file.md5
+
+    appended = await extended_client.append_notebook_pages(
+        file_id,
+        "# Entry 2\n\nSecond entry.\n\n<!-- pagebreak -->\n\n# Entry 3\n\nThird entry.\n",
+        reason="Add daily entries",
+    )
+
+    assert appended.success is True
+    assert appended.pages_added == 2
+    assert appended.total_pages == 3
+    assert appended.file is not None
+    assert appended.file.file_id == str(file_id)
+    assert appended.file.md5 != initial_md5
+
+
+async def test_http_append_note_pages_rejects_stale_expected_md5(
+    extended_client: ExtendedClient,
+) -> None:
+    """Passing a stale `expected_md5` returns 409 Conflict (`ConflictException`)."""
+    created = await extended_client.upload_document(
+        "# Entry 1\n\nFirst entry.\n",
+        title="Conflict Log",
+        format="note",
+    )
+    assert created.file is not None
+    file_id = int(created.file.file_id)
+    initial_md5 = created.file.md5
+
+    await extended_client.append_notebook_pages(file_id, "# Entry 2\n")
+
+    with pytest.raises(ConflictException):
+        await extended_client.append_notebook_pages(
+            file_id,
+            "# Entry 3\n",
+            expected_md5=initial_md5,
+        )
+
+
+async def test_http_append_note_pages_rejects_non_note_file(
+    extended_client: ExtendedClient,
+) -> None:
+    """Appending to a non-`.note` file returns 400 Bad Request (`BadRequestException`)."""
+    created = await extended_client.upload_document(
+        "plain text",
+        file_name="readme.txt",
+        format="raw",
+    )
+    assert created.file is not None
+
+    with pytest.raises(BadRequestException):
+        await extended_client.append_notebook_pages(
+            int(created.file.file_id), "# Nope\n"
+        )
+
+
+@pytest.mark.parametrize("bad_file_id", ["not-an-int", "0", "-5"])
+async def test_http_append_note_pages_rejects_invalid_file_id(
+    client: Any,
+    auth_headers: dict[str, str],
+    bad_file_id: str,
+) -> None:
+    """Non-positive or non-integer `file_id` path segments return 400 Bad Request."""
+    resp = await client.post(
+        f"/api/extended/files/{bad_file_id}/pages",
+        headers=auth_headers,
+        json={"content": "# Hi\n"},
+    )
+    assert resp.status == 400
+
+
+async def test_http_append_note_pages_missing_file_returns_404(
+    extended_client: ExtendedClient,
+) -> None:
+    """Unknown `file_id` returns 404 Not Found (`NotFoundException`)."""
+    with pytest.raises(NotFoundException):
+        await extended_client.append_notebook_pages(999999999, "# Hi\n")
+
+
+async def test_http_append_note_pages_requires_authentication(
+    client: Any,
+    extended_client: ExtendedClient,
+) -> None:
+    """Unauthenticated append requests return 401 Unauthorized."""
+    created = await extended_client.upload_document(
+        "# Entry 1\n",
+        title="Auth Log",
+        format="note",
+    )
+    assert created.file is not None
+
+    resp = await client.post(
+        f"/api/extended/files/{created.file.file_id}/pages",
+        json={"content": "# Hi\n"},
+    )
+    assert resp.status == 401
+
+
+async def test_http_append_note_pages_enforces_user_isolation(
+    client: Any,
+    extended_client: ExtendedClient,
+    user_service: Any,
+) -> None:
+    """A different authenticated user cannot append to another user's `.note` file."""
+    created = await extended_client.upload_document(
+        "# Private\n",
+        title="Private Log",
+        format="note",
+    )
+    assert created.file is not None
+
+    await user_service.create_user(
+        UserRegisterDTO(
+            email="other@example.com",
+            password=hashlib.md5(b"other-password").hexdigest(),
+            user_name="Other User",
+        )
+    )
+    other_token = await user_service.create_session("other@example.com")
+    resp = await client.post(
+        f"/api/extended/files/{created.file.file_id}/pages",
+        headers={"x-access-token": other_token},
+        json={"content": "# Intruder\n"},
+    )
+    assert resp.status == 404

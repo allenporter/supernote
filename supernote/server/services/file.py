@@ -29,6 +29,7 @@ from supernote.server.constants import (
 from supernote.server.exceptions import (
     AccessDenied,
     FileAlreadyExists,
+    FileConflict,
     FileError,
     FileNotFound,
     HashMismatch,
@@ -591,6 +592,8 @@ class FileService:
         inner_name: str,
         *,
         overwrite: bool = True,
+        expected_existing_md5: str | None = None,
+        expected_file_id: int | None = None,
     ) -> FileEntity:
         """Finish upload (Web API and MCP uploads).
 
@@ -600,7 +603,10 @@ class FileService:
         user_id, configured_limit = await self._resolve_user_quota(user)
 
         staging_lock = self._staging_locks.setdefault(inner_name, asyncio.Lock())
-        async with staging_lock:
+        target_lock = self._staging_locks.setdefault(
+            f"vfs:{user_id}:{directory_id}:{file_name}", asyncio.Lock()
+        )
+        async with staging_lock, target_lock:
             # Check/promote blob and verify integrity
             try:
                 metadata = await self.blob_storage.get_metadata(
@@ -630,6 +636,8 @@ class FileService:
                         blob_size=blob_size,
                         configured_limit=configured_limit,
                         overwrite=overwrite,
+                        expected_existing_md5=expected_existing_md5,
+                        expected_file_id=expected_file_id,
                     )
                     upsert_result = await self._upsert_vfs_file(
                         vfs=vfs,
@@ -674,8 +682,10 @@ class FileService:
         blob_size: int,
         configured_limit: int,
         overwrite: bool,
+        expected_existing_md5: str | None = None,
+        expected_file_id: int | None = None,
     ) -> None:
-        """Validate parent folder, name collisions, overwrite policy, and quota before committing."""
+        """Validate parent folder, name collisions, overwrite policy, optimistic concurrency, and quota before committing."""
         if directory_id != 0:
             parent = await vfs.get_node_by_id(user_id, directory_id)
             if parent is None:
@@ -687,6 +697,19 @@ class FileService:
             raise InvalidPath(f"Target path is an existing directory: {file_name}")
 
         existing = await vfs.get_active_file(user_id, directory_id, file_name)
+        if expected_file_id is not None and (
+            existing is None or existing.id != expected_file_id
+        ):
+            raise FileConflict(
+                f"File {file_name!r} was moved, renamed, or deleted concurrently."
+            )
+        if expected_existing_md5 is not None:
+            if existing is None:
+                raise FileNotFound(f"File not found: {file_name}")
+            if existing.md5 != expected_existing_md5:
+                raise FileConflict(
+                    f"File {file_name!r} was modified concurrently (expected md5 {expected_existing_md5}, found {existing.md5})."
+                )
         if existing is not None and not overwrite:
             raise FileAlreadyExists(f"File already exists: {file_name}")
 

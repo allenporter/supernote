@@ -29,6 +29,7 @@ from supernote.server.events import (
     VfsItemPurgedEvent,
 )
 from supernote.server.exceptions import (
+    FileConflict,
     FileNotFound,
     HashMismatch,
     InvalidPath,
@@ -1455,3 +1456,68 @@ async def test_upload_finish_web_rejects_non_folder_parent_and_folder_collision(
             inner_name="folder_collision_blob",
         )
     assert not await blob_storage.exists(USER_DATA_BUCKET, "folder_collision_blob")
+
+
+async def test_upload_finish_web_enforces_expected_existing_md5_and_file_id(
+    file_service: FileService,
+    blob_storage: BlobStorage,
+    create_test_user: None,
+    test_users: list[str],
+) -> None:
+    """`upload_finish_web` checks `expected_existing_md5` and `expected_file_id`, cleaning up staged blobs on `FileConflict`."""
+    user = test_users[0]
+    v1 = b"version 1"
+    v1_md5 = hashlib.md5(v1).hexdigest()
+    await blob_storage.put(USER_DATA_BUCKET, "cas_v1", v1)
+    entity = await file_service.upload_finish_web(
+        user=user,
+        directory_id=0,
+        file_name="cas.note",
+        md5=v1_md5,
+        inner_name="cas_v1",
+    )
+
+    # Matching md5 + file_id succeeds
+    v2 = b"version 2"
+    v2_md5 = hashlib.md5(v2).hexdigest()
+    await blob_storage.put(USER_DATA_BUCKET, "cas_v2", v2)
+    updated = await file_service.upload_finish_web(
+        user=user,
+        directory_id=0,
+        file_name="cas.note",
+        md5=v2_md5,
+        inner_name="cas_v2",
+        expected_existing_md5=v1_md5,
+        expected_file_id=entity.id,
+    )
+    assert updated.md5 == v2_md5
+
+    # Stale expected_existing_md5 raises FileConflict and cleans up staged blob
+    v3 = b"version 3"
+    v3_md5 = hashlib.md5(v3).hexdigest()
+    await blob_storage.put(USER_DATA_BUCKET, "cas_v3", v3)
+    with pytest.raises(FileConflict):
+        await file_service.upload_finish_web(
+            user=user,
+            directory_id=0,
+            file_name="cas.note",
+            md5=v3_md5,
+            inner_name="cas_v3",
+            expected_existing_md5=v1_md5,
+            expected_file_id=entity.id,
+        )
+    assert not await blob_storage.exists(USER_DATA_BUCKET, "cas_v3")
+
+    # Wrong expected_file_id (e.g. renamed/replaced) raises FileConflict and cleans up staged blob
+    await blob_storage.put(USER_DATA_BUCKET, "cas_v4", v3)
+    with pytest.raises(FileConflict):
+        await file_service.upload_finish_web(
+            user=user,
+            directory_id=0,
+            file_name="cas.note",
+            md5=v3_md5,
+            inner_name="cas_v4",
+            expected_existing_md5=v2_md5,
+            expected_file_id=entity.id + 999,
+        )
+    assert not await blob_storage.exists(USER_DATA_BUCKET, "cas_v4")

@@ -12,6 +12,8 @@ from typing import Any
 from supernote.models.base import BaseResponse
 from supernote.models.extended import (
     ApiKeyListResponseVO,
+    AppendNotePagesRequestDTO,
+    AppendNotePagesResponseVO,
     CreateApiKeyDTO,
     CreateApiKeyResponseVO,
     DigestListVO,
@@ -218,5 +220,27 @@ class ExtendedClient:
         return await self._client.post_json(
             "/api/extended/files/upload",
             UploadDocumentResponseVO,
+            json=dto.to_dict(),
+        )
+
+    async def append_notebook_pages(
+        self,
+        file_id: int,
+        content: str,
+        *,
+        expected_md5: str | None = None,
+        cause_seq: str | None = None,
+        reason: str | None = None,
+    ) -> AppendNotePagesResponseVO:
+        """Append Markdown page(s) to an existing cloud `.note` notebook."""
+        dto = AppendNotePagesRequestDTO(
+            content=content,
+            expected_md5=expected_md5,
+            cause_seq=cause_seq,
+            reason=reason,
+        )
+        return await self._client.post_json(
+            f"/api/extended/files/{file_id}/pages",
+            AppendNotePagesResponseVO,
             json=dto.to_dict(),
         )

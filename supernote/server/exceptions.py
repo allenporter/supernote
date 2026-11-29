@@ -83,6 +83,13 @@ class FileAlreadyExists(FileError):
         super().__init__(message, error_code, status_code=409)
 
 
+class FileConflict(FileError):
+    """Raised when an optimistic concurrency precondition fails on an existing file."""
+
+    def __init__(self, message: str, error_code: str | ErrorCode = ErrorCode.CONFLICT):
+        super().__init__(message, error_code, status_code=409)
+
+
 class InvalidPath(FileError):
     """Raised when a path is invalid or malformed."""
 

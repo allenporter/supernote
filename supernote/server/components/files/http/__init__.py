@@ -22,7 +22,10 @@ from http import HTTPStatus
 from aiohttp import web
 
 from supernote.models.base import ErrorCode, create_error_response
-from supernote.models.extended import UploadDocumentRequestDTO
+from supernote.models.extended import (
+    AppendNotePagesRequestDTO,
+    UploadDocumentRequestDTO,
+)
 from supernote.server.components.http import (
     HttpRegistrar,
     parse_json_dto,
@@ -41,7 +44,7 @@ from supernote.server.exceptions import (
 from supernote.server.keys import REQUEST_USER_KEY
 from supernote.server.routes.decorators import public_route
 
-from ..publish import upload_text_document
+from ..publish import append_note_pages, upload_text_document
 from ..upload import (
     MAX_UPLOAD_BYTES,
     UPLOAD_TICKET_PREFIX,
@@ -234,6 +237,72 @@ async def async_setup_http(core: ServerCore, registrar: HttpRegistrar) -> None:
         if result.media_type is not None:
             payload["media_type"] = result.media_type
         return web.json_response(payload)
+
+    @routes.post("/api/extended/files/{file_id}/pages")
+    async def handle_append_note_pages(request: web.Request) -> web.Response:
+        email = request.get(REQUEST_USER_KEY)
+        if not email:
+            return _error_response(
+                "Authentication required.",
+                ErrorCode.UNAUTHORIZED,
+                HTTPStatus.UNAUTHORIZED,
+            )
+
+        raw_file_id = request.match_info["file_id"]
+        try:
+            file_id = int(raw_file_id)
+        except ValueError:
+            return _error_response(
+                f"Invalid file_id: {raw_file_id!r}.",
+                ErrorCode.BAD_REQUEST,
+                HTTPStatus.BAD_REQUEST,
+            )
+        if file_id <= 0:
+            return _error_response(
+                f"Invalid file_id: {raw_file_id!r}.",
+                ErrorCode.BAD_REQUEST,
+                HTTPStatus.BAD_REQUEST,
+            )
+
+        try:
+            dto = await parse_json_dto(request, AppendNotePagesRequestDTO)
+        except InvalidInputError as err:
+            return _error_response(
+                str(err), ErrorCode.BAD_REQUEST, HTTPStatus.BAD_REQUEST
+            )
+
+        try:
+            result = await append_note_pages(
+                file_service,
+                blob_storage,
+                email=email,
+                file_id=file_id,
+                content=dto.content,
+                expected_md5=dto.expected_md5,
+                cause_seq=dto.cause_seq,
+                reason=dto.reason,
+            )
+        except (ValueError, InvalidPath) as err:
+            return _error_response(
+                str(err), ErrorCode.BAD_REQUEST, HTTPStatus.BAD_REQUEST
+            )
+        except FileNotFound as err:
+            return _error_response(str(err), ErrorCode.NOT_FOUND, HTTPStatus.NOT_FOUND)
+        except QuotaExceeded as err:
+            return _error_response(
+                str(err), ErrorCode.QUOTA_EXCEEDED, HTTPStatus.INSUFFICIENT_STORAGE
+            )
+        except SupernoteError as err:
+            return err.to_response()
+
+        return web.json_response(
+            {
+                "success": True,
+                "file": serialize_file(result.entity),
+                "pages_added": result.pages_added,
+                "total_pages": result.total_pages,
+            }
+        )
 
     registrar.router.add_routes(file_web.routes)
     registrar.router.add_routes(file_device.routes)
