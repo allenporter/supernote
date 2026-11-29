@@ -10,6 +10,7 @@ import pytest
 
 from supernote.notebook import load as load_notebook
 from supernote.server.components.files.builder import (
+    MAX_NOTE_PAGES,
     DocumentFormat,
     build_document,
     build_epub,
@@ -148,6 +149,13 @@ def test_build_note_produces_parseable_notebook_with_toc_and_title_fallback() ->
     headed_nb = load_notebook(io.BytesIO(headed_bytes))
     assert headed_nb.total_pages >= 1
     assert len(headed_nb.titles) == 1
+
+
+def test_build_note_rejects_excessive_page_count() -> None:
+    """`build_note` fails fast with `ValueError` when rendered pages exceed `MAX_NOTE_PAGES`."""
+    page_bomb = "---\n" * (MAX_NOTE_PAGES + 5)
+    with pytest.raises(ValueError, match=f"maximum of {MAX_NOTE_PAGES} pages"):
+        build_note("Page Bomb", page_bomb)
 
 
 def test_builders_strip_illegal_xml_control_characters() -> None:

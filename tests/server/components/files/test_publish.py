@@ -180,12 +180,12 @@ async def test_publish_markdown_rejects_invalid_inputs(
         )
 
 
-async def test_publish_markdown_renders_note_and_enforces_note_size_limit(
+async def test_publish_markdown_renders_note_with_extension(
     client: Any,
     test_user_id: int,
     test_users: list[str],
 ) -> None:
-    """Publishing with `DocumentFormat.NOTE` commits a `.note` file and enforces `MAX_NOTE_MARKDOWN_BYTES`."""
+    """Publishing with `DocumentFormat.NOTE` appends `.note` and commits a valid `.note` blob."""
     _ = test_user_id
     file_service = client.app[FILE_SERVICE_KEY]
     blob_storage = client.app[BLOB_STORAGE_KEY]
@@ -204,6 +204,15 @@ async def test_publish_markdown_renders_note_and_enforces_note_size_limit(
     assert entity.full_path == "INBOX/sprint-plan.note"
     assert doc.media_type == "application/octet-stream"
     assert doc.content.startswith(b"noteSN_FILE_VER_")
+
+
+async def test_publish_markdown_rejects_oversized_note_markdown(
+    client: Any,
+    test_users: list[str],
+) -> None:
+    """Markdown exceeding `MAX_NOTE_MARKDOWN_BYTES` raises `ValueError` for `DocumentFormat.NOTE`."""
+    file_service = client.app[FILE_SERVICE_KEY]
+    blob_storage = client.app[BLOB_STORAGE_KEY]
 
     with pytest.raises(ValueError, match=str(MAX_NOTE_MARKDOWN_BYTES)):
         await publish_markdown_document(

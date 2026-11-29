@@ -920,6 +920,7 @@ class _PaginationState:
     margin_bottom: int
     current: _PageBuffer
     completed: list[_PageBuffer] = field(default_factory=list)
+    max_pages: int | None = None
 
     @classmethod
     def create(
@@ -929,6 +930,7 @@ class _PaginationState:
         page_height: int,
         margin_top: int,
         margin_bottom: int,
+        max_pages: int | None = None,
     ) -> _PaginationState:
         canvas = Image.new("RGBA", (page_width, page_height), (255, 255, 255, 0))
         buf = _PageBuffer(
@@ -942,18 +944,24 @@ class _PaginationState:
             margin_top=margin_top,
             margin_bottom=margin_bottom,
             current=buf,
+            max_pages=max_pages,
         )
 
-    def flush_page(self) -> None:
+    def flush_page(self, *, allocate_next: bool = True) -> None:
+        if self.max_pages is not None and len(self.completed) >= self.max_pages:
+            raise ValueError(
+                f"Rendered notebook exceeds maximum of {self.max_pages} pages."
+            )
         self.completed.append(self.current)
-        canvas = Image.new(
-            "RGBA", (self.page_width, self.page_height), (255, 255, 255, 0)
-        )
-        self.current = _PageBuffer(
-            canvas=canvas,
-            draw=ImageDraw.Draw(canvas),
-            cursor_y=self.margin_top,
-        )
+        if allocate_next:
+            canvas = Image.new(
+                "RGBA", (self.page_width, self.page_height), (255, 255, 255, 0)
+            )
+            self.current = _PageBuffer(
+                canvas=canvas,
+                draw=ImageDraw.Draw(canvas),
+                cursor_y=self.margin_top,
+            )
 
     def ensure_space(self, needed_h: int) -> bool:
         if (
@@ -985,6 +993,7 @@ class MarkdownRenderer:
         seed: int = 0,
         extract_keywords: bool = True,
         show_page_furniture: bool = True,
+        max_pages: int | None = None,
     ) -> None:
         """Configure page geometry, stationery preset, and line-grid calibration.
 
@@ -999,6 +1008,7 @@ class MarkdownRenderer:
             seed: Deterministic RNG seed for handwriting pressure/jitter.
             extract_keywords: When `True`, parses `#hashtag` tokens into `KeywordSpan` badges.
             show_page_furniture: Stamp subtle top/bottom `PG · 01` / `01 / 02` stationery folios.
+            max_pages: Optional upper bound on rendered pages; raises `ValueError` when exceeded.
         """
         if page_width <= 0 or page_height <= 0:
             raise ValueError(
@@ -1006,6 +1016,8 @@ class MarkdownRenderer:
             )
         if font_size is not None and font_size <= 0:
             raise ValueError(f"font_size must be positive, got {font_size!r}")
+        if max_pages is not None and max_pages <= 0:
+            raise ValueError(f"max_pages must be positive, got {max_pages!r}")
 
         self.style = RenderStyle(style)
         self.background = BackgroundStyle(background)
@@ -1015,6 +1027,7 @@ class MarkdownRenderer:
         self.seed = seed
         self.extract_keywords = extract_keywords
         self.show_page_furniture = show_page_furniture
+        self.max_pages = max_pages
 
         scale = page_width / fileformat.PAGE_WIDTH
         self.scale = scale
@@ -1080,6 +1093,7 @@ class MarkdownRenderer:
             page_height=self.page_height,
             margin_top=self.margin_top,
             margin_bottom=self.margin_bottom,
+            max_pages=self.max_pages,
         )
 
         doc_title = next(
@@ -1106,7 +1120,7 @@ class MarkdownRenderer:
                 self._render_paragraph_block(state, block, rng)
 
         if state.current.has_content or not state.completed:
-            state.flush_page()
+            state.flush_page(allocate_next=False)
 
         total_pages = len(state.completed)
         final_pages: list[RenderedPage] = []

@@ -696,6 +696,7 @@ class NotebookAuthor:
         font_path: str | os.PathLike[str] | None = None,
         font_size: int | None = None,
         seed: int | None = None,
+        max_pages: int | None = None,
     ) -> list[AuthoredPageInfo]:
         """Render Markdown into one or more notebook pages and append them.
 
@@ -731,6 +732,7 @@ class NotebookAuthor:
             font_size=font_size,
             seed=effective_seed,
             extract_keywords=extract_keywords,
+            max_pages=max_pages,
         )
         rendered_pages = renderer.render(markdown)
 
@@ -1145,6 +1147,7 @@ def create_notebook(
     font_size: int | None = None,
     seed: int = 0,
     created_at: datetime | None = None,
+    max_pages: int | None = None,
 ) -> bytes:
     """One-shot convenience helper to author a complete `.note` binary from Markdown.
 
@@ -1183,6 +1186,7 @@ def create_notebook(
             font_path=font_path,
             font_size=font_size,
             seed=seed,
+            max_pages=max_pages,
         )
     else:
         author.add_page(background=background)

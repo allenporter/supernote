@@ -47,6 +47,7 @@ from supernote.notebook.author import create_notebook
 from supernote.notebook.renderer import BackgroundStyle, RenderStyle
 
 __all__ = [
+    "MAX_NOTE_PAGES",
     "BuiltDocument",
     "DocumentFormat",
     "build_document",
@@ -56,6 +57,7 @@ __all__ = [
     "sanitize_filename",
 ]
 
+MAX_NOTE_PAGES = 50
 _EPUB_MEDIA_TYPE = "application/epub+zip"
 _PDF_MEDIA_TYPE = "application/pdf"
 _NOTE_MEDIA_TYPE = "application/octet-stream"
@@ -670,6 +672,7 @@ def build_note(title: str, markdown: str) -> bytes:
         background=BackgroundStyle.WHITE,
         auto_toc=True,
         extract_keywords=True,
+        max_pages=MAX_NOTE_PAGES,
     )
 
 
