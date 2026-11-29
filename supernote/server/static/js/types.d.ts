@@ -26,6 +26,7 @@ interface Window {
         };
     };
     io?: (url: string, options?: Record<string, unknown>) => SocketClient;
+    PasswordCredential?: new (data: { id: string; password: string }) => Credential;
 }
 
 interface WindowEventMap {

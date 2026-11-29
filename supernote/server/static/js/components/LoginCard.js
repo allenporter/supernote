@@ -52,17 +52,17 @@ export default {
                 <span class="font-mono font-semibold text-slate-900 [overflow-wrap:anywhere]">{{ oauthRequest.clientId }}</span>.
             </div>
 
-            <form @submit.prevent="handleSubmit" class="space-y-5">
+            <form @submit.prevent="handleSubmit" method="post" class="space-y-5">
                 <div>
                     <label for="login-email" class="block text-[11px] font-bold text-stone-500 uppercase tracking-wider mb-1.5">Email Address</label>
-                    <input id="login-email" type="email" v-model="email" autocomplete="username" required
+                    <input id="login-email" name="username" type="email" v-model="email" autocomplete="username" required
                         class="w-full px-3.5 py-2.5 bg-stone-50 rounded-xl border border-stone-200 text-sm focus:border-slate-900 focus:ring-2 focus:ring-slate-900/15 outline-none transition-all"
                         placeholder="you@example.com">
                 </div>
 
                 <div>
                     <label for="login-password" class="block text-[11px] font-bold text-stone-500 uppercase tracking-wider mb-1.5">Password</label>
-                    <input id="login-password" type="password" v-model="password" autocomplete="current-password" required
+                    <input id="login-password" name="password" type="password" v-model="password" autocomplete="current-password" required
                         class="w-full px-3.5 py-2.5 bg-stone-50 rounded-xl border border-stone-200 text-sm focus:border-slate-900 focus:ring-2 focus:ring-slate-900/15 outline-none transition-all"
                         placeholder="••••••••">
                 </div>

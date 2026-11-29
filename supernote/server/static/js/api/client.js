@@ -155,6 +155,33 @@ export function disconnectSocket() {
 onLogout(disconnectSocket);
 
 /**
+ * Notify the browser Credential Management API (when available) after a
+ * successful SPA login so password managers can offer to save credentials.
+ * @param {string} email
+ * @param {string} password
+ * @returns {Promise<boolean>}
+ */
+export async function storePasswordCredential(email, password) {
+    if (
+        !email ||
+        !password ||
+        typeof window === 'undefined' ||
+        typeof window.PasswordCredential !== 'function' ||
+        typeof navigator === 'undefined' ||
+        typeof navigator.credentials?.store !== 'function'
+    ) {
+        return false;
+    }
+    try {
+        const credential = new window.PasswordCredential({ id: email, password });
+        await navigator.credentials.store(credential);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+/**
  * Secure challenge-response login flow.
  * @param {string} email
  * @param {string} password
@@ -203,6 +230,7 @@ export async function login(email, password) {
         throw new Error(loginData?.errorMsg || 'Invalid credentials');
     }
     setToken(loginData.token);
+    void storePasswordCredential(email, password);
 }
 
 /**

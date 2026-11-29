@@ -29,6 +29,7 @@ import {
     revokeOAuthGrant,
     searchFiles,
     searchSemantic,
+    storePasswordCredential,
     submitOAuthBridgeDecision,
     updateSystemComponent,
     uploadDocument,
@@ -510,6 +511,63 @@ test('client.js: login surfaces HTTP 429 lockout errorMsg from random-code chall
         );
     } finally {
         globalThis.fetch = origFetch;
+    }
+});
+
+test('client.js: storePasswordCredential stores credential when supported and fails gracefully otherwise', async () => {
+    const origWindow = globalThis.window;
+    const origNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    /** @type {Array<{ id: string, password: string }>} */
+    const stored = [];
+
+    class FakePasswordCredential {
+        /** @param {{ id: string, password: string }} data */
+        constructor(data) {
+            this.id = data.id;
+            this.password = data.password;
+        }
+    }
+
+    try {
+        globalThis.window = /** @type {any} */ ({
+            PasswordCredential: FakePasswordCredential,
+        });
+        Object.defineProperty(globalThis, 'navigator', {
+            configurable: true,
+            value: {
+                credentials: {
+                    /** @param {FakePasswordCredential} cred */
+                    async store(cred) {
+                        stored.push({ id: cred.id, password: cred.password });
+                        return cred;
+                    },
+                },
+            },
+        });
+
+        assert.equal(await storePasswordCredential('user@example.com', 'secret'), true);
+        assert.deepEqual(stored, [{ id: 'user@example.com', password: 'secret' }]);
+        assert.equal(await storePasswordCredential('', 'secret'), false);
+
+        Object.defineProperty(globalThis, 'navigator', {
+            configurable: true,
+            value: {
+                credentials: {
+                    async store() {
+                        throw new Error('Insecure context');
+                    },
+                },
+            },
+        });
+        assert.equal(await storePasswordCredential('user@example.com', 'secret'), false);
+
+        globalThis.window = /** @type {any} */ ({});
+        assert.equal(await storePasswordCredential('user@example.com', 'secret'), false);
+    } finally {
+        globalThis.window = origWindow;
+        if (origNavigatorDesc) {
+            Object.defineProperty(globalThis, 'navigator', origNavigatorDesc);
+        }
     }
 });
 
