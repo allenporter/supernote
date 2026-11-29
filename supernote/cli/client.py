@@ -380,20 +380,24 @@ async def async_cloud_upload_document(
     """Upload UTF-8 text or Markdown (verbatim or rendered to EPUB, PDF, or `.note`)."""
     setup_logging(verbose)
 
-    if local_path == "-":
-        content = sys.stdin.read()
-    else:
-        if not os.path.exists(local_path):
-            print(f"Error: Local file not found: {local_path}")
-            sys.exit(1)
-        try:
+    try:
+        if local_path == "-":
+            content = sys.stdin.read()
+        else:
+            if not os.path.isfile(local_path):
+                print(f"Error: Local file not found: {local_path}")
+                sys.exit(1)
             content = Path(local_path).read_text(encoding="utf-8")
-        except UnicodeDecodeError:
-            print(
-                f"Error: {local_path} is not valid UTF-8 text "
-                "(omit --format for binary uploads)."
-            )
-            sys.exit(1)
+    except UnicodeDecodeError:
+        source_label = "stdin" if local_path == "-" else local_path
+        print(
+            f"Error: {source_label} is not valid UTF-8 text "
+            "(omit --format for binary uploads)."
+        )
+        sys.exit(1)
+    except OSError as err:
+        print(f"Error reading {local_path}: {err}")
+        sys.exit(1)
 
     directory_path, file_name = _split_document_upload_target(
         remote_path, local_path, format

@@ -886,13 +886,13 @@ class UploadedFileVO(DataClassJSONMixin):
     size: int
     """Stored file size in bytes."""
 
-    md5: str
-    """MD5 hex digest of the stored content."""
+    md5: str | None = None
+    """MD5 hex digest of the stored content, if available."""
 
-    create_time: int
+    create_time: int = 0
     """Creation timestamp in milliseconds."""
 
-    update_time: int
+    update_time: int = 0
     """Last-modified timestamp in milliseconds."""
 
 

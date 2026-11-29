@@ -688,3 +688,21 @@ def test_subcommand_cloud_upload_rejects_format_flags_without_format(
         subcommand_cloud_upload(args)
     assert exc_info.value.code == 2
     assert "require --format" in capsys.readouterr().out
+
+
+async def test_async_cloud_upload_document_rejects_directory_and_binary_file(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Directories and non-UTF-8 files exit cleanly with code 1 instead of a traceback."""
+    with pytest.raises(SystemExit) as dir_exc:
+        await async_cloud_upload_document(str(tmp_path), format="epub")
+    assert dir_exc.value.code == 1
+    assert "Local file not found" in capsys.readouterr().out
+
+    bin_file = tmp_path / "binary.bin"
+    bin_file.write_bytes(b"\xff\xfe\x00\x01")
+    with pytest.raises(SystemExit) as bin_exc:
+        await async_cloud_upload_document(str(bin_file), format="epub")
+    assert bin_exc.value.code == 1
+    assert "not valid UTF-8 text" in capsys.readouterr().out
