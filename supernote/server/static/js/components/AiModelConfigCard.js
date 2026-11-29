@@ -12,6 +12,7 @@ import { getErrorMessage } from '../utils/format.js';
  *   provider: string,
  *   model: string,
  *   maxConcurrency: number,
+ *   promptOverride: string | null,
  * }} AiRoleDraft
  */
 
@@ -57,13 +58,17 @@ const SOURCE_LABELS = {
  */
 function buildRoleDraft(roleCfg) {
     if (!roleCfg || typeof roleCfg !== 'object') {
-        return { provider: '', model: '', maxConcurrency: 5 };
+        return { provider: '', model: '', maxConcurrency: 5, promptOverride: null };
     }
     const rawConc = Number(roleCfg.max_concurrency);
     return {
         provider: typeof roleCfg.provider === 'string' ? roleCfg.provider : '',
         model: typeof roleCfg.model === 'string' ? roleCfg.model : '',
         maxConcurrency: Number.isInteger(rawConc) && rawConc >= 1 ? rawConc : 5,
+        promptOverride:
+            typeof roleCfg.prompt_override === 'string' && roleCfg.prompt_override
+                ? roleCfg.prompt_override
+                : null,
     };
 }
 
@@ -99,6 +104,7 @@ export default {
                 <button v-if="aiComponent"
                     @click="toggleEditor"
                     type="button"
+                    :aria-expanded="String(editing)"
                     class="px-2.5 py-1 rounded-lg border border-stone-200/90 bg-white hover:bg-stone-50 text-xs font-semibold text-slate-700 shadow-sm transition-colors">
                     {{ editing ? 'Close' : (aiComponent.readOnly ? 'View Config' : 'Configure') }}
                 </button>
@@ -106,44 +112,15 @@ export default {
 
             <!-- 4-Role Status Summary -->
             <div v-if="aiStatus" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
-                <div class="bg-white p-2.5 rounded-lg border border-stone-200/80 flex flex-col gap-1 min-w-0">
+                <div v-for="card in statusCards" :key="card.key"
+                    class="bg-white p-2.5 rounded-lg border border-stone-200/80 flex flex-col gap-1 min-w-0">
                     <div class="flex items-center justify-between gap-1">
-                        <span class="font-semibold text-slate-700">OCR</span>
-                        <span class="w-2 h-2 rounded-full shrink-0" :class="aiStatus.ocrEnabled ? 'bg-emerald-500' : 'bg-stone-300'"></span>
+                        <span class="font-semibold text-slate-700">{{ card.label }}</span>
+                        <span class="w-2 h-2 rounded-full shrink-0" :class="card.enabled ? 'bg-emerald-500' : 'bg-stone-300'"></span>
                     </div>
-                    <span class="text-[11px] font-mono truncate" :class="aiStatus.ocrEnabled ? 'text-emerald-700' : 'text-stone-500'"
-                        :title="aiStatus.ocrEnabled ? (aiStatus.ocrModel || aiStatus.model || 'Enabled') : 'Disabled'">
-                        {{ aiStatus.ocrEnabled ? (aiStatus.ocrModel || aiStatus.model || 'Enabled') : 'Disabled' }}
-                    </span>
-                </div>
-                <div class="bg-white p-2.5 rounded-lg border border-stone-200/80 flex flex-col gap-1 min-w-0">
-                    <div class="flex items-center justify-between gap-1">
-                        <span class="font-semibold text-slate-700">Summaries</span>
-                        <span class="w-2 h-2 rounded-full shrink-0" :class="aiStatus.summaryEnabled ? 'bg-emerald-500' : 'bg-stone-300'"></span>
-                    </div>
-                    <span class="text-[11px] font-mono truncate" :class="aiStatus.summaryEnabled ? 'text-emerald-700' : 'text-stone-500'"
-                        :title="aiStatus.summaryEnabled ? (aiStatus.summaryModel || 'Enabled') : 'Disabled'">
-                        {{ aiStatus.summaryEnabled ? (aiStatus.summaryModel || 'Enabled') : 'Disabled' }}
-                    </span>
-                </div>
-                <div class="bg-white p-2.5 rounded-lg border border-stone-200/80 flex flex-col gap-1 min-w-0">
-                    <div class="flex items-center justify-between gap-1">
-                        <span class="font-semibold text-slate-700">Vector Search</span>
-                        <span class="w-2 h-2 rounded-full shrink-0" :class="aiStatus.vectorSearchEnabled ? 'bg-emerald-500' : 'bg-stone-300'"></span>
-                    </div>
-                    <span class="text-[11px] font-mono truncate" :class="aiStatus.vectorSearchEnabled ? 'text-emerald-700' : 'text-stone-500'"
-                        :title="aiStatus.vectorSearchEnabled ? (aiStatus.embeddingModel || 'Enabled') : 'Disabled'">
-                        {{ aiStatus.vectorSearchEnabled ? (aiStatus.embeddingModel || 'Enabled') : 'Disabled' }}
-                    </span>
-                </div>
-                <div class="bg-white p-2.5 rounded-lg border border-stone-200/80 flex flex-col gap-1 min-w-0">
-                    <div class="flex items-center justify-between gap-1">
-                        <span class="font-semibold text-slate-700">Text / Wiki</span>
-                        <span class="w-2 h-2 rounded-full shrink-0" :class="aiStatus.textEnabled ? 'bg-emerald-500' : 'bg-stone-300'"></span>
-                    </div>
-                    <span class="text-[11px] font-mono truncate" :class="aiStatus.textEnabled ? 'text-emerald-700' : 'text-stone-500'"
-                        :title="textStatusLabel">
-                        {{ textStatusLabel }}
+                    <span class="text-[11px] font-mono truncate" :class="card.enabled ? 'text-emerald-700' : 'text-stone-500'"
+                        :title="card.value">
+                        {{ card.value }}
                     </span>
                 </div>
             </div>
@@ -168,15 +145,20 @@ export default {
                         </button>
                     </div>
 
+                    <div v-if="loadModelsError" role="alert"
+                        class="px-3 py-2 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800 break-words">
+                        Could not discover available models: {{ loadModelsError }}. You can still enter model IDs manually.
+                    </div>
+
                     <div v-if="!loadingModels && providerErrors.length > 0"
                         class="px-3 py-2 rounded-lg bg-amber-50/90 border border-amber-200 text-xs text-amber-900 space-y-1">
                         <div class="font-semibold">Some providers could not list models (manual model entry still works):</div>
                         <ul class="list-disc list-inside font-mono text-[11px] space-y-0.5">
-                            <li v-for="p in providerErrors" :key="p.name">{{ p.name }}: {{ p.error }}</li>
+                            <li v-for="p in providerErrors" :key="p.name" class="break-words">{{ p.name }}: {{ p.error }}</li>
                         </ul>
                     </div>
 
-                    <div v-if="!loadingModels && discoveredProviders.length === 0"
+                    <div v-if="!loadingModels && !loadModelsError && discoveredProviders.length === 0"
                         class="px-3 py-2.5 rounded-lg bg-stone-100 border border-stone-200 text-xs text-stone-700">
                         No AI providers are currently configured. Add provider credentials or endpoints in <span class="font-mono">config.yaml</span>
                         (e.g. <span class="font-mono">ai.providers</span>) or <span class="font-mono">SUPERNOTE_GEMINI_API_KEY</span>, then restart to assign models here.
@@ -227,7 +209,6 @@ export default {
                                         :disabled="!drafts[role.key].provider"
                                         type="number"
                                         min="1"
-                                        max="32"
                                         class="w-full px-2.5 py-1.5 rounded-lg border border-stone-200 bg-white disabled:bg-stone-50 disabled:text-stone-400 text-xs font-mono text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-slate-900/15" />
                                 </label>
                             </div>
@@ -239,8 +220,8 @@ export default {
                         Changing the embedding model does not automatically re-index existing notebooks. Reprocess notebooks if vector dimensions or embedding spaces differ.
                     </div>
 
-                    <div v-if="saveError"
-                        class="px-3 py-2 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800">
+                    <div v-if="saveError" role="alert"
+                        class="px-3 py-2 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800 break-words">
                         {{ saveError }}
                     </div>
 
@@ -270,11 +251,14 @@ export default {
     setup(props, { emit }) {
         const editing = ref(false);
         const loadingModels = ref(false);
+        /** @type {import('vue').Ref<string | null>} */
+        const loadModelsError = ref(null);
         const saving = ref(false);
         /** @type {import('vue').Ref<string | null>} */
         const saveError = ref(null);
         /** @type {import('vue').Ref<AiProviderModels[]>} */
         const discoveredProviders = ref([]);
+        let modelsLoadSeq = 0;
 
         /** @type {import('vue').Ref<Record<AiRoleKey, AiRoleDraft>>} */
         const drafts = ref({
@@ -297,7 +281,10 @@ export default {
 
         watch(
             () => props.aiComponent,
-            () => {
+            (nextComp) => {
+                if (!nextComp) {
+                    editing.value = false;
+                }
                 if (!editing.value) {
                     syncDraftsFromComponent();
                 }
@@ -329,6 +316,37 @@ export default {
             return model;
         });
 
+        const statusCards = computed(() => {
+            const s = props.aiStatus;
+            if (!s) return [];
+            return [
+                {
+                    key: 'ocr',
+                    label: 'OCR',
+                    enabled: s.ocrEnabled,
+                    value: s.ocrEnabled ? s.ocrModel || s.model || 'Enabled' : 'Disabled',
+                },
+                {
+                    key: 'summary',
+                    label: 'Summaries',
+                    enabled: s.summaryEnabled,
+                    value: s.summaryEnabled ? s.summaryModel || 'Enabled' : 'Disabled',
+                },
+                {
+                    key: 'embedding',
+                    label: 'Vector Search',
+                    enabled: s.vectorSearchEnabled,
+                    value: s.vectorSearchEnabled ? s.embeddingModel || 'Enabled' : 'Disabled',
+                },
+                {
+                    key: 'text',
+                    label: 'Text / Wiki',
+                    enabled: s.textEnabled,
+                    value: textStatusLabel.value,
+                },
+            ];
+        });
+
         const sourceLabel = computed(() => {
             const src = props.aiComponent?.source || 'default';
             return SOURCE_LABELS[src] || String(src);
@@ -352,16 +370,27 @@ export default {
         const embeddingChanged = computed(() => {
             const saved = buildRoleDraft(props.aiComponent?.config?.embedding);
             const cur = drafts.value.embedding;
-            if (!saved.provider && !cur.provider) return false;
+            if (!saved.provider) return false;
             return saved.provider !== cur.provider || saved.model !== cur.model;
         });
 
         const loadModels = async () => {
+            const seq = ++modelsLoadSeq;
             loadingModels.value = true;
+            loadModelsError.value = null;
             try {
-                discoveredProviders.value = await fetchAiModels();
+                const providers = await fetchAiModels();
+                if (seq === modelsLoadSeq) {
+                    discoveredProviders.value = providers;
+                }
+            } catch (e) {
+                if (seq === modelsLoadSeq) {
+                    loadModelsError.value = getErrorMessage(e);
+                }
             } finally {
-                loadingModels.value = false;
+                if (seq === modelsLoadSeq) {
+                    loadingModels.value = false;
+                }
             }
         };
 
@@ -384,7 +413,7 @@ export default {
          * @param {AiRoleKey} roleKey
          */
         const clearRole = (roleKey) => {
-            drafts.value[roleKey] = { provider: '', model: '', maxConcurrency: 5 };
+            drafts.value[roleKey] = buildRoleDraft(null);
         };
 
         /**
@@ -419,8 +448,14 @@ export default {
          * @param {AiRoleKey} roleKey
          */
         const onProviderChange = (roleKey) => {
-            if (!drafts.value[roleKey].provider) {
-                drafts.value[roleKey] = { provider: '', model: '', maxConcurrency: 5 };
+            const draft = drafts.value[roleKey];
+            if (!draft.provider) {
+                clearRole(roleKey);
+                return;
+            }
+            const nextModels = modelOptionsFor(roleKey);
+            if (draft.model && !nextModels.includes(draft.model)) {
+                draft.model = '';
             }
         };
 
@@ -446,11 +481,16 @@ export default {
                     saveError.value = `Concurrency for ${role.label} must be a positive integer.`;
                     return;
                 }
-                payload[role.key] = {
+                /** @type {Record<string, any>} */
+                const rolePayload = {
                     provider: d.provider,
                     model,
                     max_concurrency: conc,
                 };
+                if (d.promptOverride) {
+                    rolePayload.prompt_override = d.promptOverride;
+                }
+                payload[role.key] = rolePayload;
             }
 
             saving.value = true;
@@ -470,11 +510,13 @@ export default {
             roles: AI_ROLES,
             editing,
             loadingModels,
+            loadModelsError,
             saving,
             saveError,
             discoveredProviders,
             drafts,
             isAnyRoleActive,
+            statusCards,
             textStatusLabel,
             sourceLabel,
             sourceBadgeClass,
