@@ -133,7 +133,12 @@ class NoteMetadataService:
         if (cached := self._epub_metadata_cache.get(storage_key)) is not None:
             self._epub_metadata_cache.move_to_end(storage_key)
             return dataclasses.replace(cached, file_id=file_id)
-        blob_content = await self.blob_storage.get_bytes(USER_DATA_BUCKET, storage_key)
+        try:
+            blob_content = await self.blob_storage.get_bytes(
+                USER_DATA_BUCKET, storage_key
+            )
+        except FileNotFoundError as err:
+            raise FileNotFound(f"File {file_id} not found") from err
         try:
             metadata = await asyncio.to_thread(read_epub_metadata, blob_content)
         except (

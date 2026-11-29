@@ -243,3 +243,89 @@ def test_read_epub_metadata_rejects_oversized_member() -> None:
     with patch.object(epub, "MAX_MEMBER_SIZE", 10):
         with pytest.raises(ValueError, match="exceeds"):
             read_epub_metadata(make_epub(nav=True))
+
+
+def test_read_epub_metadata_rejects_oversized_total() -> None:
+    """Cumulative decompressed bytes across members are capped by MAX_TOTAL_SIZE."""
+    with patch.object(epub, "MAX_TOTAL_SIZE", 200):
+        with pytest.raises(ValueError, match="decompressed content exceeds"):
+            read_epub_metadata(make_epub(nav=True))
+
+
+def test_read_epub_metadata_wraps_encrypted_member_as_value_error() -> None:
+    """Encrypted or unsupported zip members raise ValueError instead of RuntimeError."""
+    data = make_epub(nav=True)
+    with patch.object(
+        zipfile.ZipFile, "open", side_effect=RuntimeError("File is encrypted")
+    ):
+        with pytest.raises(ValueError, match="Failed to decompress EPUB member"):
+            read_epub_metadata(data)
+
+
+def test_read_epub_metadata_caps_deeply_nested_nav() -> None:
+    """Deeply nested TOC/NCX trees stop at MAX_NAV_DEPTH without hitting RecursionError."""
+    depth = 10
+    open_tags = "".join('<ol><li><a href="a.html">L</a>' for _ in range(depth))
+    close_tags = "</li></ol>" * depth
+    nav = (
+        '<html xmlns="http://www.w3.org/1999/xhtml" '
+        'xmlns:epub="http://www.idpf.org/2007/ops"><body>'
+        f'<nav epub:type="toc">{open_tags}{close_tags}</nav></body></html>'
+    )
+    opf = """<package xmlns="http://www.idpf.org/2007/opf"><manifest>
+<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+<item id="a" href="a.html" media-type="application/xhtml+xml"/>
+</manifest><spine><itemref idref="a"/></spine></package>"""
+    data = _zip(
+        {
+            "META-INF/container.xml": _CONTAINER,
+            "content.opf": opf,
+            "nav.xhtml": nav,
+            "a.html": "<html><body>Hi</body></html>",
+        }
+    )
+    with patch.object(epub, "MAX_NAV_DEPTH", 3):
+        metadata = read_epub_metadata(data)
+    assert [item.level for item in metadata.toc] == [0, 1, 2]
+
+
+@pytest.mark.parametrize("raw_index", ["NaN", "inf", "-inf"])
+def test_read_epub_metadata_ignores_non_finite_series_index(raw_index: str) -> None:
+    """Non-finite float values in series_index are rejected as None for JSON safety."""
+    opf = f"""<package xmlns="http://www.idpf.org/2007/opf">
+<metadata><meta name="calibre:series" content="Saga"/>
+<meta name="calibre:series_index" content="{raw_index}"/></metadata>
+<manifest><item id="a" href="a.html" media-type="application/xhtml+xml"/></manifest>
+<spine><itemref idref="a"/></spine></package>"""
+    metadata = read_epub_metadata(
+        _zip(
+            {
+                "META-INF/container.xml": _CONTAINER,
+                "content.opf": opf,
+                "a.html": "<html><body>Hi</body></html>",
+            }
+        )
+    )
+    assert metadata.series == "Saga"
+    assert metadata.series_index is None
+
+
+def test_read_epub_metadata_resolves_root_relative_href() -> None:
+    """Root-relative hrefs starting with `/` resolve cleanly to zip member paths."""
+    opf = """<package xmlns="http://www.idpf.org/2007/opf"><manifest>
+<item id="a" href="/OEBPS/a.html" media-type="application/xhtml+xml"/>
+</manifest><spine><itemref idref="a"/></spine></package>"""
+    container = (
+        '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles>'
+        '<rootfile full-path="OEBPS/content.opf"/></rootfiles></container>'
+    )
+    metadata = read_epub_metadata(
+        _zip(
+            {
+                "META-INF/container.xml": container,
+                "OEBPS/content.opf": opf,
+                "OEBPS/a.html": "<html><body>Hello</body></html>",
+            }
+        )
+    )
+    assert [(s.href, s.text_length) for s in metadata.spine] == [("a.html", 5)]

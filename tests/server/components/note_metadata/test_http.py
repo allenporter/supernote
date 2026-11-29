@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from aiohttp.test_utils import TestClient
@@ -22,7 +23,7 @@ from supernote.server.db.models.note_processing import (
 )
 from supernote.server.db.models.user import UserDO
 from supernote.server.db.session import DatabaseSessionManager
-from supernote.server.keys import BLOB_STORAGE_KEY, FILE_SERVICE_KEY
+from supernote.server.keys import BLOB_STORAGE_KEY, FILE_SERVICE_KEY, USER_SERVICE_KEY
 from tests.server.components.note_metadata.test_epub import make_epub
 
 HEADING_NOTE_PATH = (
@@ -229,19 +230,15 @@ async def _seed_file(
         await session.commit()
 
 
-async def test_extended_epub_metadata(
+async def test_extended_epub_metadata_returns_book_metadata_and_caches(
     client: TestClient,
     session_manager: DatabaseSessionManager,
     test_user_id: int,
     auth_headers: dict[str, str],
 ) -> None:
-    """Verify POST /api/extended/file/epub/metadata returns book metadata and rejects bad input."""
+    """Verify POST /api/extended/file/epub/metadata returns book metadata and serves cached repeats."""
     book = make_epub(nav=False)
     await _seed_file(client, session_manager, test_user_id, 9301, "Book.epub", book)
-    await _seed_file(client, session_manager, test_user_id, 9302, "Book.note", book)
-    await _seed_file(
-        client, session_manager, test_user_id, 9303, "Bad.epub", b"not a zip"
-    )
 
     resp = await client.post(
         "/api/extended/file/epub/metadata",
@@ -276,26 +273,112 @@ async def test_extended_epub_metadata(
     resp = await client.post(
         "/api/extended/file/epub/metadata", json={"fileId": 9301}, headers=auth_headers
     )
+    assert resp.status == 200
     assert await resp.json() == body
 
-    for file_id, status in ((9302, 400), (9303, 400), (9399, 404)):
-        resp = await client.post(
-            "/api/extended/file/epub/metadata",
-            json={"fileId": file_id},
-            headers=auth_headers,
+
+@pytest.mark.parametrize(
+    ("file_name", "content", "payload", "expected_status"),
+    [
+        ("Book.note", make_epub(nav=False), {"fileId": 9302}, 400),
+        ("Bad.epub", b"not a zip", {"fileId": 9303}, 400),
+        (None, None, {"fileId": 9399}, 404),
+        (None, None, {}, 400),
+    ],
+)
+async def test_extended_epub_metadata_rejects_invalid_requests(
+    client: TestClient,
+    session_manager: DatabaseSessionManager,
+    test_user_id: int,
+    auth_headers: dict[str, str],
+    file_name: str | None,
+    content: bytes | None,
+    payload: dict[str, object],
+    expected_status: int,
+) -> None:
+    """Verify POST /api/extended/file/epub/metadata rejects non-EPUB, corrupt, missing, or malformed input."""
+    if file_name is not None and content is not None:
+        file_id = int(str(payload["fileId"]))
+        await _seed_file(
+            client, session_manager, test_user_id, file_id, file_name, content
         )
-        assert resp.status == status
 
     resp = await client.post(
-        "/api/extended/file/epub/metadata", json={}, headers=auth_headers
+        "/api/extended/file/epub/metadata", json=payload, headers=auth_headers
     )
-    assert resp.status == 400
+    assert resp.status == expected_status
+
+
+async def test_extended_epub_metadata_isolates_other_users_files(
+    client: TestClient,
+    session_manager: DatabaseSessionManager,
+    test_user_id: int,
+    auth_headers: dict[str, str],
+) -> None:
+    """Verify another user's EPUB returns 404 rather than leaking metadata."""
+    other_user_id = test_user_id + 1000
+    await _seed_file(
+        client,
+        session_manager,
+        other_user_id,
+        9304,
+        "Private.epub",
+        make_epub(nav=True),
+    )
+
+    resp = await client.post(
+        "/api/extended/file/epub/metadata", json={"fileId": 9304}, headers=auth_headers
+    )
+    assert resp.status == 404
+
+
+async def test_extended_epub_metadata_returns_404_when_blob_missing(
+    client: TestClient,
+    session_manager: DatabaseSessionManager,
+    test_user_id: int,
+    auth_headers: dict[str, str],
+) -> None:
+    """Verify a missing EPUB blob on disk returns 404 instead of 500."""
+    assert client.app is not None
+    await _seed_file(
+        client, session_manager, test_user_id, 9305, "Missing.epub", make_epub(nav=True)
+    )
+    await client.app[BLOB_STORAGE_KEY].delete(
+        USER_DATA_BUCKET, "note_metadata_http_9305"
+    )
+
+    resp = await client.post(
+        "/api/extended/file/epub/metadata", json={"fileId": 9305}, headers=auth_headers
+    )
+    assert resp.status == 404
+
+
+async def test_extended_epub_metadata_returns_404_when_user_not_found(
+    client: TestClient,
+    auth_headers: dict[str, str],
+) -> None:
+    """Verify a missing user lookup returns 404 instead of 500."""
+    assert client.app is not None
+
+    async def missing_user(*_args: object) -> int:
+        raise ValueError("User not found")
+
+    with patch.object(client.app[USER_SERVICE_KEY], "get_user_id", missing_user):
+        resp = await client.post(
+            "/api/extended/file/epub/metadata",
+            json={"fileId": 9301},
+            headers=auth_headers,
+        )
+    assert resp.status == 404
+    assert await resp.json() == {
+        "success": False,
+        "errorMsg": "User not found",
+    }
 
 
 async def test_extended_epub_metadata_unexpected_error_returns_500(
     client: TestClient,
     auth_headers: dict[str, str],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Verify unexpected EPUB metadata failures are reported as a 500 error response."""
     assert client.app is not None
@@ -303,10 +386,10 @@ async def test_extended_epub_metadata_unexpected_error_returns_500(
     async def boom(*_args: object) -> None:
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(
-        client.app[NOTE_METADATA_SERVICE_KEY], "get_epub_metadata", boom
-    )
-    resp = await client.post(
-        "/api/extended/file/epub/metadata", json={"fileId": 1}, headers=auth_headers
-    )
+    with patch.object(client.app[NOTE_METADATA_SERVICE_KEY], "get_epub_metadata", boom):
+        resp = await client.post(
+            "/api/extended/file/epub/metadata",
+            json={"fileId": 1},
+            headers=auth_headers,
+        )
     assert resp.status == 500

@@ -111,6 +111,11 @@ async def handle_extended_epub_metadata(request: web.Request) -> web.Response:
     metadata_service: NoteMetadataService = request.app[NOTE_METADATA_SERVICE_KEY]
     try:
         user_id = await user_service.get_user_id(request[REQUEST_USER_KEY])
+    except ValueError:
+        return web.json_response(
+            create_error_response("User not found").to_dict(), status=404
+        )
+    try:
         metadata_vo = await metadata_service.get_epub_metadata(user_id, req_dto.file_id)
     except SupernoteError as err:
         return err.to_response()
