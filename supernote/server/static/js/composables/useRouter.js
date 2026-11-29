@@ -7,8 +7,7 @@
  * - `#/recycle`
  * - `#/digests`
  * - `#/tasks`
- * - `#/settings`
- * - `#/system`
+ * - `#/settings/activity`, `#/settings/access`, `#/settings/system` (aliases: `#/settings`, `#/system`)
  * - `#/login?return_to=...` (OAuth 2.1 `/login-bridge` consent handoff)
  *
  * Pure URL helpers (`parseUrlHash`, `buildUrlHash`, `buildCrumbsFromPathInfo`,
@@ -22,6 +21,22 @@ import { getFileExtension } from '../utils/format.js';
 import { parseOAuthBridgeReturnTo } from '../utils/oauth.js';
 
 const SYSTEM_ROOT_UPPER = new Set(['EXPORT', 'INBOX', 'SCREENSHOT']);
+
+/**
+ * @typedef {'activity' | 'access' | 'system'} SettingsSection
+ */
+
+/**
+ * Normalize a settings modal section name, defaulting to `'activity'`.
+ * @param {string | null | undefined} section
+ * @returns {SettingsSection}
+ */
+function normalizeSettingsSection(section) {
+    if (section === 'access' || section === 'system' || section === 'activity') {
+        return section;
+    }
+    return 'activity';
+}
 
 /**
  * @param {string} name
@@ -88,7 +103,13 @@ export function parseUrlHash(hashString) {
     const parts = pathPart.split('/').filter(Boolean);
 
     if (parts[0] === 'system') {
-        return { tab: 'system', view: 'grid', dirId: '0', showSystem: true };
+        return {
+            tab: 'system',
+            settingsSection: 'system',
+            view: 'grid',
+            dirId: '0',
+            showSystem: true,
+        };
     }
     if (parts[0] === 'digests') {
         return { tab: 'digests', view: 'grid', dirId: '0', showSystem: false };
@@ -112,7 +133,13 @@ export function parseUrlHash(hashString) {
         return { tab: 'files', view: 'timeline', dirId: '0', showSystem: false };
     }
     if (parts[0] === 'settings') {
-        return { tab: 'settings', view: 'grid', dirId: '0', showSystem: false };
+        return {
+            tab: 'settings',
+            settingsSection: normalizeSettingsSection(parts[1]),
+            view: 'grid',
+            dirId: '0',
+            showSystem: false,
+        };
     }
     if (parts[0] === 'file' && parts[1]) {
         return {
@@ -134,7 +161,7 @@ export function parseUrlHash(hashString) {
  * @param {string | number | null} dirId
  * @param {string} viewState
  * @param {{ id?: string | number } | null} fileObj
- * @param {boolean | 'settings' | 'system'} [showSystem=false]
+ * @param {boolean | 'settings' | SettingsSection} [showSystem=false]
  * @param {number | null} [pageIndex=null]
  * @param {string} [wikiSlug='']
  * @returns {string}
@@ -148,11 +175,14 @@ export function buildUrlHash(
     pageIndex = null,
     wikiSlug = '',
 ) {
+    if (showSystem === 'activity' || showSystem === 'access' || showSystem === 'system') {
+        return `#/settings/${showSystem}`;
+    }
     if (showSystem === 'settings' || tab === 'settings') {
-        return '#/settings';
+        return '#/settings/activity';
     }
     if (showSystem || tab === 'system') {
-        return '#/system';
+        return '#/settings/system';
     }
     if (tab === 'digests') {
         return '#/digests';
@@ -215,8 +245,8 @@ export function useRouter({
     /** @type {import('vue').Ref<BreadcrumbItem[]>} */
     const breadcrumbs = ref([{ id: '0', name: 'Cloud' }]);
     const showSystemPanel = ref(false);
-    /** @type {import('vue').Ref<'access' | 'system'>} */
-    const settingsModalTab = ref('access');
+    /** @type {import('vue').Ref<SettingsSection>} */
+    const settingsModalTab = ref('activity');
     /** @type {import('vue').Ref<OAuthBridgeRequest | null>} */
     const pendingOAuthRequest = ref(null);
 
@@ -245,7 +275,7 @@ export function useRouter({
         resetViewerSelection();
         breadcrumbs.value = [{ id: '0', name: 'Cloud' }];
         showSystemPanel.value = false;
-        settingsModalTab.value = 'access';
+        settingsModalTab.value = 'activity';
     }
 
     /**
@@ -278,11 +308,7 @@ export function useRouter({
 
     function updateUrl(replace = false) {
         if (!isLoggedIn.value || pendingOAuthRequest.value) return;
-        const modalRoute = showSystemPanel.value
-            ? settingsModalTab.value === 'access'
-                ? 'settings'
-                : 'system'
-            : false;
+        const modalRoute = showSystemPanel.value ? settingsModalTab.value : false;
         const targetHash = buildUrlHash(
             activeTab.value,
             currentDirectoryId.value,
@@ -306,10 +332,10 @@ export function useRouter({
     /**
      * @param {boolean} isInitial
      * @param {number} seq
-     * @param {'access' | 'system'} [section='system']
+     * @param {SettingsSection} [section='system']
      */
     async function restoreSystemView(isInitial, seq, section = 'system') {
-        settingsModalTab.value = section;
+        settingsModalTab.value = normalizeSettingsSection(section);
         showSystemPanel.value = true;
         resetViewerSelection();
         if (activeTab.value === 'system' || activeTab.value === 'settings') {
@@ -483,7 +509,11 @@ export function useRouter({
             return;
         }
         if (parsed.tab === 'settings') {
-            await restoreSystemView(isInitial, seq, 'access');
+            await restoreSystemView(
+                isInitial,
+                seq,
+                normalizeSettingsSection(parsed.settingsSection),
+            );
             return;
         }
         showSystemPanel.value = false;
@@ -630,10 +660,10 @@ export function useRouter({
     }
 
     /**
-     * @param {'access' | 'system'} [section='access']
+     * @param {SettingsSection} [section='activity']
      */
-    function openSettingsPanel(section = 'access') {
-        settingsModalTab.value = section === 'system' ? 'system' : 'access';
+    function openSettingsPanel(section = 'activity') {
+        settingsModalTab.value = normalizeSettingsSection(section);
         systemOpenedFromHistory = true;
         showSystemPanel.value = true;
         updateUrl();
@@ -644,10 +674,10 @@ export function useRouter({
     }
 
     /**
-     * @param {'access' | 'system'} section
+     * @param {SettingsSection} section
      */
     function setSettingsModalTab(section) {
-        const nextSection = section === 'system' ? 'system' : 'access';
+        const nextSection = normalizeSettingsSection(section);
         if (settingsModalTab.value === nextSection && showSystemPanel.value) return;
         settingsModalTab.value = nextSection;
         showSystemPanel.value = true;

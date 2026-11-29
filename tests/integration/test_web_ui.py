@@ -347,14 +347,9 @@ async def test_web_ui_desktop_and_mobile_smoke(
             await page.keyboard.press("Escape")
             await ics_dialog.wait_for(state="hidden")
 
-            # Unified Settings & System modal (#/settings and #/system tabs) + global search modal
+            # Unified Settings modal (#/settings/activity, #/settings/access, #/settings/system) + global search modal
             await page.get_by_role("button", name="Settings").click()
-            assert page.url.endswith("#/settings")
-            await page.get_by_role("button", name="System & Queue").click()
-            assert page.url.endswith("#/system")
-            await page.get_by_role("heading", name="Server Components").wait_for(
-                state="visible"
-            )
+            assert page.url.endswith("#/settings/activity")
             await page.get_by_role("heading", name="Recent Notebook Activity").wait_for(
                 state="visible"
             )
@@ -363,6 +358,11 @@ async def test_web_ui_desktop_and_mobile_smoke(
             )
             await page.get_by_role("button", name="Stage Log").click()
             await page.get_by_text("Page Hash").first.wait_for(state="visible")
+            await page.get_by_role("button", name="System").click()
+            assert page.url.endswith("#/settings/system")
+            await page.get_by_role("heading", name="Server Components").wait_for(
+                state="visible"
+            )
             await page.keyboard.press("Escape")
 
             await page.get_by_role("button", name="Global Search").click()
@@ -449,7 +449,9 @@ async def test_web_ui_settings_manages_clients_and_api_keys(
             page = await context.new_page()
             await page.goto(f"{base_url}/#/files", wait_until="networkidle")
             await page.get_by_role("button", name="Settings").click()
-            assert page.url.endswith("#/settings")
+            assert page.url.endswith("#/settings/activity")
+            await page.get_by_role("button", name="Access").click()
+            assert page.url.endswith("#/settings/access")
 
             await page.get_by_text("client.example.com").wait_for(state="visible")
             await page.get_by_text("No API keys.").wait_for(state="visible")
@@ -1132,12 +1134,14 @@ async def test_web_ui_minimal_components_disabled(
             await page.get_by_text("Minimal_Test.note", exact=True).wait_for()
             await page.keyboard.press("Escape")
 
-            # 4. System panel shows DISABLED queue banner and hides AI/activity sections.
-            await page.goto(f"{base_url}/#/system")
+            # 4. Activity tab shows DISABLED queue banner and hides activity; System tab shows Storage Usage and hides AI.
+            await page.goto(f"{base_url}/#/settings/activity")
             await page.get_by_text("Background processing is disabled").wait_for()
+            assert await page.get_by_text("Recent Notebook Activity").count() == 0
+
+            await page.goto(f"{base_url}/#/system")
             await page.get_by_text("Storage Usage").wait_for()
             assert await page.get_by_text("AI Processing Pipeline").count() == 0
-            assert await page.get_by_text("Recent Notebook Activity").count() == 0
 
             await context.close()
         finally:
