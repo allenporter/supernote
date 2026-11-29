@@ -219,9 +219,13 @@ async def test_web_ui_desktop_and_mobile_smoke(
             assert "page=2" in page.url
 
             await page.get_by_role("button", name="Summaries").click()
-            await page.get_by_text("Notebook Summaries").wait_for(state="visible")
             summary_prose = page.locator("[data-summary-card] .markdown-prose").first
             await summary_prose.wait_for(state="visible")
+
+            await page.locator("[data-viewer-info-trigger]").click()
+            await page.locator("[data-viewer-info-popover]").wait_for(state="visible")
+            await page.keyboard.press("Escape")
+            await page.locator("[data-viewer-info-popover]").wait_for(state="hidden")
             md_checks = await summary_prose.evaluate(
                 """(el) => ({
                     h2: el.querySelector('h2')?.textContent?.trim() || '',

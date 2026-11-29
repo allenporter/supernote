@@ -27,7 +27,9 @@ import {
     resolveFileCategory,
     resolveFileExt,
 } from '../../supernote/server/static/js/components/viewer/noteMeta.js';
+import ViewerOutlineList from '../../supernote/server/static/js/components/viewer/ViewerOutlineList.js';
 import ViewerSidePanel from '../../supernote/server/static/js/components/viewer/ViewerSidePanel.js';
+import ViewerToolbar from '../../supernote/server/static/js/components/viewer/ViewerToolbar.js';
 import {
     loadServerFeatures,
     resetServerFeatures,
@@ -361,6 +363,55 @@ test('ViewerSidePanel.js: explains transcript gaps by disabled component, OCR se
         } finally {
             panel.unmount();
         }
+    }
+});
+
+test('ViewerToolbar.js: strips .note suffix for notebooks and tracks info details', async () => {
+    const noteToolbar = await mountComposable(() =>
+        ViewerToolbar.setup({
+            file: { id: '1', name: 'Architecture_Headings.note', size: 2048 },
+            fileCategory: 'note',
+            equipment: 'N5',
+            aiModel: 'gemini-3.5-flash-lite',
+            pageCount: 3,
+        }),
+    );
+    try {
+        assert.equal(noteToolbar.result.displayTitle.value, 'Architecture_Headings');
+        assert.equal(noteToolbar.result.hasInfoDetails.value, true);
+    } finally {
+        noteToolbar.unmount();
+    }
+
+    const pdfToolbar = await mountComposable(() =>
+        ViewerToolbar.setup({
+            file: { id: '2', name: 'Spec.pdf', size: 4096 },
+            fileCategory: 'pdf',
+            pageCount: 0,
+        }),
+    );
+    try {
+        assert.equal(pdfToolbar.result.displayTitle.value, 'Spec.pdf');
+        assert.equal(pdfToolbar.result.hasInfoDetails.value, true);
+    } finally {
+        pdfToolbar.unmount();
+    }
+});
+
+test('ViewerOutlineList.js: records failed heading crop images', async () => {
+    const outline = await mountComposable(() =>
+        ViewerOutlineList.setup({
+            fileId: '10',
+            items: [],
+            activePageIndex: 0,
+        }),
+    );
+    try {
+        assert.equal(outline.result.failedImages.value.has('0-0-abc'), false);
+        outline.result.markImageFailed('0-0-abc');
+        assert.equal(outline.result.failedImages.value.has('0-0-abc'), true);
+    } finally {
+        outline.unmount();
     }
 });
 
