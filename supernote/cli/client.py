@@ -437,27 +437,22 @@ async def async_cloud_upload_document(
 
 def subcommand_cloud_upload(args: argparse.Namespace) -> None:
     """Handler for cloud-upload subcommand."""
-    fmt: str | None = getattr(args, "format", None)
-    title: str | None = getattr(args, "title", None)
-    author: str | None = getattr(args, "author", None)
-    overwrite: bool = getattr(args, "overwrite", False)
-
-    if fmt is not None or args.local_path == "-":
+    if args.format is not None or args.local_path == "-":
         _run_cloud(
             args,
             async_cloud_upload_document(
                 args.local_path,
                 args.remote_path,
-                format=fmt or "raw",
-                title=title,
-                author=author,
-                overwrite=overwrite,
+                format=args.format or "raw",
+                title=args.title,
+                author=args.author,
+                overwrite=args.overwrite,
                 verbose=args.verbose,
             ),
         )
         return
 
-    if title is not None or author is not None or overwrite:
+    if args.title is not None or args.author is not None or args.overwrite:
         print(
             "Error: --title, --author, and --overwrite require --format "
             "(or '-' for stdin)."

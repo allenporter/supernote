@@ -344,9 +344,9 @@ async def test_async_cloud_ls_error(
 def test_subcommand_cloud_upload_file_not_found(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    args = argparse.Namespace(
-        local_path="nonexistent_file.note", remote_path=None, verbose=False
-    )
+    parser = argparse.ArgumentParser()
+    add_parser(parser.add_subparsers())
+    args = parser.parse_args(["cloud", "upload", "nonexistent_file.note"])
     with pytest.raises(SystemExit) as exc_info:
         subcommand_cloud_upload(args)
     assert exc_info.value.code == 1
