@@ -250,6 +250,21 @@ async def test_web_ui_desktop_and_mobile_smoke(
 
             await page.get_by_role("button", name="Back to files").click()
 
+            # New Document E2E: author Markdown -> convert to EPUB in current folder -> verify in grid
+            await page.get_by_role("button", name="New Document").click()
+            doc_dialog = page.get_by_role("dialog", name="New Document")
+            await doc_dialog.wait_for(state="visible")
+            await doc_dialog.locator("#doc-title-input").fill("Smoke Guide")
+            await doc_dialog.locator("#doc-author-input").fill("QA Bot")
+            await doc_dialog.locator("#doc-content-input").fill(
+                "# Smoke Guide\n\nRendered from the Web UI."
+            )
+            await doc_dialog.get_by_role("button", name="Create EPUB").click()
+            await doc_dialog.wait_for(state="hidden")
+            await page.locator(
+                ".file-card", has_text="Smoke Guide.epub"
+            ).first.wait_for(state="visible")
+
             # Recycle Bin E2E: create folder -> soft-delete -> open #/recycle -> restore -> delete again -> empty
             await page.get_by_role("button", name="New Folder").click()
             await page.get_by_placeholder("Folder name").fill("RecycleSmokeFolder")

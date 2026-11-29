@@ -4,6 +4,10 @@ import { normalizeTitleTranscripts } from '../../supernote/server/static/js/api/
 import { logout, setToken } from '../../supernote/server/static/js/api/http.js';
 import DigestCard from '../../supernote/server/static/js/components/digests/DigestCard.js';
 import { compareItems } from '../../supernote/server/static/js/components/FileBrowserPanel.js';
+import NewDocumentModal, {
+    resolveDefaultDirectoryPath,
+    titleFromFilename,
+} from '../../supernote/server/static/js/components/NewDocumentModal.js';
 import SearchModal from '../../supernote/server/static/js/components/SearchModal.js';
 import SystemPanel from '../../supernote/server/static/js/components/SystemPanel.js';
 import {
@@ -647,5 +651,81 @@ test('DigestCard.js: handwriting preview handles load, error/retry, image error,
     } finally {
         await logout({ reload: false });
         globalThis.fetch = origFetch;
+    }
+});
+
+test('NewDocumentModal.js: derives default path, validates formats, and emits normalized submit payload', async () => {
+    assert.equal(resolveDefaultDirectoryPath([]), '/INBOX');
+    assert.equal(resolveDefaultDirectoryPath([{ id: '0', name: 'Cloud' }]), '/INBOX');
+    assert.equal(
+        resolveDefaultDirectoryPath([
+            { id: '0', name: 'Cloud' },
+            { id: '1', name: 'DOCUMENT' },
+            { id: '2', name: 'Reading' },
+        ]),
+        '/DOCUMENT/Reading',
+    );
+    assert.equal(titleFromFilename('Design_Notes.md'), 'Design_Notes');
+    assert.equal(titleFromFilename('Readme.TXT'), 'Readme');
+
+    /** @type {Array<[string, unknown[]]>} */
+    const emitted = [];
+    const scope = await mountComposable(() =>
+        NewDocumentModal.setup(
+            { defaultDirectoryPath: '/INBOX', isSubmitting: false, errorMessage: null },
+            { emit: (event, ...args) => emitted.push([event, args]) },
+        ),
+    );
+    try {
+        assert.equal(scope.result.format.value, 'epub');
+        assert.equal(scope.result.canSubmit.value, false);
+
+        scope.result.title.value = ' Weekly Brief ';
+        scope.result.author.value = ' Alice ';
+        scope.result.content.value = '# Summary\n\nBody';
+        scope.result.directoryPath.value = 'INBOX';
+        scope.result.overwrite.value = true;
+        assert.equal(scope.result.canSubmit.value, true);
+
+        scope.result.handleSubmit();
+        assert.deepEqual(emitted, [
+            [
+                'submit',
+                [
+                    {
+                        content: '# Summary\n\nBody',
+                        directoryPath: '/INBOX',
+                        format: 'epub',
+                        title: 'Weekly Brief',
+                        author: 'Alice',
+                        overwrite: true,
+                    },
+                ],
+            ],
+        ]);
+
+        // Switching to raw requires fileName instead of title and omits author
+        emitted.length = 0;
+        scope.result.format.value = 'raw';
+        assert.equal(scope.result.canSubmit.value, false);
+        scope.result.fileName.value = 'brief.md';
+        assert.equal(scope.result.canSubmit.value, true);
+        scope.result.handleSubmit();
+        assert.deepEqual(emitted, [
+            [
+                'submit',
+                [
+                    {
+                        content: '# Summary\n\nBody',
+                        directoryPath: '/INBOX',
+                        format: 'raw',
+                        fileName: 'brief.md',
+                        overwrite: true,
+                    },
+                ],
+            ],
+        ]);
+    } finally {
+        scope.unmount();
     }
 });
