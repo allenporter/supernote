@@ -528,7 +528,7 @@ class VirtualFileSystem:
                 ext = f".{parts[1]}"
 
             counter = 1
-            while await self._check_exists(
+            while await self.exists(
                 user_id,
                 new_parent_id,
                 new_name,
@@ -539,7 +539,7 @@ class VirtualFileSystem:
                 counter += 1
                 if counter > 100:
                     raise FileAlreadyExists(f"File already exists: {new_name}")
-        elif await self._check_exists(
+        elif await self.exists(
             user_id,
             new_parent_id,
             new_name,
@@ -579,16 +579,14 @@ class VirtualFileSystem:
                 ext = f".{parts[1]}"
 
             counter = 1
-            while await self._check_exists(
+            while await self.exists(
                 user_id, new_parent_id, new_name, source_node.is_folder
             ):
                 new_name = f"{base_name}({counter}){ext}"
                 counter += 1
                 if counter > 100:
                     raise FileAlreadyExists(f"File already exists: {new_name}")
-        elif await self._check_exists(
-            user_id, new_parent_id, new_name, source_node.is_folder
-        ):
+        elif await self.exists(user_id, new_parent_id, new_name, source_node.is_folder):
             raise FileAlreadyExists(f"File already exists: {new_name}")
 
         now_ms = int(time.time() * 1000)
@@ -765,7 +763,7 @@ class VirtualFileSystem:
         result = await self.db.execute(stmt)
         return list(result.scalars().all())
 
-    async def _check_exists(
+    async def exists(
         self,
         user_id: int,
         parent_id: int,

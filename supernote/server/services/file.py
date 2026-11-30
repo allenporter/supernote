@@ -25,7 +25,6 @@ from supernote.server.constants import (
 )
 from supernote.server.exceptions import (
     AccessDenied,
-    FileAlreadyExists,
     FileError,
     FileNotFound,
     InvalidPath,
@@ -463,15 +462,21 @@ class FileService:
             # Resolve paths by walking up to root (directory_id=0)
             path_parts: list[str] = []
             id_path_parts: list[str] = []
+            visited: set[int] = set()
+            max_depth = 50
 
             curr_id = node_id
-            while curr_id != 0:
+            while curr_id != 0 and curr_id not in visited and len(visited) < max_depth:
+                visited.add(curr_id)
                 node = await vfs.get_node_by_id(user_id, curr_id)
                 if not node:
                     break
-                path_parts.insert(0, node.file_name)
-                id_path_parts.insert(0, str(node.id))
+                path_parts.append(node.file_name)
+                id_path_parts.append(str(node.id))
                 curr_id = node.directory_id
+
+            path_parts.reverse()
+            id_path_parts.reverse()
 
             # Construct paths
             path = "/".join(path_parts).strip()
@@ -565,7 +570,7 @@ class FileService:
         user_id = await self.user_service.get_user_id(user)
         async with self.session_manager.session() as session:
             vfs = VirtualFileSystem(session)
-            existed = await vfs._check_exists(user_id, parent_id, name, "Y")
+            existed = await vfs.exists(user_id, parent_id, name, "Y")
             new_dir = await vfs.create_directory(user_id, parent_id, name)
             full_path = await vfs.get_full_path(user_id, new_dir.id)
             entity = _to_file_entity(new_dir, full_path)
@@ -871,10 +876,6 @@ class FileService:
                 action="rename",
                 not_found_message="Source not found",
             )
-            if await vfs._check_exists(
-                user_id, node.directory_id, new_name, node.is_folder
-            ):
-                raise FileAlreadyExists("File already exists")
 
             original_parent_id = node.directory_id
             original_name = node.file_name
