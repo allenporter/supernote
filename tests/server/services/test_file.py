@@ -1521,3 +1521,22 @@ async def test_delete_items_rejects_mismatched_parent_for_regular_folder(
 
     with pytest.raises(InvalidPath):
         await file_service.delete_items(user, [entity.id], parent_id=0)
+
+
+async def test_delete_items_rejects_nested_folder_named_like_category_container(
+    file_service: FileService,
+    blob_storage: BlobStorage,
+    create_test_user: None,
+    test_users: list[str],
+) -> None:
+    """Only top-level category containers qualify for flattened parent_id=0 deletion."""
+    user = test_users[0]
+    content = b"note inside nested NOTE folder"
+    md5 = hashlib.md5(content).hexdigest()
+    await blob_storage.put(USER_DATA_BUCKET, "nested_cat_blob", content)
+    entity = await file_service.finish_upload(
+        user, "nested.note", "CustomFolder/NOTE", md5, "nested_cat_blob"
+    )
+
+    with pytest.raises(InvalidPath):
+        await file_service.delete_items(user, [entity.id], parent_id=0)

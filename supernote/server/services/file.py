@@ -651,19 +651,16 @@ class FileService:
             )
 
         # Construct response
-        clean_path = path_str.strip("/")
-        full_path = f"{clean_path}/{filename}" if clean_path else filename
+        full_path = _join_path(path_str, filename)
         entity = _to_file_entity(new_file, full_path)
 
-        # Emit domain events (fire and forget)
-        if self.event_bus:
-            await self._publish_file_upsert_events(
-                user_id=user_id,
-                upsert_result=upsert_result,
-                vfs_full_path=canonical_full_path,
-                note_file_path=full_path,
-                defer_note_processing=True,
-            )
+        await self._publish_file_upsert_events(
+            user_id=user_id,
+            upsert_result=upsert_result,
+            vfs_full_path=canonical_full_path,
+            note_file_path=full_path,
+            defer_note_processing=True,
+        )
 
         return entity
 
@@ -747,15 +744,13 @@ class FileService:
 
         full_path = await self.get_full_path_by_node(user_id, new_file.id)
 
-        # Emit domain events (fire and forget)
-        if self.event_bus:
-            await self._publish_file_upsert_events(
-                user_id=user_id,
-                upsert_result=upsert_result,
-                vfs_full_path=full_path,
-                note_file_path=full_path,
-                defer_note_processing=False,
-            )
+        await self._publish_file_upsert_events(
+            user_id=user_id,
+            upsert_result=upsert_result,
+            vfs_full_path=full_path,
+            note_file_path=full_path,
+            defer_note_processing=False,
+        )
 
         return _to_file_entity(new_file, full_path)
 
@@ -820,9 +815,10 @@ class FileService:
         if not self.event_bus:
             return
         node = upsert_result.node
+        events: list[Event] = []
         if upsert_result.was_existing:
             if upsert_result.previous_md5 != node.md5:
-                await self.event_bus.publish(
+                events.append(
                     VfsContentUpdatedEvent(
                         user_id=user_id,
                         item_id=node.id,
@@ -835,20 +831,15 @@ class FileService:
                     )
                 )
         else:
-            await self.event_bus.publish(
-                VfsItemCreatedEvent(
-                    user_id=user_id,
-                    item_id=node.id,
-                    parent_id=node.directory_id,
-                    name=node.file_name,
-                    is_folder=False,
+            events.append(
+                _build_created_event(
+                    user_id,
+                    _to_file_entity(node, vfs_full_path),
                     full_path=vfs_full_path,
-                    size=node.size,
-                    md5=node.md5,
                 )
             )
         if is_processable_filename(node.file_name):
-            await self.event_bus.publish(
+            events.append(
                 NoteUpdatedEvent(
                     file_id=node.id,
                     user_id=user_id,
@@ -856,6 +847,7 @@ class FileService:
                     defer_processing=defer_note_processing,
                 )
             )
+        await self._publish_events(events)
 
     async def _upsert_vfs_file(
         self,
@@ -966,14 +958,16 @@ class FileService:
                     continue
 
                 if node.directory_id != parent_id:
-                    # Special case for flattened Web API: allow parent_id=0 for children of category containers.
+                    # Special case for flattened Web API: allow parent_id=0 for children of top-level category containers.
                     parent_node = (
                         await vfs.get_node_by_id(user_id, node.directory_id)
                         if parent_id == 0
                         else None
                     )
                     if not (
-                        parent_node and parent_node.file_name in CATEGORY_CONTAINERS
+                        parent_node
+                        and parent_node.directory_id == 0
+                        and parent_node.file_name in CATEGORY_CONTAINERS
                     ):
                         raise InvalidPath(
                             f"File {file_id} is not in directory {parent_id}"
@@ -1296,10 +1290,11 @@ class FileService:
         async with self.session_manager.session() as session:
             vfs = VirtualFileSystem(session)
             raw_nodes = await vfs.list_directory(user_id, parent_id)
+            excluded_ids = set(id_list)
             nodes = [
                 n
                 for n in raw_nodes
-                if n.is_folder == BooleanEnum.YES and n.id not in id_list
+                if n.is_folder == BooleanEnum.YES and n.id not in excluded_ids
             ]
             if not nodes:
                 return results
