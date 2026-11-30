@@ -10,6 +10,7 @@ import pytest
 from supernote.models.events import DomainEventType
 from supernote.models.timeline import TimelineDaysRequestDTO, TimelinePagesRequestDTO
 from supernote.notebook.schema import KeywordMetadata
+from supernote.server.components.note_metadata.timeline import PageTimelineProvider
 from supernote.server.components.timeline.service import TimelineService
 from supernote.server.db.models.event_log import UserEventDO
 from supernote.server.db.models.file import UserFileDO
@@ -174,7 +175,7 @@ async def test_list_pages_merges_created_and_edited_and_excludes_inactive_and_bl
     test_user_id: int,
 ) -> None:
     await _seed_timeline_fixture(session_manager, test_user_id)
-    service = TimelineService(session_manager=session_manager)
+    service = TimelineService(providers=(PageTimelineProvider(session_manager),))
 
     result = await service.list_pages(test_user_id, TimelinePagesRequestDTO())
     assert [
@@ -194,7 +195,7 @@ async def test_list_pages_filters_by_date_range_blank_and_starred(
     test_user_id: int,
 ) -> None:
     await _seed_timeline_fixture(session_manager, test_user_id)
-    service = TimelineService(session_manager=session_manager)
+    service = TimelineService(providers=(PageTimelineProvider(session_manager),))
 
     day_with_blank = await service.list_pages(
         test_user_id,
@@ -222,7 +223,7 @@ async def test_list_pages_timezone_bucketing(
     test_user_id: int,
 ) -> None:
     await _seed_timeline_fixture(session_manager, test_user_id)
-    service = TimelineService(session_manager=session_manager)
+    service = TimelineService(providers=(PageTimelineProvider(session_manager),))
 
     # DailyLog p0 created at 2026-03-14 03:00 UTC shifts to 2026-03-13 at UTC-8.
     result = await service.list_pages(
@@ -241,7 +242,7 @@ async def test_list_pages_cursor_pagination(
     test_user_id: int,
 ) -> None:
     await _seed_timeline_fixture(session_manager, test_user_id)
-    service = TimelineService(session_manager=session_manager)
+    service = TimelineService(providers=(PageTimelineProvider(session_manager),))
 
     page1 = await service.list_pages(test_user_id, TimelinePagesRequestDTO(limit=2))
     assert len(page1.items) == 2
@@ -304,7 +305,7 @@ async def test_list_days_chunks_large_edited_pair_sets(
         )
         await session.commit()
 
-    service = TimelineService(session_manager=session_manager)
+    service = TimelineService(providers=(PageTimelineProvider(session_manager),))
     days = await service.list_days(
         test_user_id,
         TimelineDaysRequestDTO(start_date="2026-03-01", end_date="2026-03-31"),
@@ -319,7 +320,7 @@ async def test_list_days_counts_per_day(
     test_user_id: int,
 ) -> None:
     await _seed_timeline_fixture(session_manager, test_user_id)
-    service = TimelineService(session_manager=session_manager)
+    service = TimelineService(providers=(PageTimelineProvider(session_manager),))
 
     days = await service.list_days(
         test_user_id,
@@ -382,7 +383,7 @@ async def test_list_pages_enriches_blurbs_without_duplicating_extracted_dates(
         )
         await session.commit()
 
-    service = TimelineService(session_manager=session_manager)
+    service = TimelineService(providers=(PageTimelineProvider(session_manager),))
 
     pages = await service.list_pages(test_user_id, TimelinePagesRequestDTO())
     assert [
@@ -517,7 +518,7 @@ async def test_monthly_calendar_and_future_log_do_not_repeat_across_extracted_da
         )
         await session.commit()
 
-    service = TimelineService(session_manager=session_manager)
+    service = TimelineService(providers=(PageTimelineProvider(session_manager),))
     pages = await service.list_pages(test_user_id, TimelinePagesRequestDTO())
     assert [
         (i.date, i.file_name, i.page_index, i.sources, i.summary) for i in pages.items
@@ -569,6 +570,6 @@ async def test_list_pages_rejects_invalid_inputs(
     test_user_id: int,
     req: TimelinePagesRequestDTO,
 ) -> None:
-    service = TimelineService(session_manager=session_manager)
+    service = TimelineService(providers=(PageTimelineProvider(session_manager),))
     with pytest.raises(InvalidInputError):
         await service.list_pages(test_user_id, req)
