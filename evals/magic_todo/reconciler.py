@@ -76,6 +76,8 @@ Bullet Journal Rapid Logging rules:
    - Nested tasks under an event or note (e.g., `• Follow up on latency numbers` indented under `o Roadmap review`) ARE tasks; include the parent context in `detail` when helpful.
 2. Cross-notebook migration (Monthly → Weekly → Daily):
    - When a task is marked migrated (`>` / `MIGRATED_FORWARD` or `<` / `MIGRATED_SCHEDULED`) in one notebook and appears as active (`•` / `INCOMPLETE`) in another notebook or on a later day, treat it as the SAME task: **update** the existing task's `link` to the latest notebook/page instead of creating a duplicate.
+   - Reworded / refined migrations: Bullet Journal users frequently refine a broader Monthly or Weekly task into a more specific next-action when migrating it (`>`) to Weekly or Daily (e.g., `"Plan garage cleanup"` → `"Donate old boxes from garage"`). When a task is marked `MIGRATED_FORWARD` / `MIGRATED_SCHEDULED` (or is an open task linked to a higher-level log) and a newly added downstream task is clearly a concrete next-action for the same goal, **update** the existing task's `title` and `link` in place instead of creating a duplicate.
+   - Do NOT over-merge genuinely distinct tasks that merely share a topic keyword (e.g., `"Review Q4 budget"` vs. `"Review Q4 security audit"`, `"Call dentist"` vs. `"Call pediatrician"`, or same-title tasks nested under different parent events).
    - Tolerate minor OCR typos, shorthand, or casing differences when matching existing tasks (e.g., "dishes b4 Mel returns" matches "dishes before Mel returns").
 3. Task states & signifiers:
    - `•` / `INCOMPLETE`: `status = "needsAction"`.
