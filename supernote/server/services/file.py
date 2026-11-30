@@ -9,17 +9,15 @@ onto `supernote.server.events.LocalEventBus` so background processing and Socket
 clients stay synchronized. See `supernote.guides.architecture`.
 """
 
-import asyncio
 import logging
 import time
-import weakref
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from supernote.models.base import BooleanEnum, ErrorCode
+from supernote.models.base import BooleanEnum
 from supernote.server.constants import (
     CATEGORY_CONTAINERS,
     RECYCLE_RETENTION_MS,
@@ -28,36 +26,27 @@ from supernote.server.constants import (
 from supernote.server.exceptions import (
     AccessDenied,
     FileAlreadyExists,
-    FileConflict,
     FileError,
     FileNotFound,
-    HashMismatch,
     InvalidPath,
-    QuotaExceeded,
 )
 
 from ..db.models.file import RecycleFileDO, UserFileDO
-from ..db.models.user import FALLBACK_QUOTA, UNLIMITED_QUOTA
+from ..db.models.user import UNLIMITED_QUOTA
 from ..db.session import DatabaseSessionManager
 from ..events import (
     BlobCleanupEvent,
     Event,
     LocalEventBus,
-    NoteUpdatedEvent,
-    VfsContentUpdatedEvent,
     VfsItemCopiedEvent,
     VfsItemCreatedEvent,
     VfsItemDeletedEvent,
     VfsItemMovedEvent,
     VfsItemPurgedEvent,
 )
-from ..metrics import (
-    NoteUploadSource,
-    init_oss_and_upload_metrics,
-    record_note_upload,
-)
-from ..utils.image import is_processable_filename
+from ..metrics import init_oss_and_upload_metrics
 from .blob import BlobStorage
+from .file_uploads import FileUploadCoordinator
 from .user import UserService
 from .vfs import VirtualFileSystem
 
@@ -251,16 +240,6 @@ class FolderDetail:
     has_subfolders: bool
 
 
-@dataclass
-class _FileUpsertResult:
-    """Result of creating or updating a VFS file node, tracking any superseded blob to clean up."""
-
-    node: UserFileDO
-    superseded_storage_key: str | None = None
-    was_existing: bool = False
-    previous_md5: str | None = None
-
-
 BlobReferenceProvider = Callable[[AsyncSession, set[str]], Awaitable[set[str]]]
 """Async callback returning the subset of candidate `USER_DATA_BUCKET` keys still referenced outside `UserFileDO`.
 
@@ -290,13 +269,25 @@ class FileService:
         self.user_service = user_service
         self.session_manager = session_manager
         self.event_bus = event_bus
-        self.default_user_quota = default_user_quota
-        self._staging_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = (
-            weakref.WeakValueDictionary()
+        self._uploads = FileUploadCoordinator(
+            blob_storage=blob_storage,
+            user_service=user_service,
+            session_manager=session_manager,
+            default_user_quota=default_user_quota,
+            cleanup_blobs=self.cleanup_unreferenced_blobs,
         )
         self._blob_cleanup_subscribed = False
         self._blob_reference_providers: list[BlobReferenceProvider] = []
         init_oss_and_upload_metrics()
+
+    @property
+    def default_user_quota(self) -> int:
+        """Default per-user byte quota when a user has no explicit override."""
+        return self._uploads.default_user_quota
+
+    @default_user_quota.setter
+    def default_user_quota(self, value: int) -> None:
+        self._uploads.default_user_quota = value
 
     def register_blob_reference_provider(
         self, provider: BlobReferenceProvider
@@ -487,86 +478,17 @@ class FileService:
             id_path = "/".join(id_path_parts).strip()
             return PathInfo(path=path, id_path=id_path)
 
-    @staticmethod
-    def _extract_apply_parent_path(path_str: str, filename: str) -> str:
-        """Normalize parent directory path from a device upload-apply path."""
-        clean = path_str.strip("/")
-        if clean == filename:
-            return ""
-        suffix = f"/{filename}"
-        if clean.endswith(suffix):
-            return clean[: -len(suffix)].strip("/")
-        return clean
-
-    def _check_apply_quota_and_disk(
-        self, configured_limit: int, current_used: int, old_size: int, size: int
-    ) -> None:
-        """Validate prospective upload size against configured quota and free disk space."""
-        net_change = size - old_size
-        if (
-            configured_limit > 0
-            and net_change > 0
-            and current_used + net_change > configured_limit
-        ):
-            raise QuotaExceeded("Storage quota exceeded", ErrorCode.QUOTA_EXCEEDED)
-
-        available_disk = self.blob_storage.get_available_bytes()
-        if available_disk is not None and size > available_disk:
-            raise QuotaExceeded(
-                "Insufficient storage space available", ErrorCode.QUOTA_EXCEEDED
-            )
-
-    @staticmethod
-    def _is_commit_over_quota(
-        configured_limit: int, current_used: int, net_change: int
-    ) -> bool:
-        """Check whether committing a staged blob would exceed the configured quota."""
-        return (
-            configured_limit > 0
-            and net_change > 0
-            and current_used + net_change > configured_limit
-        )
-
     async def check_upload_apply_device(
         self, user: str, path_str: str, filename: str, size: int
     ) -> None:
         """Pre-flight quota and disk headroom check before issuing device upload URLs."""
-        if size <= 0:
-            return
-        user_id, configured_limit = await self._resolve_user_quota(user)
-        parent_path = self._extract_apply_parent_path(path_str, filename)
-
-        async with self.session_manager.session() as session:
-            vfs = VirtualFileSystem(session)
-            existing = None
-            if parent_path:
-                parent_dir = await vfs.resolve_path(user_id, parent_path)
-                if parent_dir:
-                    existing = await vfs.get_active_file(
-                        user_id, parent_dir.id, filename
-                    )
-            else:
-                existing = await vfs.get_active_file(user_id, 0, filename)
-            current_used = await vfs.get_total_usage(user_id)
-            old_size = existing.size if existing else 0
-
-        self._check_apply_quota_and_disk(configured_limit, current_used, old_size, size)
+        await self._uploads.check_upload_apply_device(user, path_str, filename, size)
 
     async def check_upload_apply_web(
         self, user: str, directory_id: int, file_name: str, size: int
     ) -> None:
         """Pre-flight quota and disk headroom check before issuing Web upload URLs."""
-        if size <= 0:
-            return
-        user_id, configured_limit = await self._resolve_user_quota(user)
-
-        async with self.session_manager.session() as session:
-            vfs = VirtualFileSystem(session)
-            existing = await vfs.get_active_file(user_id, directory_id, file_name)
-            current_used = await vfs.get_total_usage(user_id)
-            old_size = existing.size if existing else 0
-
-        self._check_apply_quota_and_disk(configured_limit, current_used, old_size, size)
+        await self._uploads.check_upload_apply_web(user, directory_id, file_name, size)
 
     async def finish_upload(
         self,
@@ -577,92 +499,11 @@ class FileService:
         inner_name: str,
     ) -> FileEntity:
         """Finish upload for a specific user."""
-        user_id, configured_limit = await self._resolve_user_quota(user)
-
-        staging_lock = self._staging_locks.setdefault(inner_name, asyncio.Lock())
-        async with staging_lock:
-            # Verify blob and get metadata
-            # We need MD5 to verify integrity
-            try:
-                metadata = await self.blob_storage.get_metadata(
-                    USER_DATA_BUCKET, inner_name, include_md5=True
-                )
-            except FileNotFoundError:
-                raise FileNotFound(f"Blob {inner_name} not found")
-
-            if metadata.content_md5 != content_hash:
-                raise HashMismatch(
-                    f"Hash mismatch: expected {content_hash}, got {metadata.content_md5}"
-                )
-
-            blob_size = metadata.size
-
-            # Create metadata in VFS
-            async with self.session_manager.session() as session:
-                vfs = VirtualFileSystem(session)
-                clean_path = path_str.strip("/")
-                parent_id: int | None = 0 if not clean_path else None
-                existing = None
-                if clean_path:
-                    parent_dir = await vfs.resolve_path(user_id, clean_path)
-                    if parent_dir:
-                        parent_id = parent_dir.id
-                        existing = await vfs.get_active_file(
-                            user_id, parent_id, filename
-                        )
-                else:
-                    existing = await vfs.get_active_file(user_id, 0, filename)
-
-                current_used = await vfs.get_total_usage(user_id)
-                old_size = existing.size if existing else 0
-                net_change = blob_size - old_size
-
-                if self._is_commit_over_quota(
-                    configured_limit, current_used, net_change
-                ):
-                    is_over_quota = True
-                else:
-                    is_over_quota = False
-                    if parent_id is None:
-                        parent_id = await vfs.ensure_directory_path(user_id, clean_path)
-
-                    upsert_result = await self._upsert_vfs_file(
-                        vfs=vfs,
-                        user_id=user_id,
-                        parent_id=parent_id,
-                        name=filename,
-                        size=blob_size,
-                        md5=content_hash,
-                        storage_key=inner_name,
-                    )
-                    new_file = upsert_result.node
-                    canonical_full_path = await vfs.get_full_path(user_id, new_file.id)
-
-            if is_over_quota:
-                await self.cleanup_unreferenced_blobs({inner_name})
-                raise QuotaExceeded("Storage quota exceeded", ErrorCode.QUOTA_EXCEEDED)
-
-        if filename.lower().endswith(".note"):
-            record_note_upload(source=NoteUploadSource.DEVICE_SYNC)
-
-        if upsert_result.superseded_storage_key:
-            await self.cleanup_unreferenced_blobs(
-                {upsert_result.superseded_storage_key}
-            )
-
-        # Construct response
-        full_path = _join_path(path_str, filename)
-        entity = _to_file_entity(new_file, full_path)
-
-        await self._publish_file_upsert_events(
-            user_id=user_id,
-            upsert_result=upsert_result,
-            vfs_full_path=canonical_full_path,
-            note_file_path=full_path,
-            defer_note_processing=True,
+        result = await self._uploads.finish_device_upload(
+            user, filename, path_str, content_hash, inner_name
         )
-
-        return entity
+        await self._publish_events(result.events)
+        return _to_file_entity(result.node, result.full_path)
 
     async def upload_finish_web(
         self,
@@ -681,211 +522,18 @@ class FileService:
         TODO(#444): Add a dedicated upload-source metric label if MCP uploads
         need separate tracking from Web.
         """
-        user_id, configured_limit = await self._resolve_user_quota(user)
-
-        staging_lock = self._staging_locks.setdefault(inner_name, asyncio.Lock())
-        target_lock = self._staging_locks.setdefault(
-            f"vfs:{user_id}:{directory_id}:{file_name}", asyncio.Lock()
+        result = await self._uploads.finish_web_upload(
+            user,
+            directory_id,
+            file_name,
+            md5,
+            inner_name,
+            overwrite=overwrite,
+            expected_existing_md5=expected_existing_md5,
+            expected_file_id=expected_file_id,
         )
-        async with staging_lock, target_lock:
-            # Check/promote blob and verify integrity
-            try:
-                metadata = await self.blob_storage.get_metadata(
-                    USER_DATA_BUCKET, inner_name, include_md5=True
-                )
-            except FileNotFoundError:
-                raise FileNotFound(f"Blob {inner_name} not found")
-
-            if metadata.content_md5 != md5:
-                # Note: The Web API might not expect a HashMismatch error, but it's correct for integrity.
-                # Convert to appropriate error if needed, but HashMismatch is fine for now.
-                raise HashMismatch(
-                    f"Hash mismatch: expected {md5}, got {metadata.content_md5}"
-                )
-
-            blob_size = metadata.size
-
-            # Validate VFS destination invariants and commit node
-            try:
-                async with self.session_manager.session() as session:
-                    vfs = VirtualFileSystem(session)
-                    await self._validate_upload_destination(
-                        vfs=vfs,
-                        user_id=user_id,
-                        directory_id=directory_id,
-                        file_name=file_name,
-                        blob_size=blob_size,
-                        configured_limit=configured_limit,
-                        overwrite=overwrite,
-                        expected_existing_md5=expected_existing_md5,
-                        expected_file_id=expected_file_id,
-                    )
-                    upsert_result = await self._upsert_vfs_file(
-                        vfs=vfs,
-                        user_id=user_id,
-                        parent_id=directory_id,
-                        name=file_name,
-                        size=blob_size,
-                        md5=md5,
-                        storage_key=inner_name,
-                    )
-                    new_file = upsert_result.node
-            except FileError:
-                await self.cleanup_unreferenced_blobs({inner_name})
-                raise
-
-        if file_name.lower().endswith(".note"):
-            record_note_upload(source=NoteUploadSource.WEB)
-
-        if upsert_result.superseded_storage_key:
-            await self.cleanup_unreferenced_blobs(
-                {upsert_result.superseded_storage_key}
-            )
-
-        full_path = await self.get_full_path_by_node(user_id, new_file.id)
-
-        await self._publish_file_upsert_events(
-            user_id=user_id,
-            upsert_result=upsert_result,
-            vfs_full_path=full_path,
-            note_file_path=full_path,
-            defer_note_processing=False,
-        )
-
-        return _to_file_entity(new_file, full_path)
-
-    async def _validate_upload_destination(
-        self,
-        *,
-        vfs: VirtualFileSystem,
-        user_id: int,
-        directory_id: int,
-        file_name: str,
-        blob_size: int,
-        configured_limit: int,
-        overwrite: bool,
-        expected_existing_md5: str | None = None,
-        expected_file_id: int | None = None,
-    ) -> None:
-        """Validate parent folder, name collisions, overwrite policy, optimistic concurrency, and quota before committing."""
-        if directory_id != 0:
-            parent = await vfs.get_node_by_id(user_id, directory_id)
-            if parent is None:
-                raise FileNotFound(f"Directory {directory_id} not found")
-            if parent.is_folder != "Y":
-                raise InvalidPath(f"Target {directory_id} is not a directory")
-
-        if await vfs._check_exists(user_id, directory_id, file_name, "Y"):
-            raise InvalidPath(f"Target path is an existing directory: {file_name}")
-
-        existing = await vfs.get_active_file(user_id, directory_id, file_name)
-        if expected_file_id is not None and (
-            existing is None or existing.id != expected_file_id
-        ):
-            raise FileConflict(
-                f"File {file_name!r} was moved, renamed, or deleted concurrently."
-            )
-        if expected_existing_md5 is not None:
-            if existing is None:
-                raise FileNotFound(f"File not found: {file_name}")
-            if existing.md5 != expected_existing_md5:
-                raise FileConflict(
-                    f"File {file_name!r} was modified concurrently (expected md5 {expected_existing_md5}, found {existing.md5})."
-                )
-        if existing is not None and not overwrite:
-            raise FileAlreadyExists(f"File already exists: {file_name}")
-
-        current_used = await vfs.get_total_usage(user_id)
-        old_size = existing.size if existing else 0
-        if self._is_commit_over_quota(
-            configured_limit, current_used, blob_size - old_size
-        ):
-            raise QuotaExceeded("Storage quota exceeded", ErrorCode.QUOTA_EXCEEDED)
-
-    async def _publish_file_upsert_events(
-        self,
-        *,
-        user_id: int,
-        upsert_result: _FileUpsertResult,
-        vfs_full_path: str,
-        note_file_path: str,
-        defer_note_processing: bool,
-    ) -> None:
-        """Publish VFS create/content-update and note processing events for a committed file upload."""
-        if not self.event_bus:
-            return
-        node = upsert_result.node
-        events: list[Event] = []
-        if upsert_result.was_existing:
-            if upsert_result.previous_md5 != node.md5:
-                events.append(
-                    VfsContentUpdatedEvent(
-                        user_id=user_id,
-                        item_id=node.id,
-                        parent_id=node.directory_id,
-                        name=node.file_name,
-                        full_path=vfs_full_path,
-                        size=node.size,
-                        old_md5=upsert_result.previous_md5,
-                        new_md5=node.md5,
-                    )
-                )
-        else:
-            events.append(
-                _build_created_event(
-                    user_id,
-                    _to_file_entity(node, vfs_full_path),
-                    full_path=vfs_full_path,
-                )
-            )
-        if is_processable_filename(node.file_name):
-            events.append(
-                NoteUpdatedEvent(
-                    file_id=node.id,
-                    user_id=user_id,
-                    file_path=note_file_path,
-                    defer_processing=defer_note_processing,
-                )
-            )
-        await self._publish_events(events)
-
-    async def _upsert_vfs_file(
-        self,
-        vfs: VirtualFileSystem,
-        user_id: int,
-        parent_id: int,
-        name: str,
-        size: int,
-        md5: str,
-        storage_key: str,
-    ) -> _FileUpsertResult:
-        """Create or update a VFS file node and record any superseded artifacts to clean up."""
-        existing = await vfs.get_active_file(user_id, parent_id, name)
-        was_existing = existing is not None
-        old_storage_key: str | None = existing.storage_key if existing else None
-        old_md5: str | None = existing.md5 if existing else None
-
-        new_file = await vfs.create_or_update_file(
-            user_id=user_id,
-            parent_id=parent_id,
-            name=name,
-            size=size,
-            md5=md5,
-            storage_key=storage_key,
-        )
-
-        superseded_storage_key = (
-            old_storage_key
-            if old_storage_key and old_storage_key != storage_key
-            else None
-        )
-
-        return _FileUpsertResult(
-            node=new_file,
-            superseded_storage_key=superseded_storage_key,
-            was_existing=was_existing,
-            previous_md5=old_md5,
-        )
+        await self._publish_events(result.events)
+        return _to_file_entity(result.node, result.full_path)
 
     async def create_directory(self, user: str, path: str) -> FileEntity:
         """Create a directory for a specific user using VFS."""
@@ -1000,32 +648,7 @@ class FileService:
         Returns the user's configured byte cap when set (> 0), or ``used + available_disk``
         when uncapped (falling back to ``FALLBACK_QUOTA`` if backend free space is unknown).
         """
-        user_id, configured_limit = await self._resolve_user_quota(user)
-        if configured_limit > 0:
-            return configured_limit
-
-        available_disk = self.blob_storage.get_available_bytes()
-        if available_disk is None:
-            return FALLBACK_QUOTA
-
-        async with self.session_manager.session() as session:
-            vfs = VirtualFileSystem(session)
-            current_used = await vfs.get_total_usage(user_id)
-        return current_used + max(0, available_disk)
-
-    async def _resolve_user_quota(self, user: str) -> tuple[int, int]:
-        """Resolve user ID and configured byte quota via UserService (0 when uncapped)."""
-        user_do = await self.user_service.get_user_by_email(user)
-        if not user_do:
-            raise ValueError(f"User {user} not found")
-        if user_do.total_capacity:
-            try:
-                parsed = int(user_do.total_capacity)
-                if parsed > 0:
-                    return user_do.id, parsed
-            except (ValueError, TypeError):
-                pass
-        return user_do.id, max(UNLIMITED_QUOTA, self.default_user_quota)
+        return await self._uploads.get_storage_quota(user)
 
     async def is_empty(self, user: str) -> bool:
         """Check if user storage is empty using VFS."""
