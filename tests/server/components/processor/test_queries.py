@@ -8,7 +8,6 @@ from sqlalchemy import select
 
 from supernote.models.base import ProcessingStatus, TaskEntityType, TaskType
 from supernote.server.components.processor.base import (
-    ProcessorModule,
     ProcessorWorkItem,
     TaskGraph,
     TaskScope,
@@ -26,52 +25,12 @@ from supernote.server.db.models.file import UserFileDO
 from supernote.server.db.models.note_processing import NotePageContentDO, SystemTaskDO
 from supernote.server.db.session import DatabaseSessionManager
 from supernote.server.services.file import FileService
-
-
-class _CustomStageModule(ProcessorModule):
-    """Minimal custom processor module for `TaskGraph` resolution and cascade tests."""
-
-    def __init__(
-        self,
-        task_type: str,
-        *,
-        depends_on: tuple[str, ...] = (),
-        scope: TaskScope = TaskScope.FILE,
-    ) -> None:
-        self._task_type = task_type
-        self._depends_on = depends_on
-        self._scope = scope
-
-    @property
-    def name(self) -> str:
-        return f"Custom_{self._task_type}"
-
-    @property
-    def task_type(self) -> str:
-        return self._task_type
-
-    @property
-    def depends_on(self) -> tuple[str, ...]:
-        return self._depends_on
-
-    @property
-    def scope(self) -> TaskScope:
-        return self._scope
-
-    async def process(
-        self,
-        file_id: int,
-        session_manager: DatabaseSessionManager,
-        page_index: int | None = None,
-        page_id: str | None = None,
-        **kwargs: object,
-    ) -> None:
-        return None
+from tests.fixtures.processor import StubProcessorModule
 
 
 def test_resolve_task_type_handles_builtin_custom_and_invalid() -> None:
     """Verify resolve_task_type handles friendly names, custom graph stages, and errors."""
-    graph = TaskGraph.build([_CustomStageModule("CUSTOM_STAGE")])
+    graph = TaskGraph.build([StubProcessorModule("CUSTOM_STAGE")])
 
     assert resolve_task_type(graph, "ocr") == TaskType.OCR_EXTRACTION.value
     assert resolve_task_type(graph, "custom_stage") == "CUSTOM_STAGE"
@@ -301,8 +260,8 @@ async def test_clear_reprocess_targets_validates_entity_type_and_cascades(
     """Verify clear_reprocess_targets rejects non-file tasks, filters images, and cascades."""
     graph = TaskGraph.build(
         [
-            _CustomStageModule(TaskType.PNG_CONVERSION, scope=TaskScope.PAGE),
-            _CustomStageModule(
+            StubProcessorModule(TaskType.PNG_CONVERSION, scope=TaskScope.PAGE),
+            StubProcessorModule(
                 TaskType.OCR_EXTRACTION,
                 depends_on=(TaskType.PNG_CONVERSION,),
                 scope=TaskScope.PAGE,
@@ -422,8 +381,8 @@ async def test_clear_reprocess_targets_single_file_and_missing_target(
     """Verify single-file reprocess respects cascade=False, allows images, and skips missing targets."""
     graph = TaskGraph.build(
         [
-            _CustomStageModule(TaskType.PNG_CONVERSION, scope=TaskScope.PAGE),
-            _CustomStageModule(
+            StubProcessorModule(TaskType.PNG_CONVERSION, scope=TaskScope.PAGE),
+            StubProcessorModule(
                 TaskType.OCR_EXTRACTION,
                 depends_on=(TaskType.PNG_CONVERSION,),
                 scope=TaskScope.PAGE,

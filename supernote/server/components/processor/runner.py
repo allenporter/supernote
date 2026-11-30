@@ -82,14 +82,13 @@ async def _publish_processing_completed(
 ) -> None:
     """Publish `NoteProcessingCompletedEvent` after pipeline stages complete."""
     async with session_manager.session() as session:
-        result = await session.execute(
-            select(UserFileDO).where(
+        user_file_id = await session.scalar(
+            select(UserFileDO.id).where(
                 UserFileDO.id == file_id,
                 UserFileDO.user_id == user_id,
             )
         )
-        user_file = result.scalar_one_or_none()
-        if not isinstance(user_file, UserFileDO):
+        if user_file_id is None:
             return
 
     file_path = await file_service.get_full_path_by_node(user_id, file_id)
@@ -114,14 +113,13 @@ async def _publish_processing_failed(
 ) -> None:
     """Publish `NoteProcessingFailedEvent` when a module fails."""
     async with session_manager.session() as session:
-        result = await session.execute(
-            select(UserFileDO).where(
+        user_file_id = await session.scalar(
+            select(UserFileDO.id).where(
                 UserFileDO.id == file_id,
                 UserFileDO.user_id == user_id,
             )
         )
-        user_file = result.scalar_one_or_none()
-        if not isinstance(user_file, UserFileDO):
+        if user_file_id is None:
             return
         key = f"page_{page_id}" if page_id else "global"
         task_err = await session.scalar(

@@ -18,6 +18,7 @@ from supernote.server.db.session import DatabaseSessionManager
 from supernote.server.metrics import PIPELINE_DURATION_BUCKETS
 from supernote.server.services.file import FileService
 from supernote.server.utils.tasks import get_task
+from tests.fixtures.processor import StubProcessorModule
 
 
 class _StubModule(ProcessorModule):
@@ -196,75 +197,30 @@ async def test_processor_module_failure_and_cancellation_metrics(
     assert await cancel_module.cleanup_file(304, 1, session_manager) is None
 
 
-class _GraphModule(ProcessorModule):
-    def __init__(
-        self,
-        task_type: str,
-        *,
-        scope: TaskScope = TaskScope.FILE,
-        depends_on: tuple[str, ...] = (),
-        enabled: bool = True,
-    ) -> None:
-        self._task_type = task_type
-        self._scope = scope
-        self._depends_on = depends_on
-        self._enabled = enabled
-
-    @property
-    def name(self) -> str:
-        return f"Mod_{self._task_type}"
-
-    @property
-    def task_type(self) -> str:
-        return self._task_type
-
-    @property
-    def scope(self) -> TaskScope:
-        return self._scope
-
-    @property
-    def depends_on(self) -> tuple[str, ...]:
-        return self._depends_on
-
-    @property
-    def enabled(self) -> bool:
-        return self._enabled
-
-    async def process(
-        self,
-        file_id: int,
-        session_manager: DatabaseSessionManager,
-        page_index: int | None = None,
-        page_id: str | None = None,
-        **kwargs: object,
-    ) -> None:
-        return None
-
-
 def test_task_graph_build_order_ancestors_descendants_and_subset() -> None:
     """TaskGraph topologically sorts modules, tracks ancestry, and computes subsets."""
     # Register in reverse/mixed order to verify topological sorting + tie-breaking.
-    summary = _GraphModule(
+    summary = StubProcessorModule(
         TaskType.SUMMARY_GENERATION,
         scope=TaskScope.FILE,
         depends_on=(TaskType.OCR_EXTRACTION,),
     )
-    embedding = _GraphModule(
+    embedding = StubProcessorModule(
         TaskType.EMBEDDING_GENERATION,
         scope=TaskScope.PAGE,
         depends_on=(TaskType.OCR_EXTRACTION,),
     )
-    ocr = _GraphModule(
+    ocr = StubProcessorModule(
         TaskType.OCR_EXTRACTION,
         scope=TaskScope.PAGE,
         depends_on=(TaskType.PNG_CONVERSION,),
     )
-    png = _GraphModule(
+    png = StubProcessorModule(
         TaskType.PNG_CONVERSION,
         scope=TaskScope.PAGE,
         depends_on=(TaskType.PAGE_HASHING,),
     )
-    hashing = _GraphModule(TaskType.PAGE_HASHING, scope=TaskScope.FILE)
+    hashing = StubProcessorModule(TaskType.PAGE_HASHING, scope=TaskScope.FILE)
 
     graph = TaskGraph.build([summary, embedding, ocr, png, hashing])
     assert [m.task_type for m in graph.modules] == [
@@ -288,10 +244,10 @@ def test_task_graph_build_order_ancestors_descendants_and_subset() -> None:
     ]
 
     # Excluding page-dependent FILE tasks drops SUMMARY and any downstream PAGE wave cleanly.
-    w1 = _GraphModule("W1", scope=TaskScope.FILE)
-    w2 = _GraphModule("W2", scope=TaskScope.PAGE, depends_on=("W1",))
-    w3 = _GraphModule("W3", scope=TaskScope.FILE, depends_on=("W2",))
-    w4 = _GraphModule("W4", scope=TaskScope.PAGE, depends_on=("W3",))
+    w1 = StubProcessorModule("W1", scope=TaskScope.FILE)
+    w2 = StubProcessorModule("W2", scope=TaskScope.PAGE, depends_on=("W1",))
+    w3 = StubProcessorModule("W3", scope=TaskScope.FILE, depends_on=("W2",))
+    w4 = StubProcessorModule("W4", scope=TaskScope.PAGE, depends_on=("W3",))
     multi = TaskGraph.build([w1, w2, w3, w4])
     page_only = multi.subset(
         [m.task_type for m in multi.modules],
@@ -303,29 +259,29 @@ def test_task_graph_build_order_ancestors_descendants_and_subset() -> None:
 def test_task_graph_validation_and_effective_enabled() -> None:
     """TaskGraph rejects duplicates, missing deps, and cycles, and propagates disabled upstream."""
     with pytest.raises(DuplicateTaskError):
-        TaskGraph.build([_GraphModule("A"), _GraphModule("A")])
+        TaskGraph.build([StubProcessorModule("A"), StubProcessorModule("A")])
 
     with pytest.raises(MissingTaskDependencyError) as missing_exc:
-        TaskGraph.build([_GraphModule("B", depends_on=("A",))])
+        TaskGraph.build([StubProcessorModule("B", depends_on=("A",))])
     assert missing_exc.value.task_type == "B"
     assert missing_exc.value.dependency == "A"
 
     with pytest.raises(TaskDependencyCycleError):
-        TaskGraph.build([_GraphModule("A", depends_on=("A",))])
+        TaskGraph.build([StubProcessorModule("A", depends_on=("A",))])
 
     with pytest.raises(TaskDependencyCycleError):
         TaskGraph.build(
             [
-                _GraphModule("A", depends_on=("B",)),
-                _GraphModule("B", depends_on=("A",)),
+                StubProcessorModule("A", depends_on=("B",)),
+                StubProcessorModule("B", depends_on=("A",)),
             ]
         )
 
     graph = TaskGraph.build(
         [
-            _GraphModule("A", enabled=True),
-            _GraphModule("B", depends_on=("A",), enabled=False),
-            _GraphModule("C", depends_on=("B",), enabled=True),
+            StubProcessorModule("A", enabled=True),
+            StubProcessorModule("B", depends_on=("A",), enabled=False),
+            StubProcessorModule("C", depends_on=("B",), enabled=True),
         ]
     )
     assert graph.is_effectively_enabled("A") is True
@@ -335,25 +291,10 @@ def test_task_graph_validation_and_effective_enabled() -> None:
 
 def test_task_graph_entity_type_partitioning_and_validation() -> None:
     """TaskGraph partitions modules by entity_type and rejects cross-entity deps or non-file PAGE scope."""
-
-    class _EntityModule(_GraphModule):
-        def __init__(
-            self,
-            task_type: str,
-            *,
-            entity_type: TaskEntityType,
-            scope: TaskScope = TaskScope.FILE,
-            depends_on: tuple[str, ...] = (),
-        ) -> None:
-            super().__init__(task_type, scope=scope, depends_on=depends_on)
-            self._entity_type = entity_type
-
-        @property
-        def entity_type(self) -> TaskEntityType:
-            return self._entity_type
-
-    file_mod = _EntityModule("FILE_STEP", entity_type=TaskEntityType.FILE)
-    summary_mod = _EntityModule("SUMMARY_STEP", entity_type=TaskEntityType.SUMMARY)
+    file_mod = StubProcessorModule("FILE_STEP", entity_type=TaskEntityType.FILE)
+    summary_mod = StubProcessorModule(
+        "SUMMARY_STEP", entity_type=TaskEntityType.SUMMARY
+    )
     graph = TaskGraph.build([file_mod, summary_mod])
     assert [
         m.task_type for m in graph.for_entity_type(TaskEntityType.FILE).modules
@@ -366,7 +307,7 @@ def test_task_graph_entity_type_partitioning_and_validation() -> None:
         TaskGraph.build(
             [
                 file_mod,
-                _EntityModule(
+                StubProcessorModule(
                     "BAD_SUMMARY",
                     entity_type=TaskEntityType.SUMMARY,
                     depends_on=("FILE_STEP",),
@@ -377,7 +318,7 @@ def test_task_graph_entity_type_partitioning_and_validation() -> None:
     with pytest.raises(TaskGraphError, match="only 'file' supports PAGE scope"):
         TaskGraph.build(
             [
-                _EntityModule(
+                StubProcessorModule(
                     "BAD_PAGE",
                     entity_type=TaskEntityType.SUMMARY,
                     scope=TaskScope.PAGE,
@@ -390,31 +331,11 @@ async def test_processor_module_run_persists_non_file_entity_type(
     session_manager: DatabaseSessionManager,
 ) -> None:
     """ProcessorModule.run writes SystemTaskDO checkpoints under the module's entity_type."""
-
-    class _SummaryModule(ProcessorModule):
-        @property
-        def name(self) -> str:
-            return "SummaryTestModule"
-
-        @property
-        def task_type(self) -> str:
-            return "SUMMARY_CUSTOM"
-
-        @property
-        def entity_type(self) -> TaskEntityType:
-            return TaskEntityType.SUMMARY
-
-        async def process(
-            self,
-            file_id: int,
-            session_manager: DatabaseSessionManager,
-            page_index: int | None = None,
-            page_id: str | None = None,
-            **kwargs: object,
-        ) -> None:
-            return None
-
-    mod = _SummaryModule()
+    mod = StubProcessorModule(
+        "SUMMARY_CUSTOM",
+        name="SummaryTestModule",
+        entity_type=TaskEntityType.SUMMARY,
+    )
     assert await mod.run(505, session_manager, user_id=7) is True
     task = await get_task(
         session_manager,
