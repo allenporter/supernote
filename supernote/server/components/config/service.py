@@ -83,6 +83,19 @@ def _strip_secrets(value: Any) -> Any:
     return value
 
 
+def _preserve_omitted_secrets(incoming: Any, existing: Any) -> Any:
+    """Carry over omitted secret fields from ``existing`` when updating nested mappings."""
+    if not isinstance(incoming, Mapping) or not isinstance(existing, Mapping):
+        return incoming
+    merged: dict[str, Any] = {
+        k: _preserve_omitted_secrets(v, existing.get(k)) for k, v in incoming.items()
+    }
+    for secret_key in _SECRET_FIELD_NAMES:
+        if secret_key not in incoming and secret_key in existing:
+            merged[secret_key] = existing[secret_key]
+    return merged
+
+
 class ConfigurationConflictError(SupernoteError):
     """Raised when attempting to dynamically modify a component pinned by `env`/`yaml` or required by an active dependent."""
 
@@ -222,7 +235,7 @@ async def async_resolve_component_configs(
             source=ComponentConfigSource.DEFAULT,
         )
 
-        # Legacy one-off: `oauth` inherits `mcp`'s resolved enabled state when not configured directly.
+    # Legacy one-off: `oauth` inherits `mcp`'s resolved enabled state when not configured directly.
     mcp_entry = resolved.get("mcp")
     oauth_entry = resolved.get("oauth")
     if (
@@ -352,9 +365,12 @@ class ConfigService:
     ) -> dict[str, Any]:
         """Merge ``updates`` onto current config, validate schema/fields, and check dependencies."""
         domain = spec.domain
+        preserved_updates: dict[str, Any] = _preserve_omitted_secrets(
+            updates, current_entry.config
+        )
         merged_config: dict[str, Any] = {
             **current_entry.config,
-            **updates,
+            **preserved_updates,
         }
 
         schema_cls = load_component_config_schema(spec)
@@ -363,7 +379,9 @@ class ConfigService:
                 f for f in fields(schema_cls) if not f.name.startswith("_")
             ]
             allowed_keys = {f.name for f in schema_fields}
-            bool_keys = {f.name for f in schema_fields if "bool" in str(f.type).lower()}
+            bool_keys = {
+                f.name for f in schema_fields if f.type is bool or f.type == "bool"
+            }
         else:
             allowed_keys = {"enabled"}
             bool_keys = {"enabled"}
@@ -440,7 +458,7 @@ class ConfigService:
                 await self._loader.async_reconfigure(
                     self._core,
                     load_component_from_spec(spec),
-                    current_entry.config,
+                    {**current_entry.config, "enabled": was_running},
                 )
             raise InvalidInputError(
                 f"Failed to reconfigure component '{domain}': {err}"

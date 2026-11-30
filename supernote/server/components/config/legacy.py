@@ -50,10 +50,11 @@ def _bridge_ai_provider_configs(
             if server_config.ai.provider_type(name).strip().lower() == domain
         }
         if legacy_entries:
-            domain_cfg["providers"] = {
-                **domain_cfg.get("providers", {}),
-                **legacy_entries,
-            }
+            existing_providers = domain_cfg.get("providers", {})
+            merged_providers = dict(existing_providers)
+            for name, entry in legacy_entries.items():
+                merged_providers[name] = {**merged_providers.get(name, {}), **entry}
+            domain_cfg["providers"] = merged_providers
         configs[domain] = domain_cfg
     configs["ai"].pop("providers", None)
 

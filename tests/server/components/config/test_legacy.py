@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Generator
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -17,8 +19,9 @@ from supernote.server.config import ServerConfig
 
 @pytest.fixture(autouse=True)
 def patch_server_config() -> Generator[None]:
-    """Allow `ServerConfig.load` to execute real YAML and env resolution in legacy config tests."""
-    yield
+    """Allow `ServerConfig.load` to execute real YAML and env resolution in isolated environment."""
+    with patch.dict(os.environ, {}, clear=True):
+        yield
 
 
 def test_build_static_component_configs_bridges_legacy_ai_providers_one_way(
@@ -81,3 +84,27 @@ openai:
     )
     assert static_sources["mcp"] is ComponentConfigSource.YAML
     assert static_sources["openai"] is ComponentConfigSource.YAML
+
+
+def test_env_gemini_api_key_preserves_yaml_provider_base_url(
+    tmp_path: Path,
+) -> None:
+    cfg_path = tmp_path / "config.yaml"
+    cfg_path.write_text(
+        """
+gemini:
+  enabled: true
+  providers:
+    gemini:
+      api_key: yaml-key
+      base_url: https://custom-proxy.example/v1
+"""
+    )
+
+    with patch.dict(os.environ, {"SUPERNOTE_GEMINI_API_KEY": "env-key"}):
+        server_config = ServerConfig.load(config_file=cfg_path)
+
+    static_configs = build_static_component_configs(server_config)
+    gemini_entry = static_configs["gemini"]["providers"]["gemini"]
+    assert gemini_entry["api_key"] == "env-key"
+    assert gemini_entry["base_url"] == "https://custom-proxy.example/v1"

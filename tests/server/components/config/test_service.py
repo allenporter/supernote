@@ -1130,13 +1130,31 @@ async def test_gemini_live_api_key_rotation_and_clearing(
     resolved = (await service.resolve_all())["gemini"].config
     assert GeminiConfig.from_dict(resolved).providers["gemini"].api_key == "sk-new"
 
-    # Omitting `providers` on a partial update preserves `sk-new`.
-    await service.update_component_config("gemini", {"enabled": True})
-    assert (await service.resolve_all())["gemini"].config["providers"]["gemini"][
-        "api_key"
-    ] == "sk-new"
+    # Updating a sibling field (`base_url`) without sending `api_key` preserves `sk-new`.
+    await service.update_component_config(
+        "gemini",
+        {"providers": {"gemini": {"base_url": "https://proxy.example/v1"}}},
+    )
+    with_base_url = (await service.resolve_all())["gemini"].config["providers"][
+        "gemini"
+    ]
+    assert with_base_url["api_key"] == "sk-new"
+    assert with_base_url["base_url"] == "https://proxy.example/v1"
 
-    # Clearing `providers` removes the key cleanly.
+    # Explicitly passing `api_key: None` clears the key instead of preserving it.
+    await service.update_component_config(
+        "gemini",
+        {
+            "providers": {
+                "gemini": {"api_key": None, "base_url": "https://proxy.example/v1"}
+            }
+        },
+    )
+    cleared_key = (await service.resolve_all())["gemini"].config["providers"]["gemini"]
+    assert "api_key" not in cleared_key
+    assert cleared_key["base_url"] == "https://proxy.example/v1"
+
+    # Clearing `providers` removes the entry cleanly.
     await service.update_component_config("gemini", {"providers": {}})
     cleared = (await service.resolve_all())["gemini"].config
     assert GeminiConfig.from_dict(cleared).providers == {}
