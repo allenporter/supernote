@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from supernote.server.components.auth import AuthRegistrar
 from supernote.server.core import ServerCore
-from supernote.server.services.user import API_KEY_PREFIX, SessionState
+from supernote.server.services.user import SessionState
 
 from .grants import OAUTH_GRANT_STORE_KEY, OAuthGrantStore
 
@@ -22,12 +22,8 @@ class OAuthAuthProvider:
         return "oauth"
 
     def matches_token(self, token: str) -> bool:
-        """Match opaque Bearer tokens that are neither `sn_...` API keys nor 3-part JWTs."""
-        return (
-            bool(token)
-            and not token.startswith(API_KEY_PREFIX)
-            and token.count(".") != 2
-        )
+        """Match opaque Bearer tokens (non-empty strings that are not 3-part JWTs)."""
+        return bool(token) and token.count(".") != 2
 
     async def verify_token(self, token: str) -> SessionState | None:
         """Verify an OAuth 2.1 access token via `OAuthGrantStore`."""

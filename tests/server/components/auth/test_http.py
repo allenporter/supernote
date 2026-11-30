@@ -826,3 +826,27 @@ async def test_login_remember_me_ttl_and_revocation(
         "/api/user/query", headers={"x-access-token": long_token}, json={}
     )
     assert after_logout.status == 401
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"pageNo": 0, "pageSize": 20},
+        {"pageNo": -1, "pageSize": 20},
+        {"pageNo": 1, "pageSize": 0},
+        {"pageNo": 1, "pageSize": -1},
+        {"pageNo": 1, "pageSize": 101},
+    ],
+)
+async def test_login_record_rejects_out_of_bounds_pagination(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    payload: dict[str, int],
+) -> None:
+    """Login record query rejects non-positive pageNo/pageSize and oversized pageSize."""
+    resp = await client.post(
+        "/api/user/query/loginRecord",
+        headers=auth_headers,
+        json=payload,
+    )
+    assert resp.status == 400

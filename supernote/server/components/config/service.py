@@ -65,7 +65,7 @@ _COMPONENT_CONFIG_KEY_PREFIX = "component_config:"
 # Components that host the HTTP server, Web UI, Config API itself, or test-only fakes
 # cannot be disabled dynamically via the database/API (only via code, env, or config.yaml).
 _PROTECTED_DYNAMIC_DOMAINS: frozenset[str] = frozenset(
-    {"config", "fake_ai", "http", "web_ui"}
+    {"auth", "config", "fake_ai", "http", "web_ui"}
 )
 _SECRET_FIELD_NAMES: frozenset[str] = frozenset({"api_key", "secret"})
 

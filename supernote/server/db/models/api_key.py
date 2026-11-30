@@ -2,7 +2,7 @@
 
 This module defines `ApiKeyDO`, storing SHA-256 digests (`sha256_hash`), key prefixes (`key_prefix`),
 creation/usage timestamps, and optional expiration dates for user-scoped static API keys (`sn_...`)
-managed by `supernote.server.services.user.UserService`. See `supernote.server.db.models`.
+managed by `supernote.server.components.api_keys.service.ApiKeyService`. See `supernote.server.db.models`.
 """
 
 from sqlalchemy import ForeignKey, Integer, String
