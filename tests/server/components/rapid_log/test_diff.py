@@ -286,6 +286,73 @@ def test_diff_symbol_only_item_does_not_churn() -> None:
     assert diff_rapid_log_text("• ???\n", "• ???\n") == []
 
 
+def test_diff_newly_added_and_removed_parents_emit_nested_children() -> None:
+    text = (
+        "o Wed 14:00 Roadmap review\n"
+        "  - Keep RAM under 160MB\n"
+        "  • Follow up on latency numbers\n"
+    )
+    added = diff_rapid_log_text(None, text)
+    assert [
+        (
+            d.change_type,
+            d.after.kind if d.after else None,
+            d.after.text if d.after else None,
+            d.parent_text,
+        )
+        for d in added
+    ] == [
+        (
+            RapidLogChangeType.ADDED,
+            RapidLogKind.EVENT,
+            "Wed 14:00 Roadmap review",
+            None,
+        ),
+        (
+            RapidLogChangeType.ADDED,
+            RapidLogKind.NOTE,
+            "Keep RAM under 160MB",
+            "Wed 14:00 Roadmap review",
+        ),
+        (
+            RapidLogChangeType.ADDED,
+            RapidLogKind.TASK,
+            "Follow up on latency numbers",
+            "Wed 14:00 Roadmap review",
+        ),
+    ]
+
+    removed = diff_rapid_log_text(text, "")
+    assert [
+        (
+            d.change_type,
+            d.before.kind if d.before else None,
+            d.before.text if d.before else None,
+            d.parent_text,
+        )
+        for d in removed
+    ] == [
+        (
+            RapidLogChangeType.REMOVED,
+            RapidLogKind.EVENT,
+            "Wed 14:00 Roadmap review",
+            None,
+        ),
+        (
+            RapidLogChangeType.REMOVED,
+            RapidLogKind.NOTE,
+            "Keep RAM under 160MB",
+            "Wed 14:00 Roadmap review",
+        ),
+        (
+            RapidLogChangeType.REMOVED,
+            RapidLogKind.TASK,
+            "Follow up on latency numbers",
+            "Wed 14:00 Roadmap review",
+        ),
+    ]
+
+
 def test_diff_duplicate_lines_state_change() -> None:
     diffs = diff_rapid_log_text(
         "• Follow up\n• Follow up\n", "X Follow up\n• Follow up\n"

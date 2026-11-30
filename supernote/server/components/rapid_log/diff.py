@@ -193,6 +193,14 @@ def _diff_level(
                     parent_text=parent_text,
                 )
             )
+            if after_item.children:
+                diffs.extend(
+                    _diff_level(
+                        (),
+                        after_item.children,
+                        parent_text=after_item.text,
+                    )
+                )
             continue
 
         before_item = before[b_idx]
@@ -219,6 +227,14 @@ def _diff_level(
                 parent_text=parent_text,
             )
         )
+        if before_item.children:
+            diffs.extend(
+                _diff_level(
+                    before_item.children,
+                    (),
+                    parent_text=before_item.text,
+                )
+            )
 
     return diffs
 

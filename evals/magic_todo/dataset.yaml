@@ -1,0 +1,185 @@
+---
+name: supernote-magic-todo-bujo-v1
+description: >-
+  Multi-turn Bullet Journal Rapid Logging evaluation spanning Monthly, Weekly,
+  and multi-day Daily notebooks with migrations (>), completions (X), priority
+  stars (*), nested tasks, OCR spelling jitter, cancellations (~~...~~),
+  page deletions, and non-task events/notes.
+
+turns:
+  - name: "Turn 1: Monthly Log (November 2026)"
+    page_updates:
+      - file_id: 1001
+        file_path: "/Note/Monthly_2026_11.note"
+        page_id: "M1"
+        page_index: 0
+        text_content: |-
+          November 2026
+          o 18 Wed Dentist appointment 14:00
+          o 26 Thu Thanksgiving family trip
+          - Focus theme: simplify infrastructure
+          • File Q4 estimated taxes
+          * • Renew passport
+          • Plan Thanksgiving menu
+
+      - file_id: 1004
+        file_path: "/Note/Scratch.note"
+        page_id: "S1"
+        page_index: 0
+        text_content: |-
+          Scratchpad
+          • Old scratch reminder
+          - Random architecture thought
+
+  - name: "Turn 2: Monthly -> Weekly Migration (Week 45)"
+    page_updates:
+      - file_id: 1001
+        file_path: "/Note/Monthly_2026_11.note"
+        page_id: "M1"
+        page_index: 0
+        text_content: |-
+          November 2026
+          o 18 Wed Dentist appointment 14:00
+          o 26 Thu Thanksgiving family trip
+          - Focus theme: simplify infrastructure
+          > File Q4 estimated taxes
+          * • Renew passport
+          > Plan Thanksgiving menu
+
+      - file_id: 1002
+        file_path: "/Note/Weekly_2026_W45.note"
+        page_id: "W1"
+        page_index: 0
+        text_content: |-
+          Week 45: Nov 2 - Nov 8
+          • File Q4 estimated taxes
+          • Plan Thanksgiving menu
+          • Clean garage workbench
+          o Wed 14:00 Quarterly roadmap review
+            - Keep core container RAM under 160MB
+            • Follow up on latency numbers
+
+  - name: "Turn 3: Weekly -> Multi-Day Daily Log (1108 SAT & 1109 SUN)"
+    page_updates:
+      - file_id: 1002
+        file_path: "/Note/Weekly_2026_W45.note"
+        page_id: "W1"
+        page_index: 0
+        text_content: |-
+          Week 45: Nov 2 - Nov 8
+          > File Q4 estimated taxes
+          • Plan Thanksgiving menu
+          • Clean garage workbench
+          o Wed 14:00 Quarterly roadmap review
+            - Keep core container RAM under 160MB
+            • Follow up on latency numbers
+
+      - file_id: 1003
+        file_path: "/Note/Daily_2026_11.note"
+        page_id: "D1"
+        page_index: 0
+        text_content: |-
+          1108 SAT
+          X Build out test dataset
+          > transfer test notes to PC
+          o Mel in SD
+          o Hike w/ the Boys
+
+          1109 SUN
+          • transfer test notes to PC
+          * • File Q4 estimated taxes
+          • dishes b4 Mel returns
+          • ~~Cancel unused staging VM~~
+
+  - name: "Turn 4: Completions, OCR Jitter, Cancellation & Deleted Scratch Page"
+    page_updates:
+      - file_id: 1003
+        file_path: "/Note/Daily_2026_11.note"
+        page_id: "D1"
+        page_index: 0
+        text_content: |-
+          1108 SAT
+          X Build out test dataset
+          > transfer test notes to PC
+          o Mel in SD
+          o Hike w/ the Boys
+
+          1109 SUN
+          • transfer test notes to PC
+          * X File Q4 estimated taxes
+          X dishes before Mel returns
+          • ~~Cancel unused staging VM~~
+
+      - file_id: 1002
+        file_path: "/Note/Weekly_2026_W45.note"
+        page_id: "W1"
+        page_index: 0
+        text_content: |-
+          Week 45: Nov 2 - Nov 8
+          > File Q4 estimated taxes
+          • Plan Thanksgiving menu
+          • ~~Clean garage workbench~~
+          o Wed 14:00 Quarterly roadmap review
+            - Keep core container RAM under 160MB
+            • Follow up on latency numbers
+
+    deleted_pages:
+      - file_id: 1004
+        file_path: "/Note/Scratch.note"
+        page_id: "S1"
+
+expected_tasks:
+  - name: "File Q4 estimated taxes (Monthly -> Weekly -> Daily, starred, completed)"
+    keywords: ["q4", "taxes"]
+    status: "completed"
+    importance: "important"
+    expected_link_path: "/Note/Daily_2026_11.note"
+
+  - name: "Renew passport (Monthly, starred, still open)"
+    keywords: ["renew", "passport"]
+    status: "needsAction"
+    importance: "important"
+    expected_link_path: "/Note/Monthly_2026_11.note"
+
+  - name: "Plan Thanksgiving menu (Monthly -> Weekly, still open)"
+    keywords: ["thanksgiving", "menu"]
+    status: "needsAction"
+    importance: "normal"
+    expected_link_path: "/Note/Weekly_2026_W45.note"
+
+  - name: "Follow up on latency numbers (Nested under Weekly event, open)"
+    keywords: ["latency", "numbers"]
+    status: "needsAction"
+    importance: "normal"
+    expected_link_path: "/Note/Weekly_2026_W45.note"
+
+  - name: "Build out test dataset (Daily SAT, already completed)"
+    keywords: ["test", "dataset"]
+    status: "completed"
+    importance: "normal"
+    expected_link_path: "/Note/Daily_2026_11.note"
+
+  - name: "Transfer test notes to PC (Migrated SAT -> SUN on same page, open)"
+    keywords: ["transfer", "test", "notes"]
+    status: "needsAction"
+    importance: "normal"
+    expected_link_path: "/Note/Daily_2026_11.note"
+
+  - name: "Dishes before Mel returns (Daily SUN, completed with OCR typo fix)"
+    keywords: ["dishes", "mel"]
+    status: "completed"
+    importance: "normal"
+    expected_link_path: "/Note/Daily_2026_11.note"
+
+forbidden_keywords:
+  - "dentist"
+  - "thanksgiving family trip"
+  - "simplify infrastructure"
+  - "quarterly roadmap review"
+  - "ram under 160mb"
+  - "hike"
+  - "mel in sd"
+  - "cancel unused"
+  - "clean garage"
+  - "old scratch reminder"
+  - "random architecture"
