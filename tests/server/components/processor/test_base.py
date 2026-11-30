@@ -18,8 +18,7 @@ from supernote.server.db.session import DatabaseSessionManager
 from supernote.server.metrics import PIPELINE_DURATION_BUCKETS
 from supernote.server.services.file import FileService
 from supernote.server.utils.tasks import get_task
-
-from .stubs import StubProcessorModule
+from tests.fixtures.processor import StubProcessorModule
 
 
 class _StubModule(ProcessorModule):

@@ -19,9 +19,8 @@ from supernote.server.components.processor import (
     TaskScope,
 )
 from supernote.server.core import Component, ComponentLoader, PlatformHost, ServerCore
+from tests.fixtures.processor import StubProcessorModule
 from tests.server.components.conftest import LoadComponents
-
-from .stubs import StubProcessorModule
 
 
 def _custom_stage() -> StubProcessorModule:

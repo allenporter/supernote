@@ -18,8 +18,7 @@ from supernote.server.events import (
     NoteProcessingFailedEvent,
 )
 from supernote.server.services.file import FileService
-
-from .stubs import StubProcessorModule
+from tests.fixtures.processor import StubProcessorModule
 
 
 def test_collect_page_frontier_stops_at_file_barrier() -> None:

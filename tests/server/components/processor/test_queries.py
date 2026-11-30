@@ -25,8 +25,7 @@ from supernote.server.db.models.file import UserFileDO
 from supernote.server.db.models.note_processing import NotePageContentDO, SystemTaskDO
 from supernote.server.db.session import DatabaseSessionManager
 from supernote.server.services.file import FileService
-
-from .stubs import StubProcessorModule
+from tests.fixtures.processor import StubProcessorModule
 
 
 def test_resolve_task_type_handles_builtin_custom_and_invalid() -> None:

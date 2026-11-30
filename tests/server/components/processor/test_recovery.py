@@ -21,8 +21,7 @@ from supernote.server.db.models.file import UserFileDO
 from supernote.server.db.models.note_processing import NotePageContentDO, SystemTaskDO
 from supernote.server.db.session import DatabaseSessionManager
 from supernote.server.services.file import FileService
-
-from .stubs import StubProcessorModule
+from tests.fixtures.processor import StubProcessorModule
 
 
 async def test_find_incomplete_work_items_skips_completed_and_unknown_entity_types(
