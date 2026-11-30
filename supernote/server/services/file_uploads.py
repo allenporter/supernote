@@ -203,6 +203,10 @@ class FileUploadCoordinator:
             if parent_path:
                 parent_dir = await vfs.resolve_path(user_id, parent_path)
                 if parent_dir:
+                    if parent_dir.is_folder != "Y":
+                        raise InvalidPath(
+                            f"Target parent is not a directory: {parent_path}"
+                        )
                     existing = await vfs.get_active_file(
                         user_id, parent_dir.id, filename
                     )
@@ -256,6 +260,21 @@ class FileUploadCoordinator:
         if upsert_result.superseded_storage_key:
             await self._cleanup_blobs({upsert_result.superseded_storage_key})
 
+    async def _resolve_device_target_lock_key(
+        self, user_id: int, clean_path: str, filename: str
+    ) -> str:
+        """Compute the per-target lock key for a device upload, sharing keys with Web uploads when the parent exists."""
+        if not clean_path:
+            return f"vfs:{user_id}:0:{filename}"
+        async with self._session_manager.session() as session:
+            vfs = VirtualFileSystem(session)
+            parent_dir = await vfs.resolve_path(user_id, clean_path)
+            if parent_dir is not None:
+                if parent_dir.is_folder != "Y":
+                    raise InvalidPath(f"Target parent is not a directory: {clean_path}")
+                return f"vfs:{user_id}:{parent_dir.id}:{filename}"
+        return f"vfs-path:{user_id}:{clean_path}/{filename}"
+
     async def finish_device_upload(
         self,
         user: str,
@@ -266,59 +285,82 @@ class FileUploadCoordinator:
     ) -> UploadCommitResult:
         """Commit a staged device upload to VFS, enforcing quota and cleanup."""
         user_id, configured_limit = await self.resolve_user_quota(user)
+        clean_path = path_str.strip("/")
 
         staging_lock = self._staging_locks.setdefault(inner_name, asyncio.Lock())
         async with staging_lock:
             blob_size = await self._verify_staged_blob(inner_name, content_hash)
 
             try:
-                async with self._session_manager.session() as session:
-                    vfs = VirtualFileSystem(session)
-                    clean_path = path_str.strip("/")
-                    parent_id: int | None = 0 if not clean_path else None
-                    existing = None
-                    if clean_path:
-                        parent_dir = await vfs.resolve_path(user_id, clean_path)
-                        if parent_dir:
-                            parent_id = parent_dir.id
-                            existing = await vfs.get_active_file(
-                                user_id, parent_id, filename
+                target_lock_key = await self._resolve_device_target_lock_key(
+                    user_id, clean_path, filename
+                )
+                target_lock = self._staging_locks.setdefault(
+                    target_lock_key, asyncio.Lock()
+                )
+                async with target_lock:
+                    async with self._session_manager.session() as session:
+                        vfs = VirtualFileSystem(session)
+                        parent_id: int | None = 0 if not clean_path else None
+                        existing = None
+                        if clean_path:
+                            parent_dir = await vfs.resolve_path(user_id, clean_path)
+                            if parent_dir:
+                                if parent_dir.is_folder != "Y":
+                                    raise InvalidPath(
+                                        f"Target parent is not a directory: {clean_path}"
+                                    )
+                                parent_id = parent_dir.id
+                                existing = await vfs.get_active_file(
+                                    user_id, parent_id, filename
+                                )
+                        else:
+                            existing = await vfs.get_active_file(user_id, 0, filename)
+
+                        if parent_id is not None and await vfs.exists(
+                            user_id, parent_id, filename, "Y"
+                        ):
+                            raise InvalidPath(
+                                f"Target path is an existing directory: {filename}"
                             )
-                    else:
-                        existing = await vfs.get_active_file(user_id, 0, filename)
 
-                    current_used = await vfs.get_total_usage(user_id)
-                    old_size = existing.size if existing else 0
-                    if is_over_quota(
-                        configured_limit, current_used, blob_size - old_size
-                    ):
-                        raise QuotaExceeded(
-                            "Storage quota exceeded", ErrorCode.QUOTA_EXCEEDED
+                        current_used = await vfs.get_total_usage(user_id)
+                        old_size = existing.size if existing else 0
+                        if is_over_quota(
+                            configured_limit, current_used, blob_size - old_size
+                        ):
+                            raise QuotaExceeded(
+                                "Storage quota exceeded", ErrorCode.QUOTA_EXCEEDED
+                            )
+
+                        if parent_id is None:
+                            parent_id = await vfs.ensure_directory_path(
+                                user_id, clean_path
+                            )
+                            if await vfs.exists(user_id, parent_id, filename, "Y"):
+                                raise InvalidPath(
+                                    f"Target path is an existing directory: {filename}"
+                                )
+
+                        upsert_result = await self._upsert_vfs_file(
+                            vfs=vfs,
+                            user_id=user_id,
+                            parent_id=parent_id,
+                            name=filename,
+                            size=blob_size,
+                            md5=content_hash,
+                            storage_key=inner_name,
                         )
-
-                    if parent_id is None:
-                        parent_id = await vfs.ensure_directory_path(user_id, clean_path)
-
-                    upsert_result = await self._upsert_vfs_file(
-                        vfs=vfs,
-                        user_id=user_id,
-                        parent_id=parent_id,
-                        name=filename,
-                        size=blob_size,
-                        md5=content_hash,
-                        storage_key=inner_name,
-                    )
-                    canonical_full_path = await vfs.get_full_path(
-                        user_id, upsert_result.node.id
-                    )
-            except QuotaExceeded:
+                        canonical_full_path = await vfs.get_full_path(
+                            user_id, upsert_result.node.id
+                        )
+            except FileError:
                 await self._cleanup_blobs({inner_name})
                 raise
 
         await self._finalize_upload(
             filename, NoteUploadSource.DEVICE_SYNC, upsert_result
         )
-        clean_path = path_str.strip("/")
         full_path = f"{clean_path}/{filename}" if clean_path else filename
         events = build_file_upsert_events(
             user_id=user_id,
@@ -414,7 +456,7 @@ class FileUploadCoordinator:
             if parent.is_folder != "Y":
                 raise InvalidPath(f"Target {directory_id} is not a directory")
 
-        if await vfs._check_exists(user_id, directory_id, file_name, "Y"):
+        if await vfs.exists(user_id, directory_id, file_name, "Y"):
             raise InvalidPath(f"Target path is an existing directory: {file_name}")
 
         existing = await vfs.get_active_file(user_id, directory_id, file_name)

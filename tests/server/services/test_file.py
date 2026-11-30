@@ -28,6 +28,7 @@ from supernote.server.events import (
     VfsItemPurgedEvent,
 )
 from supernote.server.exceptions import (
+    FileAlreadyExists,
     FileConflict,
     FileNotFound,
     HashMismatch,
@@ -36,7 +37,7 @@ from supernote.server.exceptions import (
 )
 from supernote.server.metrics import NoteUploadSource
 from supernote.server.services.blob import BlobStorage
-from supernote.server.services.file import FileService
+from supernote.server.services.file import FileService, PathInfo
 from supernote.server.services.user import UserService
 from supernote.server.services.vfs import VirtualFileSystem
 
@@ -1540,3 +1541,106 @@ async def test_delete_items_rejects_nested_folder_named_like_category_container(
 
     with pytest.raises(InvalidPath):
         await file_service.delete_items(user, [entity.id], parent_id=0)
+
+
+async def test_rename_item_to_same_name_is_noop(
+    file_service: FileService,
+    blob_storage: BlobStorage,
+    event_bus: LocalEventBus,
+    create_test_user: None,
+    test_users: list[str],
+) -> None:
+    """Renaming a file to its current name is a no-op and emits no move event."""
+    user = test_users[0]
+    content = b"keep same name"
+    md5 = hashlib.md5(content).hexdigest()
+    await blob_storage.put(USER_DATA_BUCKET, "same_name_blob", content)
+    entity = await file_service.finish_upload(
+        user, "same.note", "", md5, "same_name_blob"
+    )
+
+    moved_events: list[Event] = []
+
+    async def capture(event: Event) -> None:
+        moved_events.append(event)
+
+    event_bus.subscribe(VfsItemMovedEvent, capture)
+
+    await file_service.rename_item(user, entity.id, "same.note")
+    await asyncio.sleep(0.05)
+
+    updated = await file_service.get_file_info_by_id(user, entity.id)
+    assert updated is not None
+    assert updated.name == "same.note"
+    assert moved_events == []
+
+
+async def test_rename_item_colliding_with_sibling_raises(
+    file_service: FileService,
+    blob_storage: BlobStorage,
+    create_test_user: None,
+    test_users: list[str],
+) -> None:
+    """Renaming a file to an existing sibling's name raises FileAlreadyExists."""
+    user = test_users[0]
+    for idx, name in enumerate(("first.note", "second.note")):
+        content = f"content-{idx}".encode()
+        md5 = hashlib.md5(content).hexdigest()
+        key = f"collide_blob_{idx}"
+        await blob_storage.put(USER_DATA_BUCKET, key, content)
+        await file_service.finish_upload(user, name, "", md5, key)
+
+    first = await file_service.get_file_info(user, "first.note")
+    assert first is not None
+    with pytest.raises(FileAlreadyExists):
+        await file_service.rename_item(user, first.id, "second.note")
+
+
+async def test_get_path_info_resolves_nested_path(
+    file_service: FileService,
+    blob_storage: BlobStorage,
+    create_test_user: None,
+    test_users: list[str],
+) -> None:
+    """get_path_info returns slash-separated path and id_path without root ID."""
+    user = test_users[0]
+    folder_a = await file_service.create_directory(user, "Alpha")
+    folder_b = await file_service.create_directory_by_id(user, folder_a.id, "Beta")
+    content = b"nested file"
+    md5 = hashlib.md5(content).hexdigest()
+    await blob_storage.put(USER_DATA_BUCKET, "path_info_blob", content)
+    doc = await file_service.upload_finish_web(
+        user, folder_b.id, "doc.note", md5, "path_info_blob"
+    )
+
+    info = await file_service.get_path_info(user, doc.id)
+    assert info == PathInfo(
+        path="Alpha/Beta/doc.note",
+        id_path=f"{folder_a.id}/{folder_b.id}/{doc.id}",
+    )
+
+
+async def test_get_path_info_guards_against_cycle(
+    file_service: FileService,
+    session_manager: DatabaseSessionManager,
+    create_test_user: None,
+    test_users: list[str],
+) -> None:
+    """get_path_info terminates cleanly if corrupted parent links form a cycle."""
+    user = test_users[0]
+    folder_a = await file_service.create_directory(user, "CycleA")
+    folder_b = await file_service.create_directory_by_id(user, folder_a.id, "CycleB")
+
+    async with session_manager.session() as session:
+        await session.execute(
+            update(UserFileDO)
+            .where(UserFileDO.id == folder_a.id)
+            .values(directory_id=folder_b.id)
+        )
+        await session.commit()
+
+    info = await file_service.get_path_info(user, folder_b.id)
+    assert info == PathInfo(
+        path="CycleA/CycleB",
+        id_path=f"{folder_a.id}/{folder_b.id}",
+    )
