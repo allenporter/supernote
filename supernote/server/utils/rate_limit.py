@@ -1,7 +1,7 @@
 """Fixed-window counter rate limiter backed by `supernote.server.services.coordination.CoordinationService`.
 
 `RateLimiter` enforces per-IP and per-account request thresholds on authentication and
-password reset endpoints in `supernote.server.routes.auth`, raising
+password reset endpoints in `supernote.server.components.auth.http`, raising
 `supernote.server.exceptions.RateLimitExceeded` when a window limit is exceeded.
 """
 

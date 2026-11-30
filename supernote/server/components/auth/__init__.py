@@ -74,7 +74,7 @@ class AuthComponent:
 
     domain = "auth"
     dependencies: tuple[str, ...] = ()
-    platforms: tuple[str, ...] = ()
+    platforms: tuple[str, ...] = ("http",)
     hosted_platforms: tuple[str, ...] = ("auth",)
 
     def __init__(self) -> None:
