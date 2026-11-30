@@ -97,34 +97,29 @@ async def test_files_mcp_upload_utf8_and_list_files(
         assert any(i["path"] == "/INBOX/brief.md" for i in recursive["items"])
 
 
-@pytest.mark.parametrize(
-    "file_name",
-    ["", "   ", " brief.md", "sub/brief.md", ".."],
-)
 async def test_files_mcp_upload_rejects_invalid_inputs(
     client: Any,
     mcp_url: str,
     auth_headers: dict[str, str],
     test_users: list[str],
-    file_name: str,
 ) -> None:
     """Invalid filenames return BAD_REQUEST."""
     file_service = client.app[FILE_SERVICE_KEY]
     await file_service.create_directory(test_users[0], "/INBOX")
 
     async with mcp_session(mcp_url, auth_headers) as session:
-        res = await call_mcp_tool(
-            session,
-            "upload_document",
-            {
-                "directory_path": "/INBOX",
-                "file_name": file_name,
-                "content": "hello",
-            },
-        )
-
-    assert res["success"] is False
-    assert res["errorCode"] == ErrorCode.BAD_REQUEST
+        for file_name in ("", "   ", " brief.md", "sub/brief.md", ".."):
+            res = await call_mcp_tool(
+                session,
+                "upload_document",
+                {
+                    "directory_path": "/INBOX",
+                    "file_name": file_name,
+                    "content": "hello",
+                },
+            )
+            assert res["success"] is False, f"expected failure for {file_name!r}"
+            assert res["errorCode"] == ErrorCode.BAD_REQUEST
 
 
 async def test_files_mcp_upload_enforces_size_limit(
@@ -300,21 +295,23 @@ async def test_files_mcp_create_folder_and_emit_event(
     assert created_events[0].is_folder is True
 
 
-@pytest.mark.parametrize(
-    "bad_path",
-    ["", "   ", "/", "/DOCUMENT//Research", "/DOCUMENT/../etc", "/DOCUMENT/ ."],
-)
 async def test_files_mcp_create_folder_rejects_invalid_paths(
     mcp_url: str,
     auth_headers: dict[str, str],
-    bad_path: str,
 ) -> None:
     """Invalid or root folder paths return BAD_REQUEST."""
     async with mcp_session(mcp_url, auth_headers) as session:
-        res = await call_mcp_tool(session, "create_folder", {"path": bad_path})
-
-    assert res["success"] is False
-    assert res["errorCode"] == ErrorCode.BAD_REQUEST
+        for bad_path in (
+            "",
+            "   ",
+            "/",
+            "/DOCUMENT//Research",
+            "/DOCUMENT/../etc",
+            "/DOCUMENT/ .",
+        ):
+            res = await call_mcp_tool(session, "create_folder", {"path": bad_path})
+            assert res["success"] is False, f"expected failure for {bad_path!r}"
+            assert res["errorCode"] == ErrorCode.BAD_REQUEST
 
 
 async def test_files_mcp_delete_item_soft_deletes_and_protects_system_dirs(
@@ -822,24 +819,22 @@ async def test_files_mcp_append_notebook_pages_missing_returns_not_found(
     assert res["errorCode"] == ErrorCode.NOT_FOUND
 
 
-@pytest.mark.parametrize("bad_id", ["abc", "0", "-1"])
 async def test_files_mcp_append_notebook_pages_rejects_invalid_file_id(
     client: Any,
     mcp_url: str,
     auth_headers: dict[str, str],
-    bad_id: str,
 ) -> None:
     """Non-numeric or non-positive `file_id` returns `ErrorCode.BAD_REQUEST`."""
     _ = client
     async with mcp_session(mcp_url, auth_headers) as session:
-        res = await call_mcp_tool(
-            session,
-            "append_notebook_pages",
-            {"file_id": bad_id, "content": "# Hi\n"},
-        )
-
-    assert res["success"] is False
-    assert res["errorCode"] == ErrorCode.BAD_REQUEST
+        for bad_id in ("abc", "0", "-1"):
+            res = await call_mcp_tool(
+                session,
+                "append_notebook_pages",
+                {"file_id": bad_id, "content": "# Hi\n"},
+            )
+            assert res["success"] is False, f"expected failure for {bad_id!r}"
+            assert res["errorCode"] == ErrorCode.BAD_REQUEST
 
 
 async def test_files_mcp_append_notebook_pages_rejects_non_note_file(

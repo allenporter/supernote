@@ -30,9 +30,9 @@ from tests.server.components.conftest import call_mcp_tool, mcp_session
 
 
 @pytest.fixture
-def mcp_enabled() -> bool:
-    """Enable the embedded MCP Streamable HTTP server for protocol tests."""
-    return True
+def mcp_enabled(request: pytest.FixtureRequest) -> bool:
+    """Enable the embedded MCP Streamable HTTP server only for tests requesting `mcp_url`."""
+    return "mcp_url" in request.fixturenames
 
 
 def _relative_path(upload_url: str) -> str:
