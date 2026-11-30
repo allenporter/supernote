@@ -413,3 +413,172 @@ async def test_get_file_processing_statuses_handles_empty_and_unowned(
         901: ProcessingStatus.PENDING,
         999: ProcessingStatus.NONE,
     }
+
+
+async def test_clear_reprocess_targets_single_file_and_missing_target(
+    session_manager: DatabaseSessionManager,
+    file_service: FileService,
+) -> None:
+    """Verify single-file reprocess respects cascade=False, allows images, and skips missing targets."""
+    graph = TaskGraph.build(
+        [
+            _CustomStageModule(TaskType.PNG_CONVERSION, scope=TaskScope.PAGE),
+            _CustomStageModule(
+                TaskType.OCR_EXTRACTION,
+                depends_on=(TaskType.PNG_CONVERSION,),
+                scope=TaskScope.PAGE,
+            ),
+        ]
+    )
+    now_ms = int(time.time() * 1000)
+    async with session_manager.session() as session:
+        session.add_all(
+            [
+                UserFileDO(
+                    id=850,
+                    user_id=1,
+                    directory_id=0,
+                    file_name="chart.png",
+                    storage_key="k850",
+                    is_active="Y",
+                    is_folder="N",
+                ),
+                SystemTaskDO(
+                    user_id=1,
+                    entity_type=TaskEntityType.FILE.value,
+                    entity_id=850,
+                    task_type=TaskType.PNG_CONVERSION,
+                    key="page_p1",
+                    status=ProcessingStatus.COMPLETED,
+                    update_time=now_ms,
+                ),
+                SystemTaskDO(
+                    user_id=1,
+                    entity_type=TaskEntityType.FILE.value,
+                    entity_id=850,
+                    task_type=TaskType.OCR_EXTRACTION,
+                    key="page_p1",
+                    status=ProcessingStatus.COMPLETED,
+                    update_time=now_ms,
+                ),
+                SystemTaskDO(
+                    user_id=2,
+                    entity_type=TaskEntityType.FILE.value,
+                    entity_id=851,
+                    task_type=TaskType.OCR_EXTRACTION,
+                    key="page_p1",
+                    status=ProcessingStatus.COMPLETED,
+                    update_time=now_ms,
+                ),
+            ]
+        )
+        await session.commit()
+
+    # Missing/inactive file_id must not delete any checkpoints.
+    assert (
+        await clear_reprocess_targets(
+            session_manager, file_service, graph, "ocr", file_id=851
+        )
+        == []
+    )
+    async with session_manager.session() as session:
+        preserved = (
+            (
+                await session.execute(
+                    select(SystemTaskDO).where(SystemTaskDO.entity_id == 851)
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert len(preserved) == 1
+
+    # Single allowed image with cascade=False clears only PNG_CONVERSION.
+    targets = await clear_reprocess_targets(
+        session_manager,
+        file_service,
+        graph,
+        "png",
+        file_id=850,
+        cascade=False,
+        enable_image_processing=True,
+    )
+    assert targets == [(850, 1, "chart.png")]
+    async with session_manager.session() as session:
+        remaining = (
+            (
+                await session.execute(
+                    select(SystemTaskDO.task_type).where(SystemTaskDO.entity_id == 850)
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert remaining == [TaskType.OCR_EXTRACTION]
+
+
+async def test_clear_failed_tasks_single_file_clears_failed_and_global_non_hashing(
+    session_manager: DatabaseSessionManager,
+) -> None:
+    """Verify single-file retry clears failed tasks and non-hashing global checkpoints only."""
+    now_ms = int(time.time() * 1000)
+    async with session_manager.session() as session:
+        session.add_all(
+            [
+                UserFileDO(
+                    id=860,
+                    user_id=1,
+                    directory_id=0,
+                    file_name="retry.note",
+                    storage_key="k860",
+                    is_active="Y",
+                    is_folder="N",
+                ),
+                SystemTaskDO(
+                    user_id=1,
+                    entity_type=TaskEntityType.FILE.value,
+                    entity_id=860,
+                    task_type=TaskType.PAGE_HASHING,
+                    key="global",
+                    status=ProcessingStatus.COMPLETED,
+                    update_time=now_ms,
+                ),
+                SystemTaskDO(
+                    user_id=1,
+                    entity_type=TaskEntityType.FILE.value,
+                    entity_id=860,
+                    task_type=TaskType.SUMMARY_GENERATION,
+                    key="global",
+                    status=ProcessingStatus.COMPLETED,
+                    update_time=now_ms,
+                ),
+                SystemTaskDO(
+                    user_id=1,
+                    entity_type=TaskEntityType.FILE.value,
+                    entity_id=860,
+                    task_type=TaskType.OCR_EXTRACTION,
+                    key="page_p1",
+                    status=ProcessingStatus.FAILED,
+                    update_time=now_ms,
+                ),
+            ]
+        )
+        await session.commit()
+
+    file_ids, non_file = await clear_failed_tasks(
+        session_manager, user_id=1, file_id=860
+    )
+    assert file_ids == [860]
+    assert non_file == []
+
+    async with session_manager.session() as session:
+        remaining = (
+            (
+                await session.execute(
+                    select(SystemTaskDO.task_type).where(SystemTaskDO.entity_id == 860)
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert remaining == [TaskType.PAGE_HASHING]

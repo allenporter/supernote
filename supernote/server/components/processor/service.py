@@ -68,23 +68,8 @@ from supernote.server.utils.image import (
     is_processable_filename,
 )
 
+from . import queries
 from .base import ProcessorModule, ProcessorWorkItem, TaskGraph, TaskScope
-from .queries import (
-    clear_failed_tasks,
-    clear_reprocess_targets,
-)
-from .queries import (
-    get_file_processing_statuses as query_file_processing_statuses,
-)
-from .queries import (
-    list_system_tasks as query_system_tasks,
-)
-from .queries import (
-    list_user_system_task_vos as query_user_system_task_vos,
-)
-from .queries import (
-    resolve_task_type as resolve_graph_task_type,
-)
 from .recovery import (
     find_incomplete_work_items,
     find_missing_file_work_items,
@@ -949,7 +934,7 @@ class ProcessorService:
 
     def resolve_task_type(self, name: str) -> str:
         """Resolve a built-in friendly/raw `TaskType` or registered `TaskGraph` stage name."""
-        return resolve_graph_task_type(self.task_graph, name)
+        return queries.resolve_task_type(self.task_graph, name)
 
     async def reprocess_tasks(
         self,
@@ -959,7 +944,7 @@ class ProcessorService:
         cascade: bool = False,
     ) -> list[int]:
         """Clear matching `SystemTaskDO` checkpoints and re-enqueue active target files."""
-        targets = await clear_reprocess_targets(
+        targets = await queries.clear_reprocess_targets(
             self.session_manager,
             self.file_service,
             self.task_graph,
@@ -987,7 +972,7 @@ class ProcessorService:
         entity_type: TaskEntityType | None = None,
     ) -> list[SystemTaskDO]:
         """List recent system tasks with optional filtering, prioritizing failed and active tasks."""
-        return await query_system_tasks(
+        return await queries.list_system_tasks(
             self.session_manager,
             user_id=user_id,
             limit=limit,
@@ -1003,7 +988,7 @@ class ProcessorService:
         limit: int = 100,
     ) -> tuple[list[SystemTaskVO], list[int]]:
         """Return enriched SystemTaskVOs (with file_name and page_index) and in-flight file IDs for user_id."""
-        return await query_user_system_task_vos(
+        return await queries.list_user_system_task_vos(
             self.session_manager,
             user_id,
             in_flight_file_ids=self._in_flight_file_ids(user_id),
@@ -1016,7 +1001,7 @@ class ProcessorService:
         file_id: int | None = None,
     ) -> list[int]:
         """Clear FAILED SystemTaskDO checkpoints for user_id (or a specific file_id) and re-enqueue."""
-        target_file_ids, non_file_items = await clear_failed_tasks(
+        target_file_ids, non_file_items = await queries.clear_failed_tasks(
             self.session_manager,
             user_id,
             file_id=file_id,
@@ -1035,7 +1020,7 @@ class ProcessorService:
         file_ids: list[int],
     ) -> dict[int, ProcessingStatus]:
         """Return aggregated processing status for each requested file owned by user_id."""
-        return await query_file_processing_statuses(
+        return await queries.get_file_processing_statuses(
             self.session_manager,
             user_id,
             file_ids,
