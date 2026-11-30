@@ -21,7 +21,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from supernote.models.base import BooleanEnum, ErrorCode
 from supernote.server.constants import (
-    CACHE_BUCKET,
     CATEGORY_CONTAINERS,
     RECYCLE_RETENTION_MS,
     USER_DATA_BUCKET,
@@ -36,7 +35,6 @@ from supernote.server.exceptions import (
     InvalidPath,
     QuotaExceeded,
 )
-from supernote.server.utils.paths import get_conversion_pdf_prefix
 
 from ..db.models.file import RecycleFileDO, UserFileDO
 from ..db.models.user import FALLBACK_QUOTA, UNLIMITED_QUOTA
@@ -168,11 +166,10 @@ class FolderDetail:
 
 @dataclass
 class _FileUpsertResult:
-    """Result of creating or updating a VFS file node, tracking any superseded artifacts to clean up."""
+    """Result of creating or updating a VFS file node, tracking any superseded blob to clean up."""
 
     node: UserFileDO
     superseded_storage_key: str | None = None
-    superseded_md5: str | None = None
     was_existing: bool = False
     previous_md5: str | None = None
 
@@ -564,7 +561,10 @@ class FileService:
         if filename.lower().endswith(".note"):
             record_note_upload(source=NoteUploadSource.DEVICE_SYNC)
 
-        await self._cleanup_superseded_artifacts(upsert_result)
+        if upsert_result.superseded_storage_key:
+            await self.cleanup_unreferenced_blobs(
+                {upsert_result.superseded_storage_key}
+            )
 
         # Construct response
         clean_path = path_str.strip("/")
@@ -656,7 +656,10 @@ class FileService:
         if file_name.lower().endswith(".note"):
             record_note_upload(source=NoteUploadSource.WEB)
 
-        await self._cleanup_superseded_artifacts(upsert_result)
+        if upsert_result.superseded_storage_key:
+            await self.cleanup_unreferenced_blobs(
+                {upsert_result.superseded_storage_key}
+            )
 
         full_path = await self.get_full_path_by_node(user_id, new_file.id)
 
@@ -800,43 +803,13 @@ class FileService:
             if old_storage_key and old_storage_key != storage_key
             else None
         )
-        superseded_md5 = old_md5 if old_md5 and old_md5 != md5 else None
 
         return _FileUpsertResult(
             node=new_file,
             superseded_storage_key=superseded_storage_key,
-            superseded_md5=superseded_md5,
             was_existing=was_existing,
             previous_md5=old_md5,
         )
-
-    async def _cleanup_superseded_artifacts(
-        self,
-        result: _FileUpsertResult,
-    ) -> None:
-        """Delete unreferenced superseded primary blob and stale conversion artifacts."""
-        if result.superseded_storage_key:
-            await self.cleanup_unreferenced_blobs({result.superseded_storage_key})
-
-        if result.superseded_md5:
-            await self._delete_conversion_blobs(
-                user_id=result.node.user_id,
-                file_id=result.node.id,
-                file_md5=result.superseded_md5,
-            )
-
-    async def _delete_conversion_blobs(
-        self, user_id: int, file_id: int, file_md5: str
-    ) -> None:
-        """Delete cached on-demand PDF conversion blobs for a specific file MD5."""
-        prefix = get_conversion_pdf_prefix(
-            user_id=user_id, file_id=file_id, file_md5=file_md5
-        )
-        for pdf_key in await self.blob_storage.list_blobs(CACHE_BUCKET, prefix):
-            try:
-                await self.blob_storage.delete(CACHE_BUCKET, pdf_key)
-            except (FileNotFoundError, OSError) as e:
-                logger.warning(f"Failed to delete stale conversion blob {pdf_key}: {e}")
 
     async def create_directory(self, user: str, path: str) -> FileEntity:
         """Create a directory for a specific user using VFS."""
@@ -1455,12 +1428,6 @@ class FileService:
 
         await self.cleanup_unreferenced_blobs(candidate_keys)
 
-        for node in purged_nodes:
-            if node.is_folder == "N" and node.md5:
-                await self._delete_conversion_blobs(
-                    user_id=node.user_id, file_id=node.id, file_md5=node.md5
-                )
-
         if self.event_bus:
             for node in purged_nodes:
                 await self.event_bus.publish(
@@ -1469,6 +1436,7 @@ class FileService:
                         user_id=node.user_id,
                         name=node.file_name,
                         is_folder=node.is_folder == "Y",
+                        md5=node.md5,
                     )
                 )
 

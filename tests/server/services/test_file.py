@@ -11,7 +11,6 @@ from prometheus_client import REGISTRY
 from sqlalchemy import select, update
 
 from supernote.server.constants import (
-    CACHE_BUCKET,
     RECYCLE_RETENTION_MS,
     USER_DATA_BUCKET,
 )
@@ -40,7 +39,6 @@ from supernote.server.services.blob import BlobStorage
 from supernote.server.services.file import FileService
 from supernote.server.services.user import UserService
 from supernote.server.services.vfs import VirtualFileSystem
-from supernote.server.utils.paths import get_conversion_pdf_path
 
 
 @pytest.fixture
@@ -105,6 +103,7 @@ async def test_recycle_bin_lifecycle(
             user_id=test_user_id,
             name="rec_item.note",
             is_folder=False,
+            md5=md5,
         )
     ]
 
@@ -239,6 +238,7 @@ async def test_recycle_bin_opportunistic_retention_cleanup(
             user_id=test_user_id,
             name="expired.note",
             is_folder=False,
+            md5=md5,
         )
     ]
 
@@ -350,72 +350,25 @@ async def test_overwrite_copied_file_preserves_shared_blob(
     assert await blob_storage.exists(USER_DATA_BUCKET, "copy_v3_key") is True
 
 
-async def test_overwrite_file_cleans_up_stale_conversion_blobs(
+async def test_overwrite_same_md5_deletes_superseded_blob(
     file_service: FileService,
     blob_storage: BlobStorage,
-    test_user_id: int,
+    create_test_user: None,
     test_users: list[str],
 ) -> None:
-    """Stale conversions/ PDF blob from the previous file MD5 is cleaned up upon overwrite."""
-    user = test_users[0]
-    content_v1 = b"note content v1"
-    md5_v1 = hashlib.md5(content_v1).hexdigest()
-    await blob_storage.put(USER_DATA_BUCKET, "conv_blob_v1", content_v1)
-
-    entity_v1 = await file_service.finish_upload(
-        user, "converted.note", "/", md5_v1, "conv_blob_v1"
-    )
-
-    pdf_v1 = get_conversion_pdf_path(
-        user_id=test_user_id, file_id=entity_v1.id, file_md5=md5_v1
-    )
-    await blob_storage.put(CACHE_BUCKET, pdf_v1, b"pdf bytes")
-    assert await blob_storage.exists(CACHE_BUCKET, pdf_v1) is True
-    pdf_v1_pages = get_conversion_pdf_path(
-        user_id=test_user_id, file_id=entity_v1.id, file_md5=md5_v1, page_no_list=[1]
-    )
-    await blob_storage.put(CACHE_BUCKET, pdf_v1_pages, b"pdf page bytes")
-
-    # Overwrite with v2 (different MD5)
-    content_v2 = b"note content v2"
-    md5_v2 = hashlib.md5(content_v2).hexdigest()
-    await blob_storage.put(USER_DATA_BUCKET, "conv_blob_v2", content_v2)
-
-    await file_service.finish_upload(
-        user, "converted.note", "/", md5_v2, "conv_blob_v2"
-    )
-
-    assert await blob_storage.exists(CACHE_BUCKET, pdf_v1) is False
-    assert await blob_storage.exists(CACHE_BUCKET, pdf_v1_pages) is False
-
-
-async def test_overwrite_same_md5_deletes_superseded_blob_but_preserves_conversions(
-    file_service: FileService,
-    blob_storage: BlobStorage,
-    test_user_id: int,
-    test_users: list[str],
-) -> None:
-    """Re-uploading a file with identical MD5 deletes old storage_key but keeps valid conversion blobs."""
+    """Re-uploading a file with identical MD5 deletes the superseded storage_key."""
     user = test_users[0]
     content = b"identical note content"
     md5 = hashlib.md5(content).hexdigest()
     await blob_storage.put(USER_DATA_BUCKET, "same_md5_blob_1", content)
 
-    entity = await file_service.finish_upload(
-        user, "same_md5.note", "/", md5, "same_md5_blob_1"
-    )
-
-    pdf_key = get_conversion_pdf_path(
-        user_id=test_user_id, file_id=entity.id, file_md5=md5
-    )
-    await blob_storage.put(CACHE_BUCKET, pdf_key, b"pdf")
+    await file_service.finish_upload(user, "same_md5.note", "/", md5, "same_md5_blob_1")
 
     await blob_storage.put(USER_DATA_BUCKET, "same_md5_blob_2", content)
     await file_service.finish_upload(user, "same_md5.note", "/", md5, "same_md5_blob_2")
 
     assert await blob_storage.exists(USER_DATA_BUCKET, "same_md5_blob_1") is False
     assert await blob_storage.exists(USER_DATA_BUCKET, "same_md5_blob_2") is True
-    assert await blob_storage.exists(CACHE_BUCKET, pdf_key) is True
 
 
 async def test_overwrite_file_with_soft_deleted_copy_in_recycle_preserves_shared_blob(
@@ -450,32 +403,40 @@ async def test_overwrite_file_with_soft_deleted_copy_in_recycle_preserves_shared
     assert await blob_storage.exists(USER_DATA_BUCKET, "shared_recycle_key") is True
 
 
-async def test_purge_recycle_cleans_up_conversion_blobs(
+async def test_purge_recycle_publishes_purged_event_with_md5(
     file_service: FileService,
     blob_storage: BlobStorage,
+    event_bus: LocalEventBus,
+    published_events: list[Event],
     test_user_id: int,
     test_users: list[str],
 ) -> None:
-    """Permanently purging a file from the recycle bin also deletes its cached conversion blobs."""
+    """Permanently purging a file deletes its blob and includes its MD5 on VfsItemPurgedEvent."""
     user = test_users[0]
-    content = b"note with conversions to purge"
+    content = b"note to purge"
     md5 = hashlib.md5(content).hexdigest()
-    await blob_storage.put(USER_DATA_BUCKET, "purge_conv_blob", content)
+    await blob_storage.put(USER_DATA_BUCKET, "purge_md5_blob", content)
 
     entity = await file_service.finish_upload(
-        user, "purge_conv.note", "/", md5, "purge_conv_blob"
+        user, "purge_md5.note", "/", md5, "purge_md5_blob"
     )
-    pdf_key = get_conversion_pdf_path(
-        user_id=test_user_id, file_id=entity.id, file_md5=md5
-    )
-    await blob_storage.put(CACHE_BUCKET, pdf_key, b"pdf")
-
     await file_service.delete_item(user, entity.id)
     recycled = await file_service.list_recycle(user)
-    await file_service.delete_from_recycle(user, [recycled[0].id])
+    published_events.clear()
 
-    assert await blob_storage.exists(USER_DATA_BUCKET, "purge_conv_blob") is False
-    assert await blob_storage.exists(CACHE_BUCKET, pdf_key) is False
+    await file_service.delete_from_recycle(user, [recycled[0].id])
+    await event_bus.wait_idle()
+
+    assert await blob_storage.exists(USER_DATA_BUCKET, "purge_md5_blob") is False
+    purged = [e for e in published_events if isinstance(e, VfsItemPurgedEvent)]
+    assert len(purged) == 1
+    assert purged[0] == VfsItemPurgedEvent(
+        item_id=entity.id,
+        user_id=test_user_id,
+        name="purge_md5.note",
+        is_folder=False,
+        md5=md5,
+    )
 
 
 async def test_query_file_list_and_get_folders_by_ids_resolve_parent_path_once(

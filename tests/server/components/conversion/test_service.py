@@ -1,6 +1,7 @@
 """Unit tests for ConversionService."""
 
 import base64
+import hashlib
 import re
 import zlib
 from pathlib import Path
@@ -844,3 +845,101 @@ async def test_summary_group_delete_cascades_cached_render_cleanup(
 
     assert await blob_storage.exists(CACHE_BUCKET, pdf_key) is False
     assert await blob_storage.exists(CACHE_BUCKET, png_key) is False
+
+
+async def test_file_overwrite_cleans_up_stale_conversion_pdf_blobs(
+    component_core: ServerCore,
+    conversion_service: ConversionService,
+    blob_storage: BlobStorage,
+    test_user_id: int,
+    test_users: list[str],
+) -> None:
+    """Overwriting a file with a new MD5 deletes stale cached PDF exports via event bus."""
+    user = test_users[0]
+    content_v1 = b"note content v1"
+    md5_v1 = hashlib.md5(content_v1).hexdigest()
+    await blob_storage.put(USER_DATA_BUCKET, "conv_blob_v1", content_v1)
+
+    entity_v1 = await component_core.file_service.finish_upload(
+        user, "converted.note", "/", md5_v1, "conv_blob_v1"
+    )
+
+    pdf_v1 = get_conversion_pdf_path(
+        user_id=test_user_id, file_id=entity_v1.id, file_md5=md5_v1
+    )
+    pdf_v1_pages = get_conversion_pdf_path(
+        user_id=test_user_id, file_id=entity_v1.id, file_md5=md5_v1, page_no_list=[1]
+    )
+    await blob_storage.put(CACHE_BUCKET, pdf_v1, b"pdf bytes")
+    await blob_storage.put(CACHE_BUCKET, pdf_v1_pages, b"pdf page bytes")
+
+    content_v2 = b"note content v2"
+    md5_v2 = hashlib.md5(content_v2).hexdigest()
+    await blob_storage.put(USER_DATA_BUCKET, "conv_blob_v2", content_v2)
+
+    await component_core.file_service.finish_upload(
+        user, "converted.note", "/", md5_v2, "conv_blob_v2"
+    )
+    await component_core.event_bus.wait_idle()
+
+    assert await blob_storage.exists(CACHE_BUCKET, pdf_v1) is False
+    assert await blob_storage.exists(CACHE_BUCKET, pdf_v1_pages) is False
+
+
+async def test_file_overwrite_same_md5_preserves_conversion_pdf_blobs(
+    component_core: ServerCore,
+    conversion_service: ConversionService,
+    blob_storage: BlobStorage,
+    test_user_id: int,
+    test_users: list[str],
+) -> None:
+    """Re-uploading a file with identical MD5 preserves valid cached PDF exports."""
+    user = test_users[0]
+    content = b"identical note content"
+    md5 = hashlib.md5(content).hexdigest()
+    await blob_storage.put(USER_DATA_BUCKET, "same_md5_conv_1", content)
+
+    entity = await component_core.file_service.finish_upload(
+        user, "same_md5.note", "/", md5, "same_md5_conv_1"
+    )
+    pdf_key = get_conversion_pdf_path(
+        user_id=test_user_id, file_id=entity.id, file_md5=md5
+    )
+    await blob_storage.put(CACHE_BUCKET, pdf_key, b"pdf")
+
+    await blob_storage.put(USER_DATA_BUCKET, "same_md5_conv_2", content)
+    await component_core.file_service.finish_upload(
+        user, "same_md5.note", "/", md5, "same_md5_conv_2"
+    )
+    await component_core.event_bus.wait_idle()
+
+    assert await blob_storage.exists(CACHE_BUCKET, pdf_key) is True
+
+
+async def test_file_purge_cleans_up_conversion_pdf_blobs(
+    component_core: ServerCore,
+    conversion_service: ConversionService,
+    blob_storage: BlobStorage,
+    test_user_id: int,
+    test_users: list[str],
+) -> None:
+    """Permanently purging a file deletes its cached PDF exports via VfsItemPurgedEvent."""
+    user = test_users[0]
+    content = b"note with conversions to purge"
+    md5 = hashlib.md5(content).hexdigest()
+    await blob_storage.put(USER_DATA_BUCKET, "purge_conv_blob", content)
+
+    entity = await component_core.file_service.finish_upload(
+        user, "purge_conv.note", "/", md5, "purge_conv_blob"
+    )
+    pdf_key = get_conversion_pdf_path(
+        user_id=test_user_id, file_id=entity.id, file_md5=md5
+    )
+    await blob_storage.put(CACHE_BUCKET, pdf_key, b"pdf")
+
+    await component_core.file_service.delete_item(user, entity.id)
+    recycled = await component_core.file_service.list_recycle(user)
+    await component_core.file_service.delete_from_recycle(user, [recycled[0].id])
+    await component_core.event_bus.wait_idle()
+
+    assert await blob_storage.exists(CACHE_BUCKET, pdf_key) is False
