@@ -7,8 +7,6 @@ import functools
 import importlib
 import inspect
 import pkgutil
-import subprocess
-import sys
 from collections import deque
 from dataclasses import replace
 from pathlib import Path
@@ -192,28 +190,6 @@ def _discover_component_submodules(domain: str) -> list[str]:
             mod_parts = (*rel_parts[:-1], py_file.stem)
             modules.append(f"{pkg_name}.{'.'.join(mod_parts)}")
     return modules
-
-
-def test_importing_server_app_runtime_does_not_load_component_subpackages() -> None:
-    """Verify in a clean subprocess that importing ``supernote.server.app`` triggers no dynamic component loads."""
-    check = (
-        "import sys, supernote.server.app; "
-        "loaded = sorted("
-        "m for m in sys.modules "
-        "if m.startswith('supernote.server.components.')"
-        "); "
-        "print(','.join(loaded))"
-    )
-    result = subprocess.run(
-        [sys.executable, "-c", check],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    assert result.stdout.strip() == "", (
-        "Component subpackages unexpectedly loaded at runtime when importing "
-        f"supernote.server.app: {result.stdout.strip()}"
-    )
 
 
 @pytest.mark.parametrize(

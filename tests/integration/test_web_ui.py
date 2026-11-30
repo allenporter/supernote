@@ -34,6 +34,8 @@ from supernote.server.keys import (
 )
 from tests.fixtures.oauth import TEST_CLIENT_ID, TEST_REDIRECT_URI, FakeDocumentFetcher
 
+playwright_async = pytest.importorskip("playwright.async_api")
+
 SAMPLE_UI_NOTE = Path(__file__).resolve().parents[1] / "testdata/philips/1to10.note"
 
 
@@ -46,7 +48,6 @@ async def test_web_ui_desktop_and_mobile_smoke(
 ) -> None:
     """Verify core desktop and mobile Web UI flows with zero runtime errors."""
     _ = admin_user_id
-    playwright_async = pytest.importorskip("playwright.async_api")
     errors: list[str] = []
 
     def attach_listeners(page: Any) -> None:
@@ -427,7 +428,6 @@ async def test_web_ui_settings_manages_clients_and_api_keys(
     test_user_id: int,
 ) -> None:
     """Verify #/settings lists, creates, and revokes OAuth grants and API keys."""
-    playwright_async = pytest.importorskip("playwright.async_api")
     assert client.app is not None
     user_service = client.app[USER_SERVICE_KEY]
     await user_service.create_oauth_grant(
@@ -501,7 +501,6 @@ async def test_web_ui_digests_browser_view(
     web_client: WebClient,
 ) -> None:
     """Verify #/digests browses categories, standalone device digests, sources, and deep-links."""
-    playwright_async = pytest.importorskip("playwright.async_api")
     assert client.app is not None
 
     root_list = await web_client.list_query(0)
@@ -720,7 +719,6 @@ async def test_web_ui_digests_crud_modals(
     web_client: WebClient,
 ) -> None:
     """Verify creating, renaming, editing, moving, and deleting digests & categories in #/digests."""
-    playwright_async = pytest.importorskip("playwright.async_api")
     assert client.app is not None
     user_email = (await web_client.query_user()).email
     assert user_email is not None
@@ -871,7 +869,6 @@ async def test_web_ui_consent_card_shows_the_resolved_client(
     mcp_enabled: bool,
 ) -> None:
     """The consent card names the client from its metadata document and its real redirect."""
-    playwright_async = pytest.importorskip("playwright.async_api")
     base_url = str(client.make_url("")).rstrip("/")
     token = auth_headers["x-access-token"]
     bridge = f"{base_url}/login-bridge?client_id={TEST_CLIENT_ID}&code_challenge=abc123"
@@ -1023,8 +1020,6 @@ async def test_web_ui_minimal_components_disabled(
     from supernote.server.app import bootstrap_ephemeral_user, create_app  # noqa: PLC0415
     from supernote.server.config import AuthConfig, ServerConfig  # noqa: PLC0415
 
-    playwright_async = pytest.importorskip("playwright.async_api")
-
     disabled_domains = (
         "ai",
         "conversion",
@@ -1156,7 +1151,6 @@ async def test_web_ui_login_form_password_manager_attributes(
 ) -> None:
     """Verify the login form exposes standard password-manager attributes and logs in cleanly."""
     _ = admin_user_id
-    playwright_async = pytest.importorskip("playwright.async_api")
     base_url = str(client.make_url("")).rstrip("/")
     errors: list[str] = []
 
@@ -1207,7 +1201,6 @@ async def test_web_ui_login_remember_me(
 ) -> None:
     """Verify 'Remember me on this computer' toggles sessionStorage vs localStorage."""
     _ = create_test_user
-    playwright_async = pytest.importorskip("playwright.async_api")
     base_url = str(client.make_url("")).rstrip("/")
     errors: list[str] = []
 

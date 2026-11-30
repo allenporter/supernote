@@ -6,6 +6,7 @@ when deployed behind a reverse proxy, with different proxy modes.
 
 import argparse
 import dataclasses
+import json
 import logging
 import os
 import subprocess
@@ -55,21 +56,19 @@ from supernote.server.keys import (
 from supernote.server.trace import ACCESS_LOG_FORMAT, SanitizedAccessLogger
 
 
-def test_import_does_not_load_google_genai() -> None:
-    """Importing the server bootstrap module should not eagerly import
-    `google-genai` (see issue #106).
+def test_import_does_not_load_optional_or_component_modules() -> None:
+    """Importing the server bootstrap module should not eagerly import optional SDKs
+    (`google-genai`, issue #106) or dynamic component subpackages.
 
-    `google-genai` is only needed once a Gemini API key is configured. Run
-    in a subprocess so the check isn't polluted by other tests in this
-    session having already imported the module.
+    Run in a fresh subprocess so the check isn't polluted by other tests in this
+    session having already imported those modules.
     """
     check = (
-        "import sys; import supernote.server.app; "
-        "loaded = sorted("
-        "m for m in sys.modules "
-        "if m == 'google.genai' or m.startswith('google.genai.')"
-        "); "
-        "print(','.join(loaded))"
+        "import json, sys, supernote.server.app; "
+        "print(json.dumps({"
+        "'genai': sorted(m for m in sys.modules if m == 'google.genai' or m.startswith('google.genai.')),"
+        "'components': sorted(m for m in sys.modules if m.startswith('supernote.server.components.'))"
+        "}))"
     )
     result = subprocess.run(
         [sys.executable, "-c", check],
@@ -77,8 +76,13 @@ def test_import_does_not_load_google_genai() -> None:
         text=True,
         check=True,
     )
-    assert result.stdout.strip() == "", (
-        f"google-genai modules unexpectedly loaded: {result.stdout.strip()}"
+    loaded = json.loads(result.stdout.strip())
+    assert loaded["genai"] == [], (
+        f"google-genai modules unexpectedly loaded: {loaded['genai']}"
+    )
+    assert loaded["components"] == [], (
+        "Component subpackages unexpectedly loaded at runtime when importing "
+        f"supernote.server.app: {loaded['components']}"
     )
 
 
