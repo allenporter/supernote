@@ -134,6 +134,7 @@ class RapidLogService:
         await self.record_page_diff(
             user_id=event.user_id,
             file_id=event.file_id,
+            file_path=event.file_path,
             page_id=event.page_id,
             page_index=event.page_index,
             previous_text=event.previous_text,
@@ -169,6 +170,7 @@ class RapidLogService:
                     RapidLogDiffsRecordedEvent(
                         user_id=event.user_id,
                         file_id=event.file_id,
+                        file_path=event.file_path,
                         page_id=page_id,
                         page_index=None,
                         diffs=[_row_to_payload(r) for r in page_rows],
@@ -185,6 +187,7 @@ class RapidLogService:
         *,
         user_id: int,
         file_id: int,
+        file_path: str = "",
         page_id: str,
         page_index: int | None,
         previous_text: str | None,
@@ -216,6 +219,7 @@ class RapidLogService:
                 RapidLogDiffsRecordedEvent(
                     user_id=user_id,
                     file_id=file_id,
+                    file_path=file_path,
                     page_id=page_id,
                     page_index=page_index,
                     diffs=[_row_to_payload(r) for r in rows],

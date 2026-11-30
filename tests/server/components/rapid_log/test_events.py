@@ -62,6 +62,8 @@ async def test_rapid_log_diffs_recorded_event_lands_on_event_log_feed(
     assert ev.entity_id == "5001:P1"
     assert ev.related_file_id == 5001
     assert ev.actor == "system:rapid_log"
+    assert ev.payload["file_id"] == "5001"
+    assert ev.payload["file_path"] == "/Note/Daily.note"
     assert ev.payload["page_index"] == 2
     assert ev.payload["diffs"] == [
         {
@@ -130,6 +132,8 @@ async def test_deleted_page_emits_rapid_log_diffs_recorded_event(
     )
     assert len(page.events) == 1
     assert page.events[0].entity_id == "5001:P9"
+    assert page.events[0].payload["file_id"] == "5001"
+    assert page.events[0].payload["file_path"] == "/Note/Daily.note"
     assert page.events[0].payload["page_index"] is None
     assert page.events[0].payload["diffs"][0]["change_type"] == "REMOVED"
     assert page.events[0].payload["diffs"][0]["text"] == "2:00 PM Standup"

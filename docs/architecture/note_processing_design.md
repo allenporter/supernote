@@ -195,19 +195,29 @@ Stores per-page change hashes, extracted OCR text, and vector embeddings:
 
 ## Rapid Logging Component (`supernote.server.components.rapid_log`)
 
-The built-in OCR prompts (`supernote/server/resources/prompts/ocr/`) transcribe handwritten Bullet Journal / Rapid Logging syntax into structured Markdown signifiers. `supernote.server.components.rapid_log.parse_rapid_log` parses these OCR transcripts into typed `RapidLogItem` hierarchies, and `diff_rapid_log` / `diff_rapid_log_text` computes item-level structural diffs (`ADDED`, `REMOVED`, `STATE_CHANGED`, `UPDATED`) across page revisions:
+The built-in OCR prompts (`supernote/server/resources/prompts/ocr/`) transcribe handwritten Bullet Journal / Rapid Logging syntax into structured Markdown signifiers. `supernote.server.components.rapid_log` is an opt-in vertical component (`rapid_log.enabled: false` by default) that parses these OCR transcripts into typed `RapidLogItem` hierarchies (`parse_rapid_log`), computes recursive item-level structural diffs (`diff_rapid_log` / `diff_rapid_log_text`), persists diffs to `f_rapid_log_diff`, and publishes `rapid_log.diffs_recorded` domain events onto `LocalEventBus`:
 
 | Signifier Syntax | `RapidLogKind` | `RapidLogTaskState` | Modifiers |
 | :--- | :--- | :--- | :--- |
-| `• ` (or `*• `) | `TASK` | `INCOMPLETE` | `starred=True` when prefixed with `*`; `strikethrough=True` when wrapped in `~~...~~` |
-| `X ` (or `*X `) | `TASK` | `COMPLETED` | `starred` / `strikethrough` |
-| `> ` (or `*> `) | `TASK` | `MIGRATED_FORWARD` | `starred` / `strikethrough` |
-| `< ` (or `*< `) | `TASK` | `MIGRATED_SCHEDULED` | `starred` / `strikethrough` |
-| `~~• ...~~` | `TASK` | `CANCELLED` | `strikethrough=True` |
-| `O ` (or `*O `) | `EVENT` | `None` | `starred` / `strikethrough` |
-| `- ` (or `*- `) | `NOTE` | `None` | `starred` / `strikethrough` |
+| `• ` (or `- [ ] `, `* • `) | `TASK` | `INCOMPLETE` | `is_starred=True` when prefixed with `* `; `is_cancelled=True` when wrapped in `~~...~~` |
+| `X ` (or `- [x] `, `* X `) | `TASK` | `COMPLETED` | `is_starred` / `is_cancelled` |
+| `> ` (or `* > `) | `TASK` | `MIGRATED_FORWARD` | `is_starred` / `is_cancelled` |
+| `< ` (or `* < `) | `TASK` | `MIGRATED_SCHEDULED` | `is_starred` / `is_cancelled` |
+| `~~• ...~~` | `TASK` | `CANCELLED` | `is_cancelled=True` |
+| `o ` (or `* o `) | `EVENT` | `None` | `is_starred` / `is_cancelled` |
+| `- ` (or `* - `) | `NOTE` | `None` | `is_starred` / `is_cancelled` |
 
-Indented lines under a top-level bullet are attached as nested `children` (`RapidLogItem`) or `details` (`list[str]`), while `--- Page N ---` headers and metadata lines (`Notebook:`, `Created:`, `Page ID:`, `Page Keywords:`) are ignored automatically.
+Indented lines under a top-level bullet are attached as nested `children` (`list[RapidLogItem]`) and raw `detail` (`str | None`), while non-bullet headings, horizontal rules, and metadata lines are ignored automatically.
+
+### Event-Driven Diff Ledger & Domain Event Spine
+
+When enabled, `RapidLogService` subscribes inline on `LocalEventBus` to:
+
+- **`NotePageTranscribedEvent`**: Diffs `previous_text` → `text_content` (`ADDED`, `REMOVED`, `STATE_CHANGED`, `UPDATED`), commits rows to `f_rapid_log_diff`, and publishes `RapidLogDiffsRecordedEvent` (`rapid_log.diffs_recorded`, `actor="system:rapid_log"`).
+- **`NotePagesDeltaEvent`**: Diffs each deleted page's last transcript against `""`, records `REMOVED` rows with `page_index=None` in one transaction, and publishes a `RapidLogDiffsRecordedEvent` per deleted page.
+- **`VfsItemPurgedEvent`**: Deletes all `f_rapid_log_diff` rows for permanently purged notebooks.
+
+Because `EventLogService` subscribes to `DomainEvent` with `include_subclasses=True`, every `rapid_log.diffs_recorded` event is automatically persisted to `f_user_event` immediately after its causal `note.page_transcribed` or `note.pages_delta` event. Downstream consumers (such as webhooks or cursor-driven agents) can poll `GET /api/extended/events?event_types=rapid_log.*` alongside `schedule.*` using a single monotonic `sync_token` cursor.
 
 ---
 
@@ -228,7 +238,7 @@ Indented lines under a top-level bullet are attached as nested `children` (`Rapi
 - **Recent System Tasks**: `GET /api/extended/system/tasks` (`ExtendedClient.list_system_tasks`)
   - Returns recent `SystemTaskDO` entries for the authenticated user.
 - **Domain Event Feed**: `GET /api/extended/events` (`EventsClient.list_events`)
-  - Queries per-user domain events (`EventLogService.list_events`) with `sync_token` checkpointing and optional `event_types` (exact `DomainEventType` or globs like `file.*`, `note.*`, `schedule.*`, `summary.*`), `file_id`, and `limit` filters.
+  - Queries per-user domain events (`EventLogService.list_events`) with `sync_token` checkpointing and optional `event_types` (exact event types or globs like `file.*`, `note.*`, `rapid_log.*`, `schedule.*`, `summary.*`), `file_id`, and `limit` filters.
 - **Static API Keys**: `POST /api/extended/keys`, `GET /api/extended/keys`, `DELETE /api/extended/keys/{id}`
   - Creates, lists, and revokes `sn_...` Bearer API keys (`@interactive_session_only`).
 
