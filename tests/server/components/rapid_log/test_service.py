@@ -37,6 +37,7 @@ async def test_record_page_diff_persists_structured_rows(
     fetched = await service.list_diffs(user_id=101, descending=False)
     assert [
         (
+            r.page_index,
             r.change_type,
             r.kind,
             r.text,
@@ -48,6 +49,7 @@ async def test_record_page_diff_persists_structured_rows(
         for r in fetched
     ] == [
         (
+            2,
             "STATE_CHANGED",
             "TASK",
             "Fix auth bug",
@@ -56,7 +58,16 @@ async def test_record_page_diff_persists_structured_rows(
             "INCOMPLETE",
             "COMPLETED",
         ),
-        ("UPDATED", "TASK", "Call Rob", "Call Bob", None, "INCOMPLETE", "INCOMPLETE"),
+        (
+            2,
+            "UPDATED",
+            "TASK",
+            "Call Rob",
+            "Call Bob",
+            None,
+            "INCOMPLETE",
+            "INCOMPLETE",
+        ),
     ]
 
 
@@ -76,7 +87,7 @@ async def test_record_page_diff_noop_when_unchanged(
     assert await service.list_diffs(user_id=101) == []
 
 
-async def test_event_bus_records_transcribed_and_deleted_pages(
+async def test_event_bus_records_transcribed_page(
     session_manager: DatabaseSessionManager,
 ) -> None:
     bus = LocalEventBus()
@@ -88,30 +99,62 @@ async def test_event_bus_records_transcribed_and_deleted_pages(
             file_id=5001,
             file_path="/Note/Daily.note",
             page_id="P1",
-            page_index=0,
+            page_index=3,
             previous_text="• Buy milk\n",
             text_content="X Buy milk\n* • Send report\n",
         )
     )
+
+    diffs = await service.list_diffs(user_id=101, descending=False)
+    assert [
+        (d.page_id, d.page_index, d.change_type, d.kind, d.text) for d in diffs
+    ] == [
+        ("P1", 3, "STATE_CHANGED", "TASK", "Buy milk"),
+        ("P1", 3, "ADDED", "TASK", "Send report"),
+    ]
+
+
+async def test_event_bus_records_deleted_pages_with_null_page_index(
+    session_manager: DatabaseSessionManager,
+) -> None:
+    bus = LocalEventBus()
+    service = RapidLogService(session_manager=session_manager, event_bus=bus)
+
+    # Empty deleted_page_texts is a no-op.
     await bus.publish(
         NotePagesDeltaEvent(
             user_id=101,
             file_id=5001,
             file_path="/Note/Daily.note",
-            deleted_pages=["P2"],
-            deleted_page_texts={"P2": "o 2:00 PM Standup\n"},
+            deleted_pages=[],
+            deleted_page_texts={},
+        )
+    )
+    assert await service.list_diffs(user_id=101) == []
+
+    # Deleted pages record REMOVED diffs with page_index=None in one batch.
+    await bus.publish(
+        NotePagesDeltaEvent(
+            user_id=101,
+            file_id=5001,
+            file_path="/Note/Daily.note",
+            deleted_pages=["P2", "P3"],
+            deleted_page_texts={
+                "P2": "o 2:00 PM Standup\n",
+                "P3": "Plain heading only\n",
+            },
         )
     )
 
     diffs = await service.list_diffs(user_id=101, descending=False)
-    assert [(d.page_id, d.change_type, d.kind, d.text) for d in diffs] == [
-        ("P1", "STATE_CHANGED", "TASK", "Buy milk"),
-        ("P1", "ADDED", "TASK", "Send report"),
-        ("P2", "REMOVED", "EVENT", "2:00 PM Standup"),
+    assert [
+        (d.page_id, d.page_index, d.change_type, d.kind, d.text) for d in diffs
+    ] == [
+        ("P2", None, "REMOVED", "EVENT", "2:00 PM Standup"),
     ]
 
 
-async def test_vfs_purged_event_cleans_up_file_diffs(
+async def test_vfs_purged_event_cleans_up_file_diffs_and_ignores_folders(
     session_manager: DatabaseSessionManager,
 ) -> None:
     bus = LocalEventBus()
@@ -135,14 +178,46 @@ async def test_vfs_purged_event_cleans_up_file_diffs(
     )
 
     await bus.publish(
+        VfsItemPurgedEvent(item_id=5001, user_id=101, name="Folder", is_folder=True)
+    )
+    assert len(await service.list_diffs(user_id=101)) == 2
+
+    await bus.publish(
         VfsItemPurgedEvent(item_id=5001, user_id=101, name="Temp.note", is_folder=False)
     )
-
     remaining = await service.list_diffs(user_id=101)
     assert [(d.file_id, d.text) for d in remaining] == [(5002, "Keep task")]
 
 
-async def test_list_diffs_filters_and_enforces_user_isolation(
+async def test_list_diffs_enforces_user_isolation(
+    session_manager: DatabaseSessionManager,
+) -> None:
+    service = RapidLogService(session_manager=session_manager)
+
+    await service.record_page_diff(
+        user_id=101,
+        file_id=5001,
+        page_id="P1",
+        page_index=0,
+        previous_text=None,
+        current_text="• User 101 task\n",
+        timestamp_ms=1_000,
+    )
+    await service.record_page_diff(
+        user_id=202,
+        file_id=5001,
+        page_id="P1",
+        page_index=0,
+        previous_text=None,
+        current_text="• User 202 secret\n",
+        timestamp_ms=1_500,
+    )
+
+    diffs = await service.list_diffs(user_id=101)
+    assert [(d.user_id, d.text) for d in diffs] == [(101, "User 101 task")]
+
+
+async def test_list_diffs_filters_by_time_file_kind_and_change_type(
     session_manager: DatabaseSessionManager,
 ) -> None:
     service = RapidLogService(session_manager=session_manager)
@@ -165,22 +240,7 @@ async def test_list_diffs_filters_and_enforces_user_isolation(
         current_text="X Day 2 task\n",
         timestamp_ms=2_000,
     )
-    await service.record_page_diff(
-        user_id=202,
-        file_id=5001,
-        page_id="P1",
-        page_index=0,
-        previous_text=None,
-        current_text="• Other user secret\n",
-        timestamp_ms=1_500,
-    )
 
-    # User 101 never sees user 202's diffs.
-    all_101 = await service.list_diffs(user_id=101)
-    assert all(d.user_id == 101 for d in all_101)
-    assert len(all_101) == 3
-
-    # Time range [1500, 2500) + kind/change_type filter.
     filtered = await service.list_diffs(
         user_id=101,
         start_ms=1_500,
@@ -190,18 +250,29 @@ async def test_list_diffs_filters_and_enforces_user_isolation(
     )
     assert [(d.file_id, d.text) for d in filtered] == [(5002, "Day 2 task")]
 
-    # File filter.
     by_file = await service.list_diffs(
         user_id=101, file_id=5001, kind=RapidLogKind.EVENT
     )
     assert [d.text for d in by_file] == ["Day 1 event"]
 
 
-async def test_list_diffs_rejects_invalid_limit(
+@pytest.mark.parametrize(
+    ("limit", "start_ms", "end_ms"),
+    [
+        (0, None, None),
+        (501, None, None),
+        (200, 2_000, 2_000),
+        (200, 3_000, 2_000),
+    ],
+)
+async def test_list_diffs_rejects_invalid_inputs(
     session_manager: DatabaseSessionManager,
+    limit: int,
+    start_ms: int | None,
+    end_ms: int | None,
 ) -> None:
     service = RapidLogService(session_manager=session_manager)
     with pytest.raises(InvalidInputError):
-        await service.list_diffs(user_id=101, limit=0)
-    with pytest.raises(InvalidInputError):
-        await service.list_diffs(user_id=101, limit=501)
+        await service.list_diffs(
+            user_id=101, limit=limit, start_ms=start_ms, end_ms=end_ms
+        )

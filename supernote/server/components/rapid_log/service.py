@@ -12,7 +12,6 @@ from sqlalchemy import CursorResult, delete, select
 from supernote.server.db.models.rapid_log import RapidLogDiffDO
 from supernote.server.db.session import DatabaseSessionManager
 from supernote.server.events import (
-    Event,
     LocalEventBus,
     NotePagesDeltaEvent,
     NotePageTranscribedEvent,
@@ -36,13 +35,14 @@ def _diff_to_row(
     user_id: int,
     file_id: int,
     page_id: str,
-    page_index: int,
+    page_index: int | None,
     timestamp_ms: int,
     diff: RapidLogDiff,
 ) -> RapidLogDiffDO:
     """Convert a domain `RapidLogDiff` into an ORM `RapidLogDiffDO` row."""
     primary = diff.after if diff.after is not None else diff.before
-    assert primary is not None
+    if primary is None:
+        raise ValueError("RapidLogDiff must have at least one of before or after")
     before = diff.before
     after = diff.after
     previous_text = (
@@ -102,9 +102,7 @@ class RapidLogService:
                 inline=True,
             )
 
-    async def _on_page_transcribed(self, event: Event) -> None:
-        if not isinstance(event, NotePageTranscribedEvent):
-            return
+    async def _on_page_transcribed(self, event: NotePageTranscribedEvent) -> None:
         await self.record_page_diff(
             user_id=event.user_id,
             file_id=event.file_id,
@@ -114,23 +112,31 @@ class RapidLogService:
             current_text=event.text_content,
         )
 
-    async def _on_pages_delta(self, event: Event) -> None:
-        if not isinstance(event, NotePagesDeltaEvent) or not event.deleted_page_texts:
+    async def _on_pages_delta(self, event: NotePagesDeltaEvent) -> None:
+        if not event.deleted_page_texts:
             return
         timestamp_ms = int(time.time() * 1000)
+        rows: list[RapidLogDiffDO] = []
         for page_id, last_text in event.deleted_page_texts.items():
-            await self.record_page_diff(
-                user_id=event.user_id,
-                file_id=event.file_id,
-                page_id=page_id,
-                page_index=0,
-                previous_text=last_text,
-                current_text="",
-                timestamp_ms=timestamp_ms,
-            )
+            for diff in diff_rapid_log_text(last_text, ""):
+                rows.append(
+                    _diff_to_row(
+                        user_id=event.user_id,
+                        file_id=event.file_id,
+                        page_id=page_id,
+                        page_index=None,
+                        timestamp_ms=timestamp_ms,
+                        diff=diff,
+                    )
+                )
+        if not rows:
+            return
+        async with self._session_manager.session() as session:
+            session.add_all(rows)
+            await session.commit()
 
-    async def _on_vfs_purged(self, event: Event) -> None:
-        if not isinstance(event, VfsItemPurgedEvent) or event.is_folder:
+    async def _on_vfs_purged(self, event: VfsItemPurgedEvent) -> None:
+        if event.is_folder:
             return
         await self.delete_file_diffs(event.user_id, event.item_id)
 
@@ -140,7 +146,7 @@ class RapidLogService:
         user_id: int,
         file_id: int,
         page_id: str,
-        page_index: int,
+        page_index: int | None,
         previous_text: str | None,
         current_text: str | None,
         timestamp_ms: int | None = None,
@@ -182,6 +188,8 @@ class RapidLogService:
         """Return user-scoped Rapid Log diffs filtered by time range, file, kind, or change type."""
         if not (1 <= limit <= _MAX_LIMIT):
             raise InvalidInputError(f"limit must be between 1 and {_MAX_LIMIT}")
+        if start_ms is not None and end_ms is not None and start_ms >= end_ms:
+            raise InvalidInputError("start_ms must be less than end_ms")
 
         stmt = select(RapidLogDiffDO).where(RapidLogDiffDO.user_id == user_id)
         if start_ms is not None:

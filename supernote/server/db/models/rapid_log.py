@@ -52,8 +52,8 @@ class RapidLogDiffDO(Base):
     page_id: Mapped[str] = mapped_column(String, default="", nullable=False)
     """Stable device `<PAGEID>` of the source page."""
 
-    page_index: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    """0-based page index within the notebook when the diff was recorded."""
+    page_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    """0-based page index when the diff was recorded, or `None` when unknown (e.g. deleted page)."""
 
     change_type: Mapped[str] = mapped_column(String(32), nullable=False)
     """Diff classification (`ADDED`, `REMOVED`, `STATE_CHANGED`, `UPDATED`)."""

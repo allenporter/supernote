@@ -26,7 +26,7 @@ def upgrade() -> None:
         sa.Column("timestamp_ms", sa.BigInteger(), nullable=False),
         sa.Column("file_id", sa.BigInteger(), nullable=False),
         sa.Column("page_id", sa.String(), nullable=False),
-        sa.Column("page_index", sa.Integer(), nullable=False),
+        sa.Column("page_index", sa.Integer(), nullable=True),
         sa.Column("change_type", sa.String(length=32), nullable=False),
         sa.Column("kind", sa.String(length=16), nullable=False),
         sa.Column("text", sa.Text(), nullable=False),
