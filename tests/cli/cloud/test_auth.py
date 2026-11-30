@@ -6,13 +6,13 @@ from unittest.mock import patch
 
 import pytest
 
-from supernote.cli.client import async_cloud_ls, async_cloud_mkdir
 from supernote.cli.cloud.auth import (
     async_cloud_keys_create,
     async_cloud_keys_list,
     async_cloud_keys_revoke,
     async_cloud_login,
 )
+from supernote.cli.cloud.files import async_cloud_ls, async_cloud_mkdir
 from supernote.cli.cloud.session import api_key_override, server_url_override
 from tests.cli.conftest import ADMIN_EMAIL, ADMIN_PASSWORD, CliServerEnv
 
