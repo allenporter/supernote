@@ -7,11 +7,11 @@ from typing import TYPE_CHECKING
 from google.genai import types
 
 from supernote.server.ai.models.ocr import OcrModel
-from supernote.server.config import ServerConfig
 from supernote.server.keys import COMPONENT_LOADER_KEY
 
 from . import GeminiComponent, resolve_gemini_backend
 from .backend import GeminiBackend
+from .config import DEFAULT_GEMINI_EMBEDDING_MODEL, DEFAULT_GEMINI_MODEL
 
 if TYPE_CHECKING:
     from supernote.server.components.ai import AiRegistrar
@@ -78,9 +78,9 @@ async def async_setup_ocr(core: ServerCore, registrar: AiRegistrar) -> None:
         _list_models,
         provider_names=_provider_names,
         default_models={
-            "ocr": ServerConfig.gemini_ocr_model,
-            "summary": ServerConfig.gemini_ocr_model,
-            "embedding": ServerConfig.gemini_embedding_model,
-            "text": ServerConfig.gemini_ocr_model,
+            "ocr": DEFAULT_GEMINI_MODEL,
+            "summary": DEFAULT_GEMINI_MODEL,
+            "embedding": DEFAULT_GEMINI_EMBEDDING_MODEL,
+            "text": DEFAULT_GEMINI_MODEL,
         },
     )

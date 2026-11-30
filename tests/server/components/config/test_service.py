@@ -1133,10 +1133,10 @@ async def test_gemini_live_api_key_rotation_and_clearing(
         discovered = await ai_comp.discover_models()
     assert len(discovered) == 1
     assert discovered[0].default_models == {
-        "ocr": ServerConfig.gemini_ocr_model,
-        "summary": ServerConfig.gemini_ocr_model,
-        "embedding": ServerConfig.gemini_embedding_model,
-        "text": ServerConfig.gemini_ocr_model,
+        "ocr": "gemini-3.5-flash-lite",
+        "summary": "gemini-3.5-flash-lite",
+        "embedding": "gemini-embedding-2",
+        "text": "gemini-3.5-flash-lite",
     }
 
     # Rotating `api_key` updates `providers.gemini.api_key` cleanly.

@@ -9,6 +9,12 @@ from mashumaro.mixins.json import DataClassJSONMixin
 
 from supernote.server.config import ProviderConfig
 
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+"""Recommended default Google Gemini model for OCR, summaries, and text/wiki synthesis."""
+
+DEFAULT_GEMINI_EMBEDDING_MODEL = "gemini-embedding-2"
+"""Recommended default Google Gemini model for semantic search embeddings."""
+
 
 @dataclass
 class GeminiConfig(DataClassJSONMixin):
