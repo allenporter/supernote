@@ -9,6 +9,7 @@ from unittest.mock import patch
 import pytest
 from prometheus_client import REGISTRY
 
+from supernote.server.components.api_keys import API_KEY_SERVICE_KEY
 from supernote.server.components.events import EVENT_LOG_SERVICE_KEY
 from supernote.server.services.user import UserService
 from tests.server.components.conftest import call_mcp_tool, mcp_session
@@ -106,7 +107,9 @@ async def test_events_mcp_exclude_self_echo_suppression(
     test_user_id: int,
 ) -> None:
     """Verify case-insensitive `exclude_actors=['SELF']` omits the caller's own events."""
-    raw_key, key_vo = await user_service.create_api_key(test_user_id, "Events Agent")
+    raw_key, key_vo = await client.app[API_KEY_SERVICE_KEY].create_key(
+        test_user_id, "Events Agent"
+    )
     event_log = client.app[EVENT_LOG_SERVICE_KEY]
 
     ev_human = await event_log.append(

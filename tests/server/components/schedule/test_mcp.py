@@ -13,6 +13,7 @@ from supernote.client.schedule import ScheduleClient
 from supernote.models.base import ErrorCode
 from supernote.models.events import DomainEventType
 from supernote.models.user import UserRegisterDTO
+from supernote.server.components.api_keys.service import ApiKeyService
 from supernote.server.events import ScheduleUpdatedEvent
 from supernote.server.keys import EVENT_BUS_KEY
 from supernote.server.services.user import UserService
@@ -144,11 +145,12 @@ async def test_schedule_mcp_enforces_user_isolation(
     mcp_url: str,
     auth_headers: dict[str, str],
     user_service: UserService,
+    api_key_service: ApiKeyService,
 ) -> None:
     other_user = await user_service.register(
         UserRegisterDTO(email="other_mcp@example.com", password="a" * 32)
     )
-    other_key, _ = await user_service.create_api_key(other_user.id, "Other MCP Client")
+    other_key, _ = await api_key_service.create_key(other_user.id, "Other MCP Client")
     other_headers = {"x-access-token": other_key}
 
     async with mcp_session(mcp_url, auth_headers) as session_a:
@@ -177,7 +179,7 @@ async def test_schedule_mcp_enforces_user_isolation(
 async def test_schedule_mcp_records_event_provenance_and_task_syn(
     client: TestClient,
     mcp_url: str,
-    user_service: UserService,
+    api_key_service: ApiKeyService,
     test_user_id: int,
 ) -> None:
     assert client.app is not None
@@ -190,9 +192,7 @@ async def test_schedule_mcp_records_event_provenance_and_task_syn(
         ScheduleUpdatedEvent, _on_schedule_updated, inline=True
     )
 
-    raw_key, key_vo = await user_service.create_api_key(
-        test_user_id, "Magic Todo Agent"
-    )
+    raw_key, key_vo = await api_key_service.create_key(test_user_id, "Magic Todo Agent")
     api_key_headers = {"x-access-token": raw_key}
 
     async with mcp_session(mcp_url, api_key_headers) as session:
@@ -312,10 +312,10 @@ async def test_update_task_validation_errors(
 
 async def test_schedule_mcp_bounds_provenance_and_uses_token_actor(
     mcp_url: str,
-    user_service: UserService,
+    api_key_service: ApiKeyService,
     test_user_id: int,
 ) -> None:
-    raw_key, key_vo = await user_service.create_api_key(test_user_id, "Bounded Agent")
+    raw_key, key_vo = await api_key_service.create_key(test_user_id, "Bounded Agent")
     api_key_headers = {"x-access-token": raw_key}
 
     async with mcp_session(mcp_url, api_key_headers) as session:

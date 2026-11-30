@@ -26,6 +26,7 @@ from supernote.models.wiki import (
     WikiSourceType,
 )
 from supernote.server.ai.base import AIError
+from supernote.server.components.api_keys import API_KEY_SERVICE_KEY
 from supernote.server.components.wiki.compiler import WIKI_COMPILER_KEY
 from supernote.server.components.wiki.service import WIKI_SERVICE_KEY
 from supernote.server.components.wiki.source_service import BackfillOverview
@@ -69,8 +70,9 @@ async def api_key_wiki_client(
 ) -> WikiClient:
     """Create a `WikiClient` authenticated with a static Bearer API key."""
     assert client.app is not None
-    user_service: UserService = client.app[USER_SERVICE_KEY]
-    raw_key, _ = await user_service.create_api_key(test_user_id, "external-agent")
+    raw_key, _ = await client.app[API_KEY_SERVICE_KEY].create_key(
+        test_user_id, "external-agent"
+    )
     return WikiClient(
         Client(
             client.session, auth=ConstantAuth(raw_key), host=str(client.make_url(""))

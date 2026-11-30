@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy import update
 
 from supernote.models.base import ErrorCode
+from supernote.server.components.api_keys import API_KEY_SERVICE_KEY
 from supernote.server.components.files import mcp as files_mcp
 from supernote.server.components.files.fetch import (
     FetchedDocument,
@@ -20,7 +21,7 @@ from supernote.server.components.files.fetch import (
 from supernote.server.db.models.user import UserDO
 from supernote.server.db.session import DatabaseSessionManager
 from supernote.server.events import VfsItemCreatedEvent, VfsItemDeletedEvent
-from supernote.server.keys import EVENT_BUS_KEY, FILE_SERVICE_KEY, USER_SERVICE_KEY
+from supernote.server.keys import EVENT_BUS_KEY, FILE_SERVICE_KEY
 from tests.server.components.conftest import call_mcp_tool, mcp_session
 
 
@@ -391,7 +392,6 @@ async def test_files_mcp_delete_item_user_isolation(
 ) -> None:
     """A user cannot delete another user's file by ID."""
     file_service = client.app[FILE_SERVICE_KEY]
-    user_service = client.app[USER_SERVICE_KEY]
     await file_service.create_directory(test_users[0], "/INBOX")
 
     async with session_manager.session() as db_session:
@@ -404,7 +404,9 @@ async def test_files_mcp_delete_item_user_isolation(
         await db_session.commit()
         await db_session.refresh(other_user)
 
-    other_token, _ = await user_service.create_api_key(other_user.id, "other-del-key")
+    other_token, _ = await client.app[API_KEY_SERVICE_KEY].create_key(
+        other_user.id, "other-del-key"
+    )
     other_headers = {"x-access-token": other_token}
 
     async with mcp_session(mcp_url, auth_headers) as owner_session:

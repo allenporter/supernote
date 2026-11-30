@@ -13,6 +13,7 @@ from supernote.client.login_client import LoginClient
 from supernote.client.web import WebClient
 from supernote.models.equipment import UserEquipmentVO
 from supernote.models.user import UserCheckVO, UserRegisterDTO
+from supernote.server.components.api_keys import API_KEY_SERVICE_KEY
 from supernote.server.config import ServerConfig
 from supernote.server.db.session import DatabaseSessionManager
 from supernote.server.exceptions import SupernoteError
@@ -716,7 +717,9 @@ async def test_api_keys_denied_on_account_mutation_endpoints(
     assert client.app is not None
     user_service: UserService = client.app[USER_SERVICE_KEY]
     user_id = await user_service.get_user_id("test@example.com")
-    raw_api_key, _ = await user_service.create_api_key(user_id, "Companion Sync")
+    raw_api_key, _ = await client.app[API_KEY_SERVICE_KEY].create_key(
+        user_id, "Companion Sync"
+    )
 
     api_headers = {"Authorization": f"Bearer {raw_api_key}"}
 

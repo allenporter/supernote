@@ -8,6 +8,8 @@ import httpx2
 import pytest
 
 from supernote.models.user import UserRegisterDTO
+from supernote.server.components.api_keys.auth import ApiKeyAuthProvider
+from supernote.server.components.api_keys.service import ApiKeyService
 from supernote.server.components.mcp.server import SupernoteTokenVerifier
 from supernote.server.components.oauth.auth import OAuthAuthProvider
 from supernote.server.components.oauth.grants import OAuthGrantStore
@@ -23,10 +25,13 @@ def mcp_enabled() -> bool:
 
 async def test_token_verifier_static_key_session_and_oauth(
     user_service: UserService,
+    api_key_service: ApiKeyService,
     oauth_grant_store: OAuthGrantStore,
 ) -> None:
     """Test SupernoteTokenVerifier handles OAuth tokens, static API keys, and session JWTs."""
-    user_service.set_auth_providers((OAuthAuthProvider(oauth_grant_store),))
+    user_service.set_auth_providers(
+        (ApiKeyAuthProvider(api_key_service), OAuthAuthProvider(oauth_grant_store))
+    )
     pw_md5 = hashlib.md5(b"password123").hexdigest()
     user = await user_service.register(
         UserRegisterDTO(email="mcpuser@example.com", password=pw_md5)
@@ -38,7 +43,7 @@ async def test_token_verifier_static_key_session_and_oauth(
     assert await verifier.verify_token("x" * 5000) is None
 
     # Valid static Bearer API key
-    raw_token, key_vo = await user_service.create_api_key(
+    raw_token, key_vo = await api_key_service.create_key(
         user.id, "Test Verifier", expires_at=2_000_000_000
     )
     result = await verifier.verify_token(raw_token)
@@ -49,7 +54,7 @@ async def test_token_verifier_static_key_session_and_oauth(
     assert result.expires_at == 2_000_000_000
 
     # Revoked static Bearer API key
-    await user_service.revoke_api_key(user.id, key_vo.id)
+    await api_key_service.revoke_key(user.id, key_vo.id)
     assert await verifier.verify_token(raw_token) is None
 
     # Session JWT token
@@ -79,7 +84,7 @@ async def test_token_verifier_static_key_session_and_oauth(
 async def test_mcp_http_requests_authenticate_and_succeed(
     mcp_url: str,
     auth_headers: dict[str, str],
-    user_service: UserService,
+    api_key_service: ApiKeyService,
     test_user_id: int,
 ) -> None:
     """Test MCP Streamable HTTP transport authentication with API keys and sessions."""
@@ -107,12 +112,12 @@ async def test_mcp_http_requests_authenticate_and_succeed(
         session_result = await call_mcp_tool(session, "list_tasks")
         assert session_result["success"] is True
 
-    raw_token, key_vo = await user_service.create_api_key(test_user_id, "MCP Key")
+    raw_token, key_vo = await api_key_service.create_key(test_user_id, "MCP Key")
     async with mcp_session(mcp_url, {"x-access-token": raw_token}) as session:
         api_key_result = await call_mcp_tool(session, "list_tasks")
         assert api_key_result["success"] is True
 
-    await user_service.revoke_api_key(test_user_id, key_vo.id)
+    await api_key_service.revoke_key(test_user_id, key_vo.id)
     async with httpx2.AsyncClient() as http_client:
         revoked_resp = await http_client.post(
             mcp_url,
@@ -127,10 +132,13 @@ async def test_mcp_http_requests_authenticate_and_succeed(
 
 async def test_token_verifier_sets_canonical_actor_for_oauth_and_api_keys(
     user_service: UserService,
+    api_key_service: ApiKeyService,
     oauth_grant_store: OAuthGrantStore,
 ) -> None:
     """Verify SupernoteTokenVerifier sets canonical `oauth:` and `api_key:` actor IDs."""
-    user_service.set_auth_providers((OAuthAuthProvider(oauth_grant_store),))
+    user_service.set_auth_providers(
+        (ApiKeyAuthProvider(api_key_service), OAuthAuthProvider(oauth_grant_store))
+    )
     user = await user_service.register(
         UserRegisterDTO(
             email="actor-test@example.com",
@@ -147,7 +155,7 @@ async def test_token_verifier_sets_canonical_actor_for_oauth_and_api_keys(
     assert oauth_tok is not None
     assert oauth_tok.actor == "oauth:unknown"
 
-    raw_key, key_vo = await user_service.create_api_key(user.id, "agent")
+    raw_key, key_vo = await api_key_service.create_key(user.id, "agent")
     api_tok = await verifier.verify_token(raw_key)
     assert api_tok is not None
     assert api_tok.actor == f"api_key:{key_vo.id}"
