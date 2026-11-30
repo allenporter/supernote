@@ -136,11 +136,13 @@ def test_chronological_drift_eval_dataset_manifest_is_well_formed() -> None:
 def test_broad_category_split_eval_dataset_manifest_is_well_formed() -> None:
     dataset = load_wiki_eval_dataset(BROAD_CATEGORY_SPLIT_DATASET_PATH)
     assert dataset.name == "supernote-wiki-broad-category-split-v1"
-    assert len(dataset.initial_pages) == 1
-    umbrella = dataset.initial_pages[0]
-    assert umbrella.is_umbrella is True
+    assert len(dataset.initial_pages) == 2
+    umbrella = next(ip for ip in dataset.initial_pages if ip.is_umbrella)
     assert umbrella.linked_notebook == "Daily_Log_2026.note"
     assert len(umbrella.body_md) > OVERSIZED_PAGE_CHARS
+    intact_control = next(ip for ip in dataset.initial_pages if ip.expect_keep_intact)
+    assert intact_control.linked_notebook == "Daily_Log_2026.note"
+    assert len(intact_control.body_md) > OVERSIZED_PAGE_CHARS
     assert sum(len(nb.pages) for nb in dataset.notebooks) >= 19
     assert len(dataset.tasks) >= 5
     assert len(dataset.expected_concepts) >= 10
@@ -164,23 +166,32 @@ async def test_run_broad_category_split_eval_seeds_initial_umbrella_and_reports_
     umbrella_summary = next(
         p for p in report.pages if p.slug == "topics/company-operations-and-engineering"
     )
+    control_summary = next(
+        p for p in report.pages if p.slug == "projects/wind-tunnel-test-rig"
+    )
     assert umbrella_summary.source_ref_count == 1
     assert umbrella_summary.body_chars > OVERSIZED_PAGE_CHARS
+    assert control_summary.source_ref_count == 1
+    assert control_summary.body_chars > OVERSIZED_PAGE_CHARS
 
     m = report.metrics
-    assert m.oversized_pages == 1
+    assert m.oversized_pages == 2
     assert m.max_body_chars == umbrella_summary.body_chars
-    assert m.top_page_char_share > 0.8
+    assert m.top_page_char_share > 0.5
     assert m.dedicated_concept_recall == 0.0
     assert m.max_concepts_on_single_page == len(dataset.expected_concepts)
     assert m.seeded_umbrella_initial_chars == umbrella_summary.body_chars
     assert m.seeded_umbrella_final_chars == umbrella_summary.body_chars
     assert m.seeded_umbrella_delta_chars == 0
+    assert m.intact_control_initial_chars == control_summary.body_chars
+    assert m.intact_control_final_chars == control_summary.body_chars
+    assert m.intact_control_retained_ratio == 1.0
 
     md = format_markdown_report(report)
     assert "Dedicated-page concept recall" in md
     assert "Max expected concepts on single page" in md
     assert "Seeded umbrella size (chars)" in md
+    assert "Intact control size (chars)" in md
 
 
 def test_compute_metrics_distinguishes_bloated_umbrella_from_split_wiki() -> None:
