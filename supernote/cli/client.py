@@ -10,17 +10,11 @@ This module implements the `supernote cloud` command group, including authentica
 import argparse
 import asyncio
 import getpass
-import hashlib
 import json
-import logging
 import os
 import posixpath
 import sys
-import time
 import traceback
-from collections.abc import AsyncGenerator, Coroutine, Generator
-from contextlib import asynccontextmanager, contextmanager
-from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -28,121 +22,27 @@ from typing import Any
 from supernote.client import Supernote, extended
 from supernote.client.auth import ConstantAuth, FileCacheAuth
 from supernote.client.exceptions import SmsVerificationRequired, SupernoteException
-from supernote.client.schedule import ScheduleClient
-from supernote.client.socket import SupernoteSocketClient
 from supernote.client.wiki import WikiClient
 from supernote.models.extended import WebSummaryListVO
-from supernote.models.socket import (
-    DigestMessageTemplate,
-    ScheduleMessageTemplate,
-    SocketHandshakeParams,
-    SocketIoMessageTemplate,
-)
-from supernote.server.socket_auth import compute_handshake_signature
 
-_server_url_override: ContextVar[str | None] = ContextVar(
-    "supernote_server_url_override", default=None
+from .cloud import seed as seed_cli
+from .cloud import socket as socket_cli
+from .cloud.session import (
+    api_key_override,
+    create_session,
+    server_url_override,
+    setup_logging,
 )
-_api_key_override: ContextVar[str | None] = ContextVar(
-    "supernote_api_key_override", default=None
+from .cloud.session import (
+    run_cloud as _run_cloud,
 )
 
-
-@contextmanager
-def server_url_override(url: str | None) -> Generator[None]:
-    """Use `url` instead of the cached server URL for sessions in this context.
-
-    This lets a command-wide flag such as `supernote admin --url ...` apply to
-    every session created while handling the command, without passing the URL
-    through each helper. A `None` URL keeps the cached server URL.
-    """
-    token = _server_url_override.set(url)
-    try:
-        yield
-    finally:
-        _server_url_override.reset(token)
-
-
-@contextmanager
-def api_key_override(api_key: str | None) -> Generator[None]:
-    """Use `api_key` instead of cached credentials for sessions in this context."""
-    token = _api_key_override.set(api_key)
-    try:
-        yield
-    finally:
-        _api_key_override.reset(token)
-
-
-def _run_cloud(args: argparse.Namespace, coro: Coroutine[Any, Any, None]) -> None:
-    """Run a cloud coroutine, honoring `--url` and `--api-key` overrides."""
-    with (
-        server_url_override(getattr(args, "url", None)),
-        api_key_override(getattr(args, "api_key", None)),
-    ):
-        asyncio.run(coro)
-
-
-def load_cached_auth() -> tuple[ConstantAuth | FileCacheAuth, str]:
-    """Load credentials from context overrides, environment variables, or disk cache.
-
-    The server URL is taken from an active `server_url_override`, `SUPERNOTE_URL`,
-    or the cached credentials. The API key is taken from an active
-    `api_key_override` or `SUPERNOTE_API_KEY`.
-    """
-    url = _server_url_override.get() or os.environ.get("SUPERNOTE_URL")
-    api_key = _api_key_override.get() or os.environ.get("SUPERNOTE_API_KEY")
-    cache_path = os.path.expanduser("~/.cache/supernote.pkl")
-
-    if api_key:
-        if not url and os.path.exists(cache_path):
-            url = FileCacheAuth(cache_path).get_host()
-        if not url:
-            print(
-                "Error: Server URL required when using an API key "
-                "(pass --url or set SUPERNOTE_URL)."
-            )
-            sys.exit(1)
-        return ConstantAuth(api_key), url
-
-    if not os.path.exists(cache_path) and not url:
-        print(f"Error: No cached credentials found at {cache_path}")
-        print(
-            "Please run 'supernote cloud login --url <URL> <EMAIL>' "
-            "or set SUPERNOTE_API_KEY and SUPERNOTE_URL."
-        )
-        sys.exit(1)
-
-    auth = FileCacheAuth(cache_path)
-    if not url:
-        url = auth.get_host()
-        if not url:
-            print("Error: No server URL found in cached credentials.")
-            print("Please run 'supernote cloud login --url <URL> <EMAIL>' first.")
-            sys.exit(1)
-
-    return auth, url
-
-
-@asynccontextmanager
-async def create_session() -> AsyncGenerator[Supernote]:
-    """Initialize Supernote session with API key or cached credentials."""
-    auth, url = load_cached_auth()
-    async with Supernote.from_auth(auth, host=url) as sn:
-        yield sn
-
-
-def setup_logging(verbose: bool = False) -> None:
-    """Setup logging configuration."""
-    level = logging.DEBUG if verbose else logging.INFO
-    logging.basicConfig(
-        level=level,
-        format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-        stream=sys.stdout,
-    )
-    # Enable debug logging for cloud modules and aiohttp
-    if verbose:
-        logging.getLogger("supernote").setLevel(logging.DEBUG)
-        logging.getLogger("aiohttp").setLevel(logging.DEBUG)
+__all__ = [
+    "add_parser",
+    "api_key_override",
+    "create_session",
+    "server_url_override",
+]
 
 
 async def async_cloud_login(
@@ -723,144 +623,6 @@ def subcommand_cloud_search(args: argparse.Namespace) -> None:
     )
 
 
-def _format_socket_event_item(
-    item: SocketIoMessageTemplate | ScheduleMessageTemplate | DigestMessageTemplate,
-) -> list[str]:
-    """Format a Socket.IO push notification payload item for CLI display."""
-    lines = [f"  - Action: {item.message_type or 'UNKNOWN'}"]
-    if item.equipment_no:
-        lines.append(f"    Equipment: {item.equipment_no}")
-    if isinstance(item, SocketIoMessageTemplate):
-        if item.id is not None:
-            lines.append(f"    Item ID: {item.id}")
-        if item.file_type:
-            lines.append(f"    File Type: {item.file_type}")
-        name = item.new_name or item.original_name
-        if name:
-            lines.append(f"    File Name: {name}")
-        path = item.new_path or item.original_path
-        if path:
-            lines.append(f"    File Path: {path}")
-    elif isinstance(item, ScheduleMessageTemplate):
-        if item.task_list_id:
-            lines.append(f"    Task List ID: {item.task_list_id}")
-        if item.task_id:
-            lines.append(f"    Task ID: {item.task_id}")
-    elif isinstance(item, DigestMessageTemplate):
-        if item.data_type:
-            lines.append(f"    Data Type: {item.data_type}")
-        if item.id is not None:
-            lines.append(f"    Item ID: {item.id}")
-        if item.summary_group_id:
-            lines.append(f"    Summary Group ID: {item.summary_group_id}")
-        if item.summary_id:
-            lines.append(f"    Summary ID: {item.summary_id}")
-        if item.file_id is not None:
-            lines.append(f"    File ID: {item.file_id}")
-    return lines
-
-
-async def async_cloud_socket(
-    duration: float = 10.0,
-    conn_type: str = "ANDROID",
-    verbose: bool = False,
-) -> None:
-    """Connect to Socket.IO real-time server, verify heartbeat, and listen for events."""
-    setup_logging(verbose)
-    try:
-        auth_data, base_url = load_cached_auth()
-        token = await auth_data.async_get_access_token()
-
-        random_val = str(int(time.time() * 1000))
-        sign = compute_handshake_signature(token, conn_type, random_val)
-
-        params = SocketHandshakeParams(
-            token=token,
-            type=conn_type,
-            random=random_val,
-            sign=sign,
-        )
-
-        print(f"Connecting to Socket.IO server at {base_url}...")
-        print(
-            f"  Handshake parameters: type='{conn_type}', random='{random_val}', sign='{sign[:8]}...'"
-        )
-
-        socket_client = SupernoteSocketClient(base_url)
-        await socket_client.connect(params)
-        print("\033[1;32m[SUCCESS] Connected to Socket.IO real-time server!\033[0m")
-
-        # Test heartbeat ping
-        print("\nTesting heartbeat ping (ratta_ping)...")
-        try:
-            await socket_client.ping(timeout=3.0)
-            print("  Ping: \033[1;32mOK (Received response)\033[0m")
-        except Exception as err:
-            print(f"  Ping failed: {err}")
-
-        # Test status check
-        print("Testing status check (ClientMessage status)...")
-        try:
-            await socket_client.check_status(timeout=3.0)
-            print("  Status check: \033[1;32mOK (Received status confirmation)\033[0m")
-        except Exception as err:
-            print(f"  Status check failed: {err}")
-
-        if duration > 0:
-            print(
-                f"\nListening for Socket.IO push events for {duration} seconds (Press Ctrl+C to stop)..."
-            )
-        else:
-            print(
-                "\nListening for Socket.IO push events indefinitely (Press Ctrl+C to stop)..."
-            )
-        print("=" * 60)
-
-        async def _listen_loop() -> None:
-            async for msg in socket_client.messages():
-                print(
-                    f"\n\033[1;34m[SOCKET EVENT]\033[0m Code: {msg.code}, Type: {msg.msg_type}, Msg: {msg.msg}"
-                )
-                if msg.data:
-                    for item in msg.data:
-                        for line in _format_socket_event_item(item):
-                            print(line)
-
-        try:
-            if duration > 0:
-                await asyncio.wait_for(_listen_loop(), timeout=duration)
-            else:
-                await _listen_loop()
-        except asyncio.TimeoutError:
-            print(f"\nCompleted listening duration of {duration} seconds.")
-        except KeyboardInterrupt:
-            print("\nListening stopped by user.")
-        finally:
-            await socket_client.disconnect()
-            print("Disconnected cleanly from Socket.IO server.")
-
-    except SupernoteException as err:
-        print(f"Error: {err}")
-        sys.exit(1)
-    except Exception as err:
-        print(f"Unexpected error: {err}")
-        if verbose:
-            traceback.print_exc()
-        sys.exit(1)
-
-
-def subcommand_cloud_socket(args: argparse.Namespace) -> None:
-    """Handler for cloud-socket subcommand."""
-    _run_cloud(
-        args,
-        async_cloud_socket(
-            duration=args.duration,
-            conn_type=args.type,
-            verbose=args.verbose,
-        ),
-    )
-
-
 async def async_cloud_keys_list(verbose: bool = False) -> None:
     """List active static Bearer API keys for the logged-in user."""
     setup_logging(verbose)
@@ -1147,167 +909,6 @@ def subcommand_cloud_ai_models(args: argparse.Namespace) -> None:
     )
 
 
-async def async_cloud_seed(
-    url: str = "http://127.0.0.1:8080",
-    email: str = "debug@example.com",
-    password: str = "password",
-    verbose: bool = False,
-) -> None:
-    """Populate development server with sample notes and schedule tasks."""
-
-    if verbose:
-        logging.basicConfig(level=logging.DEBUG)
-
-    print(f"==> Connecting to server at {url}...")
-    try:
-        sn = await Supernote.login(email, password, host=url)
-    except Exception:
-        print(f"User {email} not found, attempting registration via AdminClient...")
-        import aiohttp  # noqa: PLC0415
-
-        from supernote.client.admin import AdminClient  # noqa: PLC0415
-        from supernote.client.client import Client  # noqa: PLC0415
-
-        async with aiohttp.ClientSession() as session:
-            admin_client = AdminClient(Client(session, host=url))
-            password_md5 = hashlib.md5(password.encode("utf-8")).hexdigest()
-            await admin_client.register(email, password_md5, "Debug User")
-        sn = await Supernote.login(email, password, host=url)
-
-    async with sn:
-        print(f"✓ Logged in as {email}")
-
-        schedule = ScheduleClient(sn.client)
-
-        print("\n--- Creating Task Groups & Tasks ---")
-
-        # Group 0: Inbox
-        print("Created Inbox Tasks (group_id=None)")
-        await schedule.create_task(
-            None,
-            "Review handwritten meeting notes",
-            detail="Check OCR transcripts and summarize key takeaways",
-            status="needsAction",
-            importance="high",
-        )
-        await schedule.create_task(
-            None,
-            "Organize Supernote inbox folder",
-            detail="Sort recent .note files into projects and document categories",
-            status="needsAction",
-            importance="normal",
-        )
-
-        # Group 1: Work & Projects
-        g1 = await schedule.create_group("Work & Projects")
-        assert g1.task_list_id is not None
-        g1_id = g1.task_list_id
-        print(f"Created Group: Work & Projects (id={g1_id})")
-
-        await schedule.create_task(
-            g1_id,
-            "Finalize Q3 Supernote Architecture Proposal",
-            detail="Review VFS layer and MCP server integration.",
-            status="needsAction",
-            importance="high",
-        )
-        await schedule.create_task(
-            g1_id,
-            "Deploy Partner App Integration",
-            detail="Verify OAuth & API sync flows against server",
-            status="needsAction",
-            importance="high",
-        )
-        await schedule.create_task(
-            g1_id,
-            "Setup CI/CD Pipeline for Supernote",
-            detail="Automate ruff, mypy and pytest runs on PR",
-            status="completed",
-            importance="normal",
-        )
-
-        # Group 2: Personal & Notes
-        g2 = await schedule.create_group("Personal & Notes")
-        assert g2.task_list_id is not None
-        g2_id = g2.task_list_id
-        print(f"Created Group: Personal & Notes (id={g2_id})")
-
-        await schedule.create_task(
-            g2_id,
-            "Buy Stylus Replacement Nibs",
-            detail="Check Supernote store for FeelWrite 2 nibs",
-            status="needsAction",
-            importance="normal",
-        )
-        await schedule.create_task(
-            g2_id,
-            "Weekly Journal Review",
-            detail="Review handwritten notes from last week",
-            status="needsAction",
-            importance="high",
-        )
-
-        print("\n--- Creating Cloud Directories & Uploading Files ---")
-        folders = [
-            "/NOTE",
-            "/NOTE/Note",
-            "/NOTE/MyStyle",
-            "/DOCUMENT",
-            "/DOCUMENT/Document",
-            "/EXPORT",
-            "/SCREENSHOT",
-            "/INBOX",
-        ]
-        for folder in folders:
-            try:
-                await sn.device.create_folder(folder, equipment_no="WEB")
-                print(f"Created folder: {folder}")
-            except Exception:
-                pass
-
-        test_notes = [
-            ("tests/testdata/20251207_221454.note", "/NOTE/Note/20251207_221454.note"),
-            ("tests/testdata/philips/test.note", "/NOTE/Note/Meeting_Notes.note"),
-            ("tests/testdata/philips/manta.note", "/NOTE/Note/Project_Ideas.note"),
-            (
-                "tests/testdata/dsummersl/sn2md_20260618.note",
-                "/NOTE/Note/Weekly_Journal.note",
-            ),
-            (
-                "tests/testdata/mmujynya/stroller.note",
-                "/DOCUMENT/Document/Stroller_Specs.note",
-            ),
-            (
-                "tests/testdata/philips/horizontal_1090.note",
-                "/DOCUMENT/Document/Horizontal_Diagram.note",
-            ),
-        ]
-
-        for local_file, remote_path in test_notes:
-            path_obj = Path(local_file)
-            if path_obj.exists():
-                content = path_obj.read_bytes()
-                print(
-                    f"Uploading {local_file} -> {remote_path} ({len(content)} bytes)..."
-                )
-                await sn.device.upload_content(remote_path, content, equipment_no="WEB")
-                print(f"  ✓ Uploaded {remote_path}")
-
-        print("\n=== Server Seed Completed Successfully! ===")
-
-
-def subcommand_cloud_seed(args) -> None:
-    """Handler for cloud-seed subcommand."""
-    asyncio.run(
-        async_cloud_seed(
-            url=args.url,
-            email=args.email,
-            password=args.password,
-            verbose=args.verbose,
-        )
-    )
-
-
 def add_parser(subparsers: Any) -> None:
     """Add the cloud subparser to the main subparsers."""
     # Allow `--url` and `--api-key` on session-backed cloud subcommands without
@@ -1343,23 +944,7 @@ def add_parser(subparsers: Any) -> None:
     )
     cloud_subparsers = cloud_parser.add_subparsers(dest="cloud_command", required=True)
 
-    # 'cloud seed' subcommand
-    parser_seed = cloud_subparsers.add_parser(
-        "seed", help="Seed development server with sample notes and schedule tasks"
-    )
-    parser_seed.add_argument(
-        "--url", type=str, default="http://127.0.0.1:8080", help="Server URL"
-    )
-    parser_seed.add_argument(
-        "--email", type=str, default="debug@example.com", help="User email"
-    )
-    parser_seed.add_argument(
-        "--password", type=str, default="password", help="User password"
-    )
-    parser_seed.add_argument(
-        "-v", "--verbose", action="store_true", help="Enable verbose logging"
-    )
-    parser_seed.set_defaults(func=subcommand_cloud_seed)
+    seed_cli.register_parsers(cloud_subparsers)
 
     # 'cloud login' subcommand
     parser_login = cloud_subparsers.add_parser(
@@ -1578,28 +1163,7 @@ def add_parser(subparsers: Any) -> None:
     )
     parser_search.set_defaults(func=subcommand_cloud_search)
 
-    # 'cloud socket' subcommand
-    parser_socket = cloud_subparsers.add_parser(
-        "socket",
-        help="Connect to Socket.IO real-time server and listen for push events",
-        parents=[auth_subparser],
-    )
-    parser_socket.add_argument(
-        "--duration",
-        type=float,
-        default=10.0,
-        help="Duration in seconds to listen for events (0 for indefinite)",
-    )
-    parser_socket.add_argument(
-        "--type",
-        type=str,
-        default="ANDROID",
-        help="Handshake connection type parameter (default: ANDROID)",
-    )
-    parser_socket.add_argument(
-        "-v", "--verbose", action="store_true", help="Enable verbose logging"
-    )
-    parser_socket.set_defaults(func=subcommand_cloud_socket)
+    socket_cli.register_parsers(cloud_subparsers, auth_subparser=auth_subparser)
 
     # 'cloud wiki' subcommand group
     parser_wiki = cloud_subparsers.add_parser(
