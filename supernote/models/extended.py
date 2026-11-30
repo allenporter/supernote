@@ -9,6 +9,7 @@ background task inspection (`FileProcessingStatusDTO`, `FileProcessingStatusVO`,
 """
 
 from dataclasses import dataclass, field
+from enum import StrEnum
 
 from mashumaro import field_options
 from mashumaro.config import BaseConfig
@@ -598,6 +599,15 @@ class WebAiStatusVO(BaseResponse):
         serialize_by_alias = True
 
 
+class AiRole(StrEnum):
+    """Canonical AI pipeline roles."""
+
+    OCR = "ocr"
+    SUMMARY = "summary"
+    EMBEDDING = "embedding"
+    TEXT = "text"
+
+
 @dataclass
 class WebAiProviderModelsVO(DataClassJSONMixin):
     """Configured AI provider entry with its supported roles and discovered models."""
@@ -606,10 +616,14 @@ class WebAiProviderModelsVO(DataClassJSONMixin):
     """Configured provider key from `ai.providers` or a built-in provider name (e.g. ``'ollama'``, ``'openrouter'``)."""
     provider_type: str = field(metadata=field_options(alias="providerType"))
     """Backend implementation type handling this provider (``'openai'``, ``'gemini'``, ``'apple'``, or ``'fake_ai'``)."""
-    capabilities: list[str] = field(default_factory=list)
-    """AI roles this provider backend can serve (e.g. ``['ocr']`` for Apple Vision, or all four for Gemini/OpenAI)."""
+    capabilities: list[AiRole] = field(default_factory=list)
+    """AI roles this provider backend can serve (e.g. ``[AiRole.OCR]`` for Apple Vision, or all four for Gemini/OpenAI)."""
     models: list[str] = field(default_factory=list)
     """Sorted model IDs discovered from this provider."""
+    default_models: dict[AiRole, str] = field(
+        default_factory=dict, metadata=field_options(alias="defaultModels")
+    )
+    """Recommended default model IDs keyed by `AiRole` (e.g. ``{AiRole.OCR: 'gemini-3.5-flash-lite'}``)."""
     error: str | None = None
     """Non-fatal error message if live model discovery failed."""
 

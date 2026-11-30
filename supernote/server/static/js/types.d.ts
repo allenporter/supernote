@@ -453,6 +453,7 @@ interface AiProviderModels {
     providerType: string;
     capabilities: string[];
     models: string[];
+    defaultModels?: Record<string, string>;
     error: string | null;
 }
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from supernote.models.extended import AiRole
 from supernote.server.ai.models.ocr import OcrModel
 from supernote.server.keys import COMPONENT_LOADER_KEY
 
@@ -85,5 +86,9 @@ async def async_setup_ocr(core: ServerCore, registrar: AiRegistrar) -> None:
 
     registrar.register_ocr("apple", _create)
     registrar.register_model_lister(
-        "apple", _list_models, singleton=True, provider_names=_provider_names
+        "apple",
+        _list_models,
+        singleton=True,
+        provider_names=_provider_names,
+        default_models={AiRole.OCR: RecognitionLevel.VISION_ACCURATE.value},
     )

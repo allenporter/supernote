@@ -972,6 +972,12 @@ test('AiModelConfigCard: preserves prompt_override, clears stale model on provid
                                 providerType: 'gemini',
                                 capabilities: ['ocr', 'summary', 'embedding', 'text'],
                                 models: ['gemini-2.5-flash', 'gemini-2.5-pro'],
+                                defaultModels: {
+                                    ocr: 'gemini-3.5-flash-lite',
+                                    summary: 'gemini-3.5-flash-lite',
+                                    embedding: 'gemini-embedding-2',
+                                    text: 'gemini-3.5-flash-lite',
+                                },
                                 error: null,
                             },
                         ],
@@ -1112,6 +1118,101 @@ test('AiModelConfigCard: preserves prompt_override, clears stale model on provid
             );
         } finally {
             partialScope.unmount();
+        }
+
+        // Connecting Gemini with zero roles configured pre-fills recommended defaults and prioritizes models by role
+        const freshScope = await mountComposable(() =>
+            AiModelConfigCard.setup(
+                {
+                    aiStatus: {
+                        hasApiKey: false,
+                        ocrEnabled: false,
+                        ocrModel: null,
+                        summaryEnabled: false,
+                        summaryModel: null,
+                        vectorSearchEnabled: false,
+                        embeddingModel: null,
+                        textEnabled: false,
+                        textModel: null,
+                        model: null,
+                    },
+                    aiComponent: {
+                        ...props.aiComponent,
+                        config: { enabled: true },
+                    },
+                },
+                { emit() {} },
+            ),
+        );
+        try {
+            freshScope.result.editing.value = true;
+            await freshScope.result.handleProviderUpdated({
+                domain: 'gemini',
+                enabled: true,
+                running: true,
+                source: 'database',
+                readOnly: false,
+                runtimeConfigurable: true,
+                restartRequired: false,
+                config: { enabled: true, providers: { gemini: {} } },
+            });
+            assert.equal(freshScope.result.drafts.value.ocr.provider, 'gemini');
+            assert.equal(freshScope.result.drafts.value.ocr.model, 'gemini-3.5-flash-lite');
+            assert.equal(freshScope.result.drafts.value.summary.provider, 'gemini');
+            assert.equal(freshScope.result.drafts.value.summary.model, 'gemini-3.5-flash-lite');
+            assert.equal(freshScope.result.drafts.value.embedding.provider, 'gemini');
+            assert.equal(freshScope.result.drafts.value.embedding.model, 'gemini-embedding-2');
+            assert.equal(freshScope.result.drafts.value.text.provider, '');
+
+            // Editing an already-discovered provider does NOT re-populate cleared roles
+            freshScope.result.clearRole('ocr');
+            freshScope.result.clearRole('summary');
+            freshScope.result.clearRole('embedding');
+            await freshScope.result.handleProviderUpdated({
+                domain: 'gemini',
+                enabled: true,
+                running: true,
+                source: 'database',
+                readOnly: false,
+                runtimeConfigurable: true,
+                restartRequired: false,
+                config: { enabled: true, providers: { gemini: {} } },
+            });
+            assert.equal(freshScope.result.drafts.value.ocr.provider, '');
+
+            // Selecting gemini on text role auto-fills flash-lite from server defaultModels; embedding role sorts embed models first
+            freshScope.result.discoveredProviders.value = [
+                {
+                    name: 'gemini',
+                    providerType: 'gemini',
+                    capabilities: ['ocr', 'summary', 'embedding', 'text'],
+                    models: ['gemini-3.5-flash-lite', 'gemini-embedding-2', 'gemini-2.5-pro'],
+                    defaultModels: {
+                        ocr: 'gemini-3.5-flash-lite',
+                        summary: 'gemini-3.5-flash-lite',
+                        embedding: 'gemini-embedding-2',
+                        text: 'gemini-3.5-flash-lite',
+                    },
+                    error: null,
+                },
+            ];
+            freshScope.result.drafts.value.text.provider = 'gemini';
+            freshScope.result.onProviderChange('text');
+            assert.equal(freshScope.result.drafts.value.text.model, 'gemini-3.5-flash-lite');
+            freshScope.result.drafts.value.embedding.provider = 'gemini';
+            freshScope.result.drafts.value.ocr.provider = 'gemini';
+            assert.deepEqual(freshScope.result.modelOptionsFor('embedding'), [
+                'gemini-embedding-2',
+                'gemini-3.5-flash-lite',
+                'gemini-2.5-pro',
+            ]);
+            assert.deepEqual(freshScope.result.modelOptionsFor('ocr'), [
+                'gemini-3.5-flash-lite',
+                'gemini-2.5-pro',
+                'gemini-embedding-2',
+            ]);
+        } finally {
+            freshScope.unmount();
         }
     } finally {
         await logout({ reload: false });

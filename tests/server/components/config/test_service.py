@@ -7,7 +7,7 @@ import os
 from collections.abc import Generator
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 import yaml
@@ -16,6 +16,7 @@ from pytest_aiohttp import AiohttpServer
 
 from supernote.models.base import TaskType
 from supernote.models.config import ComponentConfigSource
+from supernote.models.extended import AiRole
 from supernote.server.components import BUILTIN_COMPONENTS, BuiltinComponentSpec
 from supernote.server.components.ai import (
     EMBEDDING_MODEL_KEY,
@@ -1121,6 +1122,27 @@ async def test_gemini_live_api_key_rotation_and_clearing(
         .providers["gemini"]
         .api_key
         == "sk-old"
+    )
+
+    # Discovery exposes server-side defaultModels for Gemini matching legacy ServerConfig defaults.
+    ai_comp = loader.get("ai")
+    assert isinstance(ai_comp, AiComponent)
+    with patch(
+        "supernote.server.components.gemini.backend.GeminiBackend.list_models",
+        AsyncMock(return_value=["gemini-3.5-flash-lite", "gemini-embedding-2"]),
+    ):
+        discovered = await ai_comp.discover_models()
+    assert len(discovered) == 1
+    assert discovered[0].default_models == {
+        AiRole.OCR: "gemini-3.5-flash-lite",
+        AiRole.SUMMARY: "gemini-3.5-flash-lite",
+        AiRole.EMBEDDING: "gemini-embedding-2",
+        AiRole.TEXT: "gemini-3.5-flash-lite",
+    }
+    assert discovered[0].default_models[AiRole.OCR] == ServerConfig.gemini_ocr_model
+    assert (
+        discovered[0].default_models[AiRole.EMBEDDING]
+        == ServerConfig.gemini_embedding_model
     )
 
     # Rotating `api_key` updates `providers.gemini.api_key` cleanly.

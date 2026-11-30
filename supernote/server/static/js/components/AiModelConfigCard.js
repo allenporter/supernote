@@ -444,6 +444,7 @@ export default {
             return saved.provider !== cur.provider || saved.model !== cur.model;
         });
 
+        /** @returns {Promise<boolean>} */
         const loadModels = async () => {
             const seq = ++modelsLoadSeq;
             loadingModels.value = true;
@@ -452,11 +453,14 @@ export default {
                 const providers = await fetchAiModels();
                 if (seq === modelsLoadSeq) {
                     discoveredProviders.value = providers;
+                    return true;
                 }
+                return false;
             } catch (e) {
                 if (seq === modelsLoadSeq) {
                     loadModelsError.value = getErrorMessage(e);
                 }
+                return false;
             } finally {
                 if (seq === modelsLoadSeq) {
                     loadingModels.value = false;
@@ -475,13 +479,54 @@ export default {
         };
 
         /**
+         * Return the server-advertised default model ID for `providerName` and `roleKey`, if any.
+         * @param {string} providerName
+         * @param {AiRoleKey} roleKey
+         * @returns {string}
+         */
+        const defaultModelForProvider = (providerName, roleKey) => {
+            const match = discoveredProviders.value.find((p) => p.name === providerName);
+            return match?.defaultModels?.[roleKey] || '';
+        };
+
+        /**
          * Forward provider component updates to `SystemPanel` and immediately refresh discovered models.
+         * When a newly enabled provider advertises server-side `defaultModels` and no roles are configured yet,
+         * pre-fill the primary roles so the admin can save in one click.
          * @param {SystemComponentStatus} updated
          */
         const handleProviderUpdated = async (updated) => {
             emit('updated', updated);
-            if (editing.value && !props.aiComponent?.readOnly) {
-                await loadModels();
+            if (!editing.value || props.aiComponent?.readOnly) return;
+            const prevNames = new Set(discoveredProviders.value.map((p) => p.name));
+            const loaded = await loadModels();
+            if (!loaded || !editing.value) return;
+            const noRolesConfigured = !AI_ROLES.some((r) => Boolean(drafts.value[r.key].provider));
+            if (updated.enabled && noRolesConfigured) {
+                const match = discoveredProviders.value.find(
+                    (p) =>
+                        p.providerType === updated.domain &&
+                        !prevNames.has(p.name) &&
+                        !p.error &&
+                        p.defaultModels &&
+                        Object.keys(p.defaultModels).length > 0,
+                );
+                if (match?.defaultModels) {
+                    for (const key of /** @type {AiRoleKey[]} */ ([
+                        'ocr',
+                        'summary',
+                        'embedding',
+                    ])) {
+                        const model = match.defaultModels[key];
+                        if (model && match.capabilities.includes(key)) {
+                            drafts.value[key] = {
+                                ...drafts.value[key],
+                                provider: match.name,
+                                model,
+                            };
+                        }
+                    }
+                }
             }
         };
 
@@ -522,7 +567,14 @@ export default {
             const providerName = drafts.value[roleKey].provider;
             if (!providerName) return [];
             const match = discoveredProviders.value.find((p) => p.name === providerName);
-            return match ? match.models : [];
+            if (!match) return [];
+            const isEmbeddingRole = roleKey === 'embedding';
+            return [...match.models].sort((a, b) => {
+                const aEmbed = a.toLowerCase().includes('embed');
+                const bEmbed = b.toLowerCase().includes('embed');
+                if (aEmbed === bEmbed) return 0;
+                return isEmbeddingRole ? (aEmbed ? -1 : 1) : aEmbed ? 1 : -1;
+            });
         };
 
         /**
@@ -537,6 +589,9 @@ export default {
             const nextModels = modelOptionsFor(roleKey);
             if (draft.model && !nextModels.includes(draft.model)) {
                 draft.model = '';
+            }
+            if (!draft.model) {
+                draft.model = defaultModelForProvider(draft.provider, roleKey);
             }
         };
 
