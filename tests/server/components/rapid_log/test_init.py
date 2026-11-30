@@ -19,8 +19,8 @@ async def test_rapid_log_component_lifecycle(
     component = loader.get("rapid_log")
     assert isinstance(component, Component)
     assert component.domain == "rapid_log"
-    assert component.dependencies == ()
-    assert component.platforms == ()
+    assert component.dependencies == ("transcript",)
+    assert component.platforms == ("processor",)
     assert isinstance(component_core.app[RAPID_LOG_SERVICE_KEY], RapidLogService)
 
     await loader.async_stop_all(component_core)

@@ -193,6 +193,7 @@ class RapidLogService:
         previous_text: str | None,
         current_text: str | None,
         timestamp_ms: int | None = None,
+        emit_event: bool = True,
     ) -> list[RapidLogDiffDO]:
         """Diff two page transcripts and persist any Rapid Log item changes."""
         diffs = diff_rapid_log_text(previous_text, current_text)
@@ -214,7 +215,7 @@ class RapidLogService:
         async with self._session_manager.session() as session:
             session.add_all(rows)
             await session.commit()
-        if self._event_bus is not None:
+        if emit_event and self._event_bus is not None:
             await self._event_bus.publish(
                 RapidLogDiffsRecordedEvent(
                     user_id=user_id,
@@ -226,6 +227,46 @@ class RapidLogService:
                 )
             )
         return rows
+
+    async def backfill_page(
+        self,
+        *,
+        user_id: int,
+        file_id: int,
+        page_id: str,
+        page_index: int | None,
+        text_content: str | None,
+        timestamp_ms: int | None = None,
+    ) -> list[RapidLogDiffDO]:
+        """Seed `f_rapid_log_diff` once for a page without emitting domain events.
+
+        Skips pages that already have recorded Rapid Log diffs so backfill is
+        idempotent across live OCR events, restarts, and admin reprocessing.
+        """
+        if not text_content or not text_content.strip():
+            return []
+        async with self._session_manager.session() as session:
+            existing_id = await session.scalar(
+                select(RapidLogDiffDO.id)
+                .where(
+                    RapidLogDiffDO.user_id == user_id,
+                    RapidLogDiffDO.file_id == file_id,
+                    RapidLogDiffDO.page_id == page_id,
+                )
+                .limit(1)
+            )
+        if existing_id is not None:
+            return []
+        return await self.record_page_diff(
+            user_id=user_id,
+            file_id=file_id,
+            page_id=page_id,
+            page_index=page_index,
+            previous_text=None,
+            current_text=text_content,
+            timestamp_ms=timestamp_ms,
+            emit_event=False,
+        )
 
     async def list_diffs(
         self,

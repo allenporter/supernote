@@ -51,8 +51,8 @@ class RapidLogComponent:
     """Vertical component for structured Bullet Journal Rapid Logging and timeline diffs."""
 
     domain = "rapid_log"
-    dependencies: tuple[str, ...] = ()
-    platforms: tuple[str, ...] = ()
+    dependencies: tuple[str, ...] = ("transcript",)
+    platforms: tuple[str, ...] = ("processor",)
 
     async def async_setup(self, core: ServerCore, config: Mapping[str, Any]) -> None:
         """Instantiate `RapidLogService` and expose it via `RAPID_LOG_SERVICE_KEY`."""
