@@ -45,6 +45,14 @@ const AI_ROLES = [
     },
 ];
 
+/** @type {Record<AiRoleKey, string>} */
+const GEMINI_ROLE_DEFAULTS = {
+    ocr: 'gemini-3.5-flash-lite',
+    summary: 'gemini-3.5-flash-lite',
+    embedding: 'gemini-embedding-2',
+    text: 'gemini-3.5-flash-lite',
+};
+
 /** @type {Record<string, string>} */
 const SOURCE_LABELS = {
     env: 'ENV',
@@ -475,13 +483,54 @@ export default {
         };
 
         /**
+         * Return the recommended default model ID for `providerName` and `roleKey`, if any.
+         * @param {string} providerName
+         * @param {AiRoleKey} roleKey
+         * @returns {string}
+         */
+        const defaultModelForProvider = (providerName, roleKey) => {
+            const match = discoveredProviders.value.find((p) => p.name === providerName);
+            const providerType = match?.providerType || (providerName === 'gemini' ? 'gemini' : '');
+            return providerType === 'gemini' ? GEMINI_ROLE_DEFAULTS[roleKey] : '';
+        };
+
+        /**
          * Forward provider component updates to `SystemPanel` and immediately refresh discovered models.
+         * When Google Gemini is newly connected and no roles are configured yet, pre-fill recommended defaults.
          * @param {SystemComponentStatus} updated
          */
         const handleProviderUpdated = async (updated) => {
             emit('updated', updated);
             if (editing.value && !props.aiComponent?.readOnly) {
                 await loadModels();
+                const noRolesConfigured = !AI_ROLES.some((r) =>
+                    Boolean(drafts.value[r.key].provider),
+                );
+                if (updated.domain === 'gemini' && updated.enabled && noRolesConfigured) {
+                    const rawProviders = updated.config?.providers;
+                    const providerName =
+                        rawProviders &&
+                        typeof rawProviders === 'object' &&
+                        !Array.isArray(rawProviders) &&
+                        Object.keys(rawProviders).length > 0
+                            ? Object.hasOwn(rawProviders, 'gemini')
+                                ? 'gemini'
+                                : Object.keys(rawProviders).sort()[0]
+                            : '';
+                    if (providerName) {
+                        for (const key of /** @type {AiRoleKey[]} */ ([
+                            'ocr',
+                            'summary',
+                            'embedding',
+                        ])) {
+                            drafts.value[key] = {
+                                ...drafts.value[key],
+                                provider: providerName,
+                                model: GEMINI_ROLE_DEFAULTS[key],
+                            };
+                        }
+                    }
+                }
             }
         };
 
@@ -522,7 +571,14 @@ export default {
             const providerName = drafts.value[roleKey].provider;
             if (!providerName) return [];
             const match = discoveredProviders.value.find((p) => p.name === providerName);
-            return match ? match.models : [];
+            if (!match) return [];
+            const isEmbeddingRole = roleKey === 'embedding';
+            return [...match.models].sort((a, b) => {
+                const aEmbed = a.toLowerCase().includes('embed');
+                const bEmbed = b.toLowerCase().includes('embed');
+                if (aEmbed === bEmbed) return 0;
+                return isEmbeddingRole ? (aEmbed ? -1 : 1) : aEmbed ? 1 : -1;
+            });
         };
 
         /**
@@ -537,6 +593,9 @@ export default {
             const nextModels = modelOptionsFor(roleKey);
             if (draft.model && !nextModels.includes(draft.model)) {
                 draft.model = '';
+            }
+            if (!draft.model) {
+                draft.model = defaultModelForProvider(draft.provider, roleKey);
             }
         };
 
