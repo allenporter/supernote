@@ -1,5 +1,6 @@
 import asyncio
 from collections.abc import AsyncGenerator
+from unittest.mock import patch
 
 import freezegun
 import pytest
@@ -133,3 +134,31 @@ async def test_set_value_prunes_expired_keys(
 
     assert "abandoned:1" not in keys
     assert keys >= {"active:1", "active:2"}
+
+
+async def test_get_values_by_prefix_filters_escapes_and_expires(
+    coordination_service: SqliteCoordinationService,
+) -> None:
+    """Verify get_values_by_prefix returns matching non-expired keys and escapes SQL wildcards."""
+    base_ts = 1_704_110_400.0
+    with patch("time.time", return_value=base_ts):
+        await coordination_service.set_value("component_config:ai", '{"a":1}', ttl=100)
+        await coordination_service.set_value("component_config:mcp", '{"b":2}', ttl=10)
+        await coordination_service.set_value("componentXconfig:other", "x", ttl=100)
+        await coordination_service.set_value("other:key", "y", ttl=100)
+
+        assert await coordination_service.get_values_by_prefix("") == {}
+        assert await coordination_service.get_values_by_prefix("component_config:") == {
+            "component_config:ai": '{"a":1}',
+            "component_config:mcp": '{"b":2}',
+        }
+
+    with patch("time.time", return_value=base_ts + 20.0):
+        assert await coordination_service.get_values_by_prefix("component_config:") == {
+            "component_config:ai": '{"a":1}',
+        }
+
+    async with coordination_service._session_manager.session() as session:
+        result = await session.execute(select(KeyValueDO.key))
+        keys = set(result.scalars().all())
+    assert "component_config:mcp" not in keys

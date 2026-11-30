@@ -36,6 +36,10 @@ class CoordinationService(ABC):
         """Get a value by key."""
 
     @abstractmethod
+    async def get_values_by_prefix(self, prefix: str) -> dict[str, str]:
+        """Get all non-expired key-value pairs starting with the given prefix."""
+
+    @abstractmethod
     async def delete_value(self, key: str) -> None:
         """Delete a key."""
 
@@ -97,6 +101,34 @@ class SqliteCoordinationService(CoordinationService):
                 return None
 
             return kv.value
+
+    async def get_values_by_prefix(self, prefix: str) -> dict[str, str]:
+        """Get all non-expired key-value pairs starting with the given prefix."""
+        if not prefix:
+            return {}
+        async with self._session_manager.session() as session:
+            stmt = select(KeyValueDO.key, KeyValueDO.value, KeyValueDO.expiry).where(
+                KeyValueDO.key.startswith(prefix, autoescape=True)
+            )
+            result = await session.execute(stmt)
+            rows = result.all()
+
+            now = time.time()
+            active: dict[str, str] = {}
+            expired_keys: list[str] = []
+            for key, value, expiry in rows:
+                if now > expiry:
+                    expired_keys.append(key)
+                else:
+                    active[key] = value
+
+            if expired_keys:
+                await session.execute(
+                    delete(KeyValueDO).where(KeyValueDO.key.in_(expired_keys))
+                )
+                await session.commit()
+
+            return active
 
     async def delete_value(self, key: str) -> None:
         """Delete a key."""
