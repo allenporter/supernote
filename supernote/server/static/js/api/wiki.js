@@ -8,7 +8,7 @@ import { ApiError, apiRequest, getToken } from './http.js';
  * @typedef {Object} WikiSourceRef
  * @property {string} source_type
  * @property {string} source_key
- * @property {number | null} [file_id]
+ * @property {string | null} [file_id]
  * @property {number | null} [last_event_seq]
  * @property {boolean} [is_source_deleted]
  * @property {string | null} [file_name]
@@ -18,7 +18,7 @@ import { ApiError, apiRequest, getToken } from './http.js';
 
 /**
  * @typedef {Object} WikiPage
- * @property {number} page_id
+ * @property {string} page_id
  * @property {string} slug
  * @property {string} title
  * @property {string} page_kind
@@ -38,12 +38,12 @@ import { ApiError, apiRequest, getToken } from './http.js';
 
 /**
  * @typedef {Object} WikiLintIssue
- * @property {number} issue_id
+ * @property {string} issue_id
  * @property {string} dedup_key
  * @property {string} issue_type
  * @property {string} severity
- * @property {number | null} page_id
- * @property {number | null} target_page_id
+ * @property {string | null} page_id
+ * @property {string | null} target_page_id
  * @property {string} description
  * @property {Record<string, any> | null} proposal
  * @property {string} status
@@ -451,16 +451,19 @@ export async function fetchWikiLintIssues(status = 'open') {
 }
 
 /**
- * @param {number} issueId
+ * @param {string} issueId
  * @param {'resolved' | 'dismissed'} [status='resolved']
  * @returns {Promise<WikiLintIssue>}
  */
 export async function resolveWikiLintIssue(issueId, status = 'resolved') {
-    const data = await apiRequest(`/api/extended/wiki/lint/${issueId}/resolve`, {
-        method: 'POST',
-        body: { status },
-        errorPrefix: 'Failed to resolve lint issue',
-    });
+    const data = await apiRequest(
+        `/api/extended/wiki/lint/${encodeURIComponent(String(issueId))}/resolve`,
+        {
+            method: 'POST',
+            body: { status },
+            errorPrefix: 'Failed to resolve lint issue',
+        },
+    );
     return data.issue;
 }
 

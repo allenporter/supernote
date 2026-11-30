@@ -664,7 +664,7 @@ export default {
         }
 
         /**
-         * @param {number} issueId
+         * @param {string} issueId
          * @param {'resolved' | 'dismissed'} resolution
          */
         async function handleResolveIssue(issueId, resolution) {

@@ -261,7 +261,7 @@ async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
         return WikiLintListVO(issues=issues).to_dict()
 
     async def resolve_wiki_lint_issue(
-        ctx: Context, issue_id: int, status: str = "resolved"
+        ctx: Context, issue_id: str, status: str = "resolved"
     ) -> dict[str, Any]:
         """Mark a wiki health (lint) issue as resolved or dismissed.
 
@@ -270,7 +270,7 @@ async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
         `upsert_wiki_page`, or to dismiss a false positive.
 
         Args:
-            issue_id: Numeric ID of the lint issue from `list_wiki_lint_issues`.
+            issue_id: Numeric ID string of the lint issue from `list_wiki_lint_issues`.
             status: Target status (`resolved` or `dismissed`; default `resolved`).
         """
         _ = ctx
@@ -279,8 +279,15 @@ async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
                 _AUTH_ERROR_MSG, ErrorCode.UNAUTHORIZED
             ).to_dict()
         try:
+            parsed_issue_id = int(issue_id)
+        except ValueError:
+            return create_error_response(
+                f"Invalid issue_id '{issue_id}': must be a numeric ID string.",
+                ErrorCode.BAD_REQUEST,
+            ).to_dict()
+        try:
             issue = await wiki_service.resolve_lint_issue(
-                user_id, issue_id, status=status
+                user_id, parsed_issue_id, status=status
             )
         except ValueError as err:
             return create_error_response(str(err), ErrorCode.BAD_REQUEST).to_dict()
