@@ -18,9 +18,10 @@ import secrets
 import time
 import urllib.parse
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any, cast
+from typing import Any, Protocol, cast, runtime_checkable
 
 import jwt
 from mashumaro import DataClassDictMixin
@@ -171,6 +172,37 @@ class SessionState(DataClassJSONMixin):
         return self.auth_method == AuthMethod.SESSION
 
 
+@runtime_checkable
+class AuthProvider(Protocol):
+    """Pluggable token authentication and credential-lifecycle provider.
+
+    Components contributing non-session authentication mechanisms (such as OAuth
+    2.1 grants or static API keys) register an `AuthProvider` with `AuthRegistrar`
+    via the ``"auth"`` platform (`<component>.auth:async_setup_auth`).
+    """
+
+    @property
+    def name(self) -> str:
+        """Unique provider identifier (e.g. ``'oauth'``, ``'api_keys'``)."""
+        ...
+
+    def matches_token(self, token: str) -> bool:
+        """Return True if this provider owns tokens matching ``token``'s format."""
+        ...
+
+    async def verify_token(self, token: str) -> SessionState | None:
+        """Verify ``token`` and return the authenticated `SessionState`, or None."""
+        ...
+
+    async def on_password_changed(self, user_id: int) -> None:
+        """React to a password change or reset for ``user_id``."""
+        ...
+
+    async def on_account_deleted(self, user_id: int) -> None:
+        """Purge all credentials belonging to ``user_id`` during account deletion."""
+        ...
+
+
 logger = logging.getLogger(__name__)
 
 JWT_ALGORITHM = "HS256"
@@ -189,6 +221,24 @@ class UserService:
         self._config = config
         self._coordination_service = coordination_service
         self._session_manager = session_manager
+        self._auth_providers: tuple[AuthProvider, ...] = ()
+
+    @property
+    def auth_providers(self) -> tuple[AuthProvider, ...]:
+        """Registered external token authentication providers."""
+        return self._auth_providers
+
+    def set_auth_providers(self, providers: Sequence[AuthProvider]) -> None:
+        """Bind finalized `AuthProvider` instances from the `"auth"` platform."""
+        self._auth_providers = tuple(providers)
+
+    async def _notify_password_changed(self, user_id: int) -> None:
+        for provider in self._auth_providers:
+            await provider.on_password_changed(user_id)
+
+    async def _notify_account_deleted(self, user_id: int) -> None:
+        for provider in self._auth_providers:
+            await provider.on_account_deleted(user_id)
 
     async def get_secret_key(self) -> str:
         """Return the JWT secret key, generating and persisting one in CoordinationService if unconfigured."""
@@ -426,6 +476,7 @@ class UserService:
             user_id = user.id
 
         await self.revoke_user_sessions(user_id)
+        await self._notify_account_deleted(user_id)
 
         async with self._session_manager.session() as session:
             await session.execute(delete(ApiKeyDO).where(ApiKeyDO.user_id == user_id))
@@ -1025,6 +1076,9 @@ class UserService:
         """Verify a session JWT, static Bearer API key, or OAuth 2.1 access token."""
         if not token:
             return None
+        for provider in self._auth_providers:
+            if provider.matches_token(token):
+                return await provider.verify_token(token)
         if token.startswith(API_KEY_PREFIX):
             return await self.verify_api_key(token)
         if token.count(".") != 2:
@@ -1195,6 +1249,7 @@ class UserService:
 
         await self.revoke_user_sessions(user_id)
         await self._revoke_user_oauth_grants(user_id)
+        await self._notify_password_changed(user_id)
 
     async def update_email(self, account: str, dto: UpdateEmailDTO) -> None:
         """Update user email and revoke active sessions bound to the old email."""
@@ -1242,6 +1297,7 @@ class UserService:
 
         await self.revoke_user_sessions(user_id)
         await self._revoke_user_oauth_grants(user_id)
+        await self._notify_password_changed(user_id)
 
     async def admin_set_user_quota(self, email: str, total_capacity: int) -> None:
         """Set a user's storage quota in bytes (0 = unlimited / volume-backed)."""
@@ -1282,6 +1338,7 @@ class UserService:
 
         await self.revoke_user_sessions(user_id)
         await self._revoke_user_oauth_grants(user_id)
+        await self._notify_password_changed(user_id)
         return True
 
     async def query_login_records(
