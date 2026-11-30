@@ -20,7 +20,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import and_, case, delete, or_, select
+from sqlalchemy import delete, select
 
 from supernote.models.base import (
     BooleanEnum,
@@ -69,12 +69,27 @@ from supernote.server.utils.image import (
 )
 
 from .base import ProcessorModule, ProcessorWorkItem, TaskGraph, TaskScope
+from .queries import (
+    clear_failed_tasks,
+    clear_reprocess_targets,
+)
+from .queries import (
+    get_file_processing_statuses as query_file_processing_statuses,
+)
+from .queries import (
+    list_system_tasks as query_system_tasks,
+)
+from .queries import (
+    list_user_system_task_vos as query_user_system_task_vos,
+)
+from .queries import (
+    resolve_task_type as resolve_graph_task_type,
+)
 from .recovery import (
     find_incomplete_work_items,
     find_missing_file_work_items,
     find_missing_summary_work_items,
     find_stalled_work_items,
-    processable_name_filter,
     should_process_file_path,
 )
 
@@ -314,10 +329,6 @@ class ProcessorService:
             worker.cancel()
 
         await asyncio.gather(*self.workers, return_exceptions=True)
-
-    def _processable_name_filter(self) -> Any:
-        """Return a SQLAlchemy predicate matching `.note` and (when enabled) standalone image filenames."""
-        return processable_name_filter(self.enable_image_processing)
 
     def _should_process_file_path(self, file_path: str) -> bool:
         """Return True when `file_path` is a `.note` file or an allowed standalone image."""
@@ -928,20 +939,17 @@ class ProcessorService:
             )
             return page_task_ok
 
+    def _in_flight_file_ids(self, user_id: int) -> set[int]:
+        """Return file IDs currently queued or in-flight for `user_id`."""
+        return {
+            item.entity_id
+            for item in self.processing_entities
+            if item.entity_type == TaskEntityType.FILE and item.user_id == user_id
+        }
+
     def resolve_task_type(self, name: str) -> str:
         """Resolve a built-in friendly/raw `TaskType` or registered `TaskGraph` stage name."""
-        stripped = name.strip()
-        if not stripped:
-            raise ValueError(f"Invalid task_type: {name}")
-        try:
-            return TaskType.from_friendly(stripped).value
-        except ValueError:
-            pass
-
-        resolved = self.task_graph.resolve_task_type(stripped)
-        if resolved is not None:
-            return resolved
-        raise ValueError(f"Invalid task_type: {name}")
+        return resolve_graph_task_type(self.task_graph, name)
 
     async def reprocess_tasks(
         self,
@@ -951,60 +959,17 @@ class ProcessorService:
         cascade: bool = False,
     ) -> list[int]:
         """Clear matching `SystemTaskDO` checkpoints and re-enqueue active target files."""
-        stmt = delete(SystemTaskDO)
-
-        if task_type.strip().upper() != "ALL":
-            canonical_type = self.resolve_task_type(task_type)
-            if TaskType.entity_type_for(canonical_type) != TaskEntityType.FILE:
-                raise ValueError(
-                    f"Reprocessing is only supported for file tasks, got: {canonical_type}"
-                )
-            if cascade:
-                types_to_clear = [
-                    canonical_type,
-                    *sorted(self.task_graph.descendants(canonical_type)),
-                ]
-            else:
-                types_to_clear = [canonical_type]
-            stmt = stmt.where(SystemTaskDO.task_type.in_(types_to_clear))
-
-        async with self.session_manager.session() as session:
-            if file_id is not None:
-                file_stmt = select(UserFileDO.user_id, UserFileDO.file_name).where(
-                    UserFileDO.id == file_id,
-                    UserFileDO.is_active == "Y",
-                )
-                row = (await session.execute(file_stmt)).one_or_none()
-                candidates = [(file_id, row[0], row[1])] if row is not None else []
-            else:
-                file_stmt = select(
-                    UserFileDO.id, UserFileDO.user_id, UserFileDO.file_name
-                ).where(
-                    self._processable_name_filter(),
-                    UserFileDO.is_active == "Y",
-                    UserFileDO.is_folder == "N",
-                )
-                candidates = list((await session.execute(file_stmt)).all())
-
-        targets: list[tuple[int, int, str]] = []
-        for fid, uid, fname in candidates:
-            if not fname.lower().endswith(".note"):
-                fpath = await self.file_service.get_full_path_by_node(uid, fid)
-                if not self._should_process_file_path(fpath):
-                    continue
-                targets.append((fid, uid, fpath))
-            else:
-                targets.append((fid, uid, fname))
-
-        async with self.session_manager.session() as session:
-            stmt = stmt.where(SystemTaskDO.entity_type == TaskEntityType.FILE.value)
-            if file_id is not None:
-                stmt = stmt.where(SystemTaskDO.entity_id == file_id)
-                if targets:
-                    stmt = stmt.where(SystemTaskDO.user_id == targets[0][1])
-            await session.execute(stmt)
-            await session.commit()
-
+        targets = await clear_reprocess_targets(
+            self.session_manager,
+            self.file_service,
+            self.task_graph,
+            task_type,
+            file_id=file_id,
+            cascade=cascade,
+            enable_image_processing=self.enable_image_processing,
+            image_include_patterns=self.image_include_patterns,
+            image_exclude_patterns=self.image_exclude_patterns,
+        )
         for fid, uid, fpath in targets:
             await self.event_bus.publish(
                 NoteUpdatedEvent(file_id=fid, user_id=uid, file_path=fpath)
@@ -1022,32 +987,15 @@ class ProcessorService:
         entity_type: TaskEntityType | None = None,
     ) -> list[SystemTaskDO]:
         """List recent system tasks with optional filtering, prioritizing failed and active tasks."""
-        status_priority = case(
-            (SystemTaskDO.status == ProcessingStatus.FAILED, 0),
-            (SystemTaskDO.status == ProcessingStatus.PROCESSING, 1),
-            (SystemTaskDO.status == ProcessingStatus.PENDING, 2),
-            else_=3,
+        return await query_system_tasks(
+            self.session_manager,
+            user_id=user_id,
+            limit=limit,
+            status=status,
+            file_id=file_id,
+            task_type=task_type,
+            entity_type=entity_type,
         )
-        async with self.session_manager.session() as session:
-            stmt = select(SystemTaskDO)
-            if user_id is not None:
-                stmt = stmt.where(SystemTaskDO.user_id == user_id)
-            if entity_type is not None:
-                stmt = stmt.where(SystemTaskDO.entity_type == entity_type.value)
-            if status:
-                stmt = stmt.where(SystemTaskDO.status == status.upper())
-            if file_id is not None:
-                stmt = stmt.where(
-                    SystemTaskDO.entity_type == TaskEntityType.FILE.value,
-                    SystemTaskDO.entity_id == file_id,
-                )
-            if task_type:
-                stmt = stmt.where(SystemTaskDO.task_type == task_type)
-            stmt = stmt.order_by(
-                status_priority.asc(), SystemTaskDO.update_time.desc()
-            ).limit(limit)
-            result = await session.execute(stmt)
-            return list(result.scalars().all())
 
     async def list_user_system_task_vos(
         self,
@@ -1055,75 +1003,12 @@ class ProcessorService:
         limit: int = 100,
     ) -> tuple[list[SystemTaskVO], list[int]]:
         """Return enriched SystemTaskVOs (with file_name and page_index) and in-flight file IDs for user_id."""
-        status_priority = case(
-            (SystemTaskDO.status == ProcessingStatus.FAILED, 0),
-            (SystemTaskDO.status == ProcessingStatus.PROCESSING, 1),
-            (SystemTaskDO.status == ProcessingStatus.PENDING, 2),
-            else_=3,
+        return await query_user_system_task_vos(
+            self.session_manager,
+            user_id,
+            in_flight_file_ids=self._in_flight_file_ids(user_id),
+            limit=limit,
         )
-        in_flight_candidates = [
-            item.file_id for item in self.processing_files if item.user_id == user_id
-        ]
-        async with self.session_manager.session() as session:
-            stmt = (
-                select(
-                    SystemTaskDO,
-                    UserFileDO.file_name,
-                    NotePageContentDO.page_index,
-                )
-                .join(
-                    UserFileDO,
-                    and_(
-                        SystemTaskDO.entity_id == UserFileDO.id,
-                        SystemTaskDO.user_id == UserFileDO.user_id,
-                    ),
-                )
-                .outerjoin(
-                    NotePageContentDO,
-                    and_(
-                        NotePageContentDO.file_id == SystemTaskDO.entity_id,
-                        "page_" + NotePageContentDO.page_id == SystemTaskDO.key,
-                    ),
-                )
-                .where(
-                    SystemTaskDO.user_id == user_id,
-                    SystemTaskDO.entity_type == TaskEntityType.FILE.value,
-                    UserFileDO.is_active == "Y",
-                )
-                .order_by(status_priority.asc(), SystemTaskDO.update_time.desc())
-                .limit(limit)
-            )
-            rows = (await session.execute(stmt)).all()
-
-            user_in_flight: list[int] = []
-            if in_flight_candidates:
-                owned_in_flight = await session.execute(
-                    select(UserFileDO.id).where(
-                        UserFileDO.user_id == user_id,
-                        UserFileDO.is_active == "Y",
-                        UserFileDO.id.in_(in_flight_candidates),
-                    )
-                )
-                user_in_flight = sorted(owned_in_flight.scalars().all())
-
-        vos = [
-            SystemTaskVO(
-                id=task.id,
-                file_id=task.entity_id,
-                task_type=task.task_type,
-                key=task.key,
-                status=ProcessingStatus(task.status),
-                retry_count=task.retry_count,
-                last_error=task.last_error,
-                update_time=task.update_time,
-                file_name=file_name,
-                page_index=page_index,
-                entity_type=task.entity_type,
-                entity_id=task.entity_id,
-            )
-            for task, file_name, page_index in rows
-        ]
-        return vos, user_in_flight
 
     async def retry_failed_tasks(
         self,
@@ -1131,102 +1016,18 @@ class ProcessorService:
         file_id: int | None = None,
     ) -> list[int]:
         """Clear FAILED SystemTaskDO checkpoints for user_id (or a specific file_id) and re-enqueue."""
-        async with self.session_manager.session() as session:
-            failed_files_stmt = (
-                select(UserFileDO.id)
-                .join(
-                    SystemTaskDO,
-                    and_(
-                        SystemTaskDO.entity_id == UserFileDO.id,
-                        SystemTaskDO.user_id == UserFileDO.user_id,
-                    ),
-                )
-                .where(
-                    SystemTaskDO.user_id == user_id,
-                    SystemTaskDO.entity_type == TaskEntityType.FILE.value,
-                    UserFileDO.is_active == "Y",
-                    SystemTaskDO.status == ProcessingStatus.FAILED,
-                )
-                .distinct()
-            )
-            if file_id is not None:
-                failed_files_stmt = failed_files_stmt.where(UserFileDO.id == file_id)
-
-            target_file_ids = sorted(
-                (await session.execute(failed_files_stmt)).scalars().all()
-            )
-            non_file_targets: list[tuple[str, int]] = []
-            if file_id is None:
-                non_file_stmt = (
-                    select(SystemTaskDO.entity_type, SystemTaskDO.entity_id)
-                    .where(
-                        SystemTaskDO.user_id == user_id,
-                        SystemTaskDO.entity_type != TaskEntityType.FILE.value,
-                        SystemTaskDO.status == ProcessingStatus.FAILED,
-                    )
-                    .distinct()
-                )
-                non_file_targets = [
-                    (etype, eid)
-                    for etype, eid in (await session.execute(non_file_stmt)).all()
-                ]
-
-            if not target_file_ids and not non_file_targets:
-                return []
-
-            if target_file_ids:
-                await session.execute(
-                    delete(SystemTaskDO).where(
-                        SystemTaskDO.user_id == user_id,
-                        SystemTaskDO.entity_type == TaskEntityType.FILE.value,
-                        SystemTaskDO.entity_id.in_(target_file_ids),
-                        or_(
-                            SystemTaskDO.status == ProcessingStatus.FAILED,
-                            and_(
-                                SystemTaskDO.key == "global",
-                                SystemTaskDO.task_type != TaskType.PAGE_HASHING.value,
-                            ),
-                        ),
-                    )
-                )
-            if non_file_targets:
-                await session.execute(
-                    delete(SystemTaskDO).where(
-                        SystemTaskDO.user_id == user_id,
-                        SystemTaskDO.entity_type != TaskEntityType.FILE.value,
-                        SystemTaskDO.status == ProcessingStatus.FAILED,
-                    )
-                )
-            await session.commit()
-
+        target_file_ids, non_file_items = await clear_failed_tasks(
+            self.session_manager,
+            user_id,
+            file_id=file_id,
+        )
         for fid in target_file_ids:
             await self.event_bus.publish(
                 NoteUpdatedEvent(file_id=fid, user_id=user_id, file_path="")
             )
-        for raw_etype, eid in non_file_targets:
-            try:
-                await self.enqueue_entity(TaskEntityType(raw_etype), user_id, eid)
-            except ValueError:
-                continue
+        for item in non_file_items:
+            await self.enqueue_entity(item.entity_type, item.user_id, item.entity_id)
         return target_file_ids
-
-    def _resolve_file_status(
-        self, user_id: int, file_id: int, tasks: list[SystemTaskDO]
-    ) -> ProcessingStatus:
-        """Aggregate task rows and active queue membership into a single file status."""
-        if ProcessingFile(user_id=user_id, file_id=file_id) in self.processing_files:
-            if any(t.status == ProcessingStatus.PROCESSING for t in tasks):
-                return ProcessingStatus.PROCESSING
-            return ProcessingStatus.PENDING
-        if not tasks:
-            return ProcessingStatus.NONE
-        if any(t.status == ProcessingStatus.FAILED for t in tasks):
-            return ProcessingStatus.FAILED
-        if any(t.status == ProcessingStatus.PROCESSING for t in tasks):
-            return ProcessingStatus.PROCESSING
-        if all(t.status == ProcessingStatus.COMPLETED for t in tasks):
-            return ProcessingStatus.COMPLETED
-        return ProcessingStatus.PENDING
 
     async def get_file_processing_statuses(
         self,
@@ -1234,37 +1035,9 @@ class ProcessorService:
         file_ids: list[int],
     ) -> dict[int, ProcessingStatus]:
         """Return aggregated processing status for each requested file owned by user_id."""
-        if not file_ids:
-            return {}
-
-        async with self.session_manager.session() as session:
-            owned_rows = await session.execute(
-                select(UserFileDO.id).where(
-                    UserFileDO.user_id == user_id,
-                    UserFileDO.id.in_(file_ids),
-                )
-            )
-            owned_file_ids = set(owned_rows.scalars().all())
-
-            tasks_by_file: dict[int, list[SystemTaskDO]] = {
-                fid: [] for fid in owned_file_ids
-            }
-            if owned_file_ids:
-                task_rows = await session.execute(
-                    select(SystemTaskDO).where(
-                        SystemTaskDO.user_id == user_id,
-                        SystemTaskDO.entity_type == TaskEntityType.FILE.value,
-                        SystemTaskDO.entity_id.in_(owned_file_ids),
-                    )
-                )
-                for task in task_rows.scalars().all():
-                    tasks_by_file[task.entity_id].append(task)
-
-        return {
-            file_id: (
-                self._resolve_file_status(user_id, file_id, tasks_by_file[file_id])
-                if file_id in owned_file_ids
-                else ProcessingStatus.NONE
-            )
-            for file_id in file_ids
-        }
+        return await query_file_processing_statuses(
+            self.session_manager,
+            user_id,
+            file_ids,
+            in_flight_file_ids=self._in_flight_file_ids(user_id),
+        )
