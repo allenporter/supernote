@@ -144,6 +144,7 @@ When the opt-in [LLM Wiki](./llm_wiki.md) is enabled, eight additional tools are
 This repository ships distributable [Agent Skills](../../skills/) that teach compatible assistants (Claude Code, Codex, Cursor, Antigravity, and other `SKILL.md` loaders) end-to-end Supernote workflows:
 
 - **`magic-todo`** ([`skills/magic-todo/SKILL.md`](../../skills/magic-todo/SKILL.md)) — Polls `rapid_log.diffs_recorded` and `schedule.*` via `list_events` (with cursor persistence and `exclude_actors=["self"]` echo suppression) to reconcile handwritten Bullet Journal Monthly/Weekly/Daily logs into deep-linked Supernote To-Do tasks. Requires `SUPERNOTE_RAPID_LOG_ENABLED=true`.
+- **`send-to-supernote`** ([`skills/send-to-supernote/SKILL.md`](../../skills/send-to-supernote/SKILL.md)) — Picks the right delivery tool and e-ink format (`epub`, `pdf`, `note`, `append_notebook_pages`, `upload_from_url`, or `create_upload_url`) so agents format page breaks cleanly and append to `.note` notebooks without overwriting handwriting.
 
 Install skills from this repository with:
 
