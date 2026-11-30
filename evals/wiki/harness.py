@@ -15,12 +15,18 @@ from typing import Any
 import yaml
 
 import supernote.server.db.models  # noqa: F401
-from supernote.models.wiki import WikiLintIssueDTO, WikiPageDTO
+from supernote.models.wiki import (
+    WikiLintIssueDTO,
+    WikiPageDTO,
+    WikiSourceRefDTO,
+    WikiSourceType,
+)
 from supernote.server.ai.models.text import TextGenerationModel
 from supernote.server.components.events.service import EventLogService
 from supernote.server.components.wiki.compiler import WikiCompilerWorker
 from supernote.server.components.wiki.config import WikiConfig
 from supernote.server.components.wiki.export import WikiExportService
+from supernote.server.components.wiki.models import WikiUpsertInput
 from supernote.server.components.wiki.service import WikiService
 from supernote.server.db.models.file import UserFileDO
 from supernote.server.db.models.note_processing import NotePageContentDO
@@ -31,11 +37,13 @@ from supernote.server.metrics import AIStage
 from supernote.server.services.coordination import SqliteCoordinationService
 
 __all__ = [
+    "OVERSIZED_PAGE_CHARS",
     "DeterministicFakeWikiModel",
     "WikiEvalBatchTrace",
     "WikiEvalConceptExpectation",
     "WikiEvalDataset",
     "WikiEvalFactExpectation",
+    "WikiEvalInitialPage",
     "WikiEvalMetrics",
     "WikiEvalNotebook",
     "WikiEvalPage",
@@ -47,6 +55,8 @@ __all__ = [
     "run_wiki_eval",
     "seed_eval_database",
 ]
+
+OVERSIZED_PAGE_CHARS = 4000
 
 
 @dataclass(frozen=True)
@@ -96,6 +106,20 @@ class WikiEvalFactExpectation:
 
 
 @dataclass(frozen=True)
+class WikiEvalInitialPage:
+    """Pre-existing wiki page seeded before backfill runs."""
+
+    slug: str
+    title: str
+    body_md: str
+    page_kind: str = "topic"
+    summary: str = ""
+    aliases: tuple[str, ...] = ()
+    is_umbrella: bool = False
+    linked_notebook: str = ""
+
+
+@dataclass(frozen=True)
 class WikiEvalDataset:
     """Declarative wiki backfill evaluation dataset."""
 
@@ -103,6 +127,7 @@ class WikiEvalDataset:
     description: str
     notebooks: tuple[WikiEvalNotebook, ...]
     tasks: tuple[WikiEvalTask, ...] = ()
+    initial_pages: tuple[WikiEvalInitialPage, ...] = ()
     expected_concepts: tuple[WikiEvalConceptExpectation, ...] = ()
     expected_facts: tuple[WikiEvalFactExpectation, ...] = ()
 
@@ -159,6 +184,16 @@ class WikiEvalMetrics:
     matched_facts: list[str]
     missed_facts: list[str]
     prose_source_leaks: int = 0
+    max_body_chars: int = 0
+    oversized_pages: int = 0
+    top_page_char_share: float = 0.0
+    dedicated_concept_recall: float = 1.0
+    matched_dedicated_concepts: list[str] = field(default_factory=list)
+    missed_dedicated_concepts: list[str] = field(default_factory=list)
+    max_concepts_on_single_page: int = 0
+    seeded_umbrella_initial_chars: int | None = None
+    seeded_umbrella_final_chars: int | None = None
+    seeded_umbrella_delta_chars: int | None = None
 
 
 @dataclass
@@ -215,6 +250,20 @@ def load_wiki_eval_dataset(path: Path) -> WikiEvalDataset:
         for t in (raw.get("tasks") or [])
     )
 
+    initial_pages = tuple(
+        WikiEvalInitialPage(
+            slug=str(ip["slug"]),
+            title=str(ip["title"]),
+            body_md=str(ip["body_md"]),
+            page_kind=str(ip.get("page_kind") or "topic"),
+            summary=str(ip.get("summary") or ""),
+            aliases=tuple(str(a) for a in (ip.get("aliases") or [])),
+            is_umbrella=bool(ip.get("is_umbrella", False)),
+            linked_notebook=str(ip.get("linked_notebook") or ""),
+        )
+        for ip in (raw.get("initial_pages") or [])
+    )
+
     exp = raw.get("expectations") or {}
     concepts = tuple(
         WikiEvalConceptExpectation(
@@ -237,6 +286,7 @@ def load_wiki_eval_dataset(path: Path) -> WikiEvalDataset:
         description=str(raw.get("description") or ""),
         notebooks=tuple(notebooks),
         tasks=tasks,
+        initial_pages=initial_pages,
         expected_concepts=concepts,
         expected_facts=facts,
     )
@@ -315,8 +365,9 @@ async def seed_eval_database(
     *,
     user_id: int = 1,
 ) -> None:
-    """Seed dataset notebooks, OCR pages, and schedule tasks into `session_manager`."""
+    """Seed dataset notebooks, OCR pages, schedule tasks, and optional initial wiki pages."""
     now_ms = int(time.time() * 1000)
+    notebook_first_page: dict[str, tuple[int, str]] = {}
     async with session_manager.session() as session:
         for idx, nb in enumerate(dataset.notebooks, start=1):
             file_id = 1000 + idx
@@ -332,6 +383,8 @@ async def seed_eval_database(
                     update_time=now_ms + idx * 1000,
                 )
             )
+            if nb.pages:
+                notebook_first_page[nb.file_name] = (file_id, nb.pages[0].page_id)
             for page in nb.pages:
                 session.add(
                     NotePageContentDO(
@@ -357,6 +410,34 @@ async def seed_eval_database(
                 )
             )
         await session.commit()
+
+    if dataset.initial_pages:
+        wiki_service = WikiService(session_manager)
+        for init_page in dataset.initial_pages:
+            source_refs: list[WikiSourceRefDTO] = []
+            if init_page.linked_notebook in notebook_first_page:
+                fid, pid = notebook_first_page[init_page.linked_notebook]
+                source_refs.append(
+                    WikiSourceRefDTO(
+                        source_type=WikiSourceType.NOTE_PAGE,
+                        source_key=f"{fid}:{pid}",
+                        file_id=fid,
+                    )
+                )
+            await wiki_service.upsert_page(
+                user_id,
+                WikiUpsertInput(
+                    slug=init_page.slug,
+                    title=init_page.title,
+                    body_md=init_page.body_md,
+                    page_kind=init_page.page_kind,
+                    summary=init_page.summary,
+                    aliases=list(init_page.aliases),
+                    source_refs=source_refs,
+                    author_kind="compiler",
+                    change_summary="Seeded initial wiki page",
+                ),
+            )
 
 
 def _matches_any_keyword(haystack_lower: str, keywords: tuple[str, ...]) -> bool:
@@ -428,6 +509,62 @@ def _compute_metrics(
         if prose_leak_re.search(f"{p.summary}\n{p.body_md}") is not None
     )
 
+    content_pages = [p for p in pages if p.page_kind not in ("index", "log")]
+    synthesized_content = [p for p in non_source if p.page_kind not in ("index", "log")]
+    body_lengths = [len(p.body_md) for p in content_pages]
+    max_body_chars = max(body_lengths, default=0)
+    oversized_pages = sum(1 for n in body_lengths if n > OVERSIZED_PAGE_CHARS)
+    total_content_chars = sum(body_lengths)
+    top_page_char_share = (
+        (max_body_chars / total_content_chars) if total_content_chars else 0.0
+    )
+
+    page_identities = [
+        f"{p.slug} {p.title} {' '.join(p.aliases)}".lower() for p in synthesized_content
+    ]
+    matched_dedicated: list[str] = []
+    missed_dedicated: list[str] = []
+    for concept in dataset.expected_concepts:
+        if any(
+            _matches_any_keyword(ident, concept.keywords) for ident in page_identities
+        ):
+            matched_dedicated.append(concept.name)
+        else:
+            missed_dedicated.append(concept.name)
+    dedicated_concept_recall = (
+        (len(matched_dedicated) / n_concepts) if n_concepts else 1.0
+    )
+
+    max_concepts_on_single_page = 0
+    if dataset.expected_concepts and synthesized_content:
+        for p in synthesized_content:
+            page_text = (
+                f"{p.slug} {p.title} {p.summary} {' '.join(p.aliases)} {p.body_md}"
+            ).lower()
+            count = sum(
+                1
+                for concept in dataset.expected_concepts
+                if _matches_any_keyword(page_text, concept.keywords)
+            )
+            if count > max_concepts_on_single_page:
+                max_concepts_on_single_page = count
+
+    umbrella_pages = [ip for ip in dataset.initial_pages if ip.is_umbrella]
+    seeded_umbrella_initial_chars: int | None = None
+    seeded_umbrella_final_chars: int | None = None
+    seeded_umbrella_delta_chars: int | None = None
+    if umbrella_pages:
+        pages_by_slug = {p.slug: p for p in pages}
+        seeded_umbrella_initial_chars = sum(len(ip.body_md) for ip in umbrella_pages)
+        seeded_umbrella_final_chars = sum(
+            len(pages_by_slug[ip.slug].body_md)
+            for ip in umbrella_pages
+            if ip.slug in pages_by_slug
+        )
+        seeded_umbrella_delta_chars = (
+            seeded_umbrella_final_chars - seeded_umbrella_initial_chars
+        )
+
     transcribed = sum(1 for nb in dataset.notebooks if nb.pages)
     return WikiEvalMetrics(
         total_notebooks=len(dataset.notebooks),
@@ -451,6 +588,16 @@ def _compute_metrics(
         matched_facts=matched_facts,
         missed_facts=missed_facts,
         prose_source_leaks=prose_source_leaks,
+        max_body_chars=max_body_chars,
+        oversized_pages=oversized_pages,
+        top_page_char_share=round(top_page_char_share, 3),
+        dedicated_concept_recall=round(dedicated_concept_recall, 3),
+        matched_dedicated_concepts=matched_dedicated,
+        missed_dedicated_concepts=missed_dedicated,
+        max_concepts_on_single_page=max_concepts_on_single_page,
+        seeded_umbrella_initial_chars=seeded_umbrella_initial_chars,
+        seeded_umbrella_final_chars=seeded_umbrella_final_chars,
+        seeded_umbrella_delta_chars=seeded_umbrella_delta_chars,
     )
 
 
@@ -614,15 +761,30 @@ def format_markdown_report(report: WikiEvalReport) -> str:
         f"| Has `index` hub page | {'Yes' if m.has_index_page else 'No'} |",
         f"| Avg outbound `[[wikilinks]]` / page | {m.avg_outbound_links:.2f} |",
         f"| Avg body length (chars) | {m.avg_body_chars:.1f} |",
+        f"| Max content page length (chars) | {m.max_body_chars} (top-1 share: {m.top_page_char_share * 100:.1f}%, >{OVERSIZED_PAGE_CHARS}c: {m.oversized_pages}) |",
         f"| Open lint issues | {m.open_lint_total} ({m.open_lint_by_type or 'none'}) |",
         f"| Prose source-ID leaks | {m.prose_source_leaks} |",
         f"| Concept recall (synthesized pages) | {m.concept_recall_synthesized * 100:.1f}% ({len(m.matched_concepts_synthesized)}/{len(m.matched_concepts_synthesized) + len(m.missed_concepts_synthesized)}) |",
+        f"| Dedicated-page concept recall | {m.dedicated_concept_recall * 100:.1f}% ({len(m.matched_dedicated_concepts)}/{len(m.matched_dedicated_concepts) + len(m.missed_dedicated_concepts)}) |",
+        f"| Max expected concepts on single page | {m.max_concepts_on_single_page} |",
         f"| Concept recall (all pages) | {m.concept_recall_all * 100:.1f}% |",
         f"| Evolved fact recall | {m.fact_recall * 100:.1f}% ({len(m.matched_facts)}/{len(m.matched_facts) + len(m.missed_facts)}) |",
-        "",
-        "## Pages by Kind",
-        "",
     ]
+    if (
+        m.seeded_umbrella_initial_chars is not None
+        and m.seeded_umbrella_final_chars is not None
+        and m.seeded_umbrella_delta_chars is not None
+    ):
+        lines.append(
+            f"| Seeded umbrella size (chars) | {m.seeded_umbrella_initial_chars} -> {m.seeded_umbrella_final_chars} ({m.seeded_umbrella_delta_chars:+d}) |"
+        )
+    lines.extend(
+        [
+            "",
+            "## Pages by Kind",
+            "",
+        ]
+    )
     if m.pages_by_kind:
         for kind, count in m.pages_by_kind.items():
             lines.append(f"- `{kind}`: {count}")
