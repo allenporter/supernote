@@ -175,7 +175,6 @@ async def list_user_system_task_vos(
     limit: int = 100,
 ) -> tuple[list[SystemTaskVO], list[int]]:
     """Return enriched `SystemTaskVO` rows and owned in-flight file IDs for `user_id`."""
-    in_flight_candidates = list(in_flight_file_ids)
     async with session_manager.session() as session:
         stmt = (
             select(
@@ -208,12 +207,12 @@ async def list_user_system_task_vos(
         rows = (await session.execute(stmt)).all()
 
         user_in_flight: list[int] = []
-        if in_flight_candidates:
+        if in_flight_file_ids:
             owned_in_flight = await session.execute(
                 select(UserFileDO.id).where(
                     UserFileDO.user_id == user_id,
                     UserFileDO.is_active == "Y",
-                    UserFileDO.id.in_(in_flight_candidates),
+                    UserFileDO.id.in_(in_flight_file_ids),
                 )
             )
             user_in_flight = sorted(owned_in_flight.scalars().all())
