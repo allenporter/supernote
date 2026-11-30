@@ -15,6 +15,12 @@ import {
 } from '../composables/useTimeline.js';
 
 const WEEKDAY_LABELS = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
+/** @type {Record<string, string>} */
+const KIND_LABELS = {
+    all: 'All',
+    page: 'Pages',
+    rapid_log: 'Rapid Log',
+};
 
 export default {
     name: 'TimelinePanel',
@@ -26,6 +32,8 @@ export default {
     setup(_props, { emit }) {
         const {
             items,
+            availableKinds,
+            selectedKind,
             groupedDays,
             daysByDate,
             isLoading,
@@ -39,10 +47,19 @@ export default {
             loadMore,
             loadMonthDays,
             selectDate,
+            selectKind,
             refreshAll,
         } = useTimeline();
 
         const showCalendar = ref(false);
+
+        const kindFilterOptions = computed(() => {
+            if (availableKinds.value.length <= 1) return [];
+            return ['all', ...availableKinds.value].map((kind) => ({
+                id: kind,
+                label: KIND_LABELS[kind] || kind,
+            }));
+        });
 
         const calendarMeta = computed(() => getMonthCalendarMeta(calendarMonth.value));
 
@@ -106,6 +123,80 @@ export default {
         }
 
         /**
+         * @param {TimelineRapidLog} entry
+         */
+        function handleOpenRapidLog(entry) {
+            if (entry.pageIndex === null) return;
+            emit('open-page', {
+                id: entry.fileId,
+                name: entry.fileName,
+                isDirectory: false,
+                pageIndex: entry.pageIndex,
+            });
+        }
+
+        /**
+         * @param {TimelineRapidLog} entry
+         * @returns {{ symbol: string, colorClass: string }}
+         */
+        function rapidLogGlyph(entry) {
+            if (entry.itemKind === 'EVENT') {
+                return { symbol: '○', colorClass: 'text-sky-600' };
+            }
+            if (entry.itemKind === 'NOTE') {
+                return { symbol: '–', colorClass: 'text-stone-500' };
+            }
+            const state = entry.changeType === 'REMOVED' ? entry.beforeState : entry.afterState;
+            if (state === 'COMPLETED') {
+                return { symbol: '×', colorClass: 'text-emerald-600' };
+            }
+            if (state === 'MIGRATED_FORWARD') {
+                return { symbol: '>', colorClass: 'text-amber-600' };
+            }
+            if (state === 'MIGRATED_SCHEDULED') {
+                return { symbol: '<', colorClass: 'text-indigo-600' };
+            }
+            if (state === 'CANCELLED' || entry.cancelled) {
+                return { symbol: '×', colorClass: 'text-stone-400' };
+            }
+            return { symbol: '•', colorClass: 'text-slate-700' };
+        }
+
+        /**
+         * @param {TimelineRapidLog} entry
+         * @returns {string}
+         */
+        function rapidLogChangeLabel(entry) {
+            if (entry.changeType === 'STATE_CHANGED') {
+                if (entry.afterState === 'COMPLETED') return 'Completed';
+                if (entry.afterState === 'MIGRATED_FORWARD') return 'Migrated';
+                if (entry.afterState === 'MIGRATED_SCHEDULED') return 'Scheduled';
+                if (entry.afterState === 'CANCELLED') return 'Cancelled';
+                if (entry.afterState === 'INCOMPLETE') return 'Reopened';
+                return 'Changed';
+            }
+            if (entry.changeType === 'ADDED') return 'Added';
+            if (entry.changeType === 'UPDATED') return 'Updated';
+            if (entry.changeType === 'REMOVED') return 'Removed';
+            return entry.changeType;
+        }
+
+        /**
+         * @param {{ pages: TimelinePage[], rapidLogs: TimelineRapidLog[] }} group
+         * @returns {string}
+         */
+        function dayCountLabel(group) {
+            const parts = [];
+            if (group.pages.length > 0) {
+                parts.push(`${group.pages.length} ${group.pages.length === 1 ? 'page' : 'pages'}`);
+            }
+            if (group.rapidLogs.length > 0) {
+                parts.push(`${group.rapidLogs.length} rapid log`);
+            }
+            return parts.join(' · ');
+        }
+
+        /**
          * @param {TimelinePage} item
          * @returns {string | null}
          */
@@ -124,6 +215,9 @@ export default {
         return {
             WEEKDAY_LABELS,
             items,
+            availableKinds,
+            selectedKind,
+            kindFilterOptions,
             groupedDays,
             isLoading,
             isLoadingMore,
@@ -138,10 +232,15 @@ export default {
             calendarCells,
             loadMore,
             selectDate,
+            selectKind,
             stepMonth,
             toggleStarredOnly,
             toggleIncludeBlank,
             handleOpenPage,
+            handleOpenRapidLog,
+            rapidLogGlyph,
+            rapidLogChangeLabel,
+            dayCountLabel,
             activityBadgeLabel,
             refreshAll,
         };
@@ -166,6 +265,21 @@ export default {
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"></path>
                         </svg>
                         <span>Timeline</span>
+                    </button>
+                </div>
+
+                <!-- Kind Filter Pills (shown when multiple providers are active) -->
+                <div v-if="kindFilterOptions.length > 0"
+                    class="flex items-center bg-stone-200/70 p-0.5 rounded-lg border border-stone-300/40 shrink-0"
+                    role="group" aria-label="Filter timeline activity">
+                    <button v-for="opt in kindFilterOptions" :key="opt.id"
+                        @click="selectKind(opt.id)" type="button"
+                        :aria-pressed="selectedKind === opt.id"
+                        :class="selectedKind === opt.id
+                            ? 'bg-white text-slate-900 font-semibold shadow-sm'
+                            : 'text-stone-600 font-medium hover:text-slate-900'"
+                        class="px-2.5 py-1 rounded-md text-xs transition-all">
+                        {{ opt.label }}
                     </button>
                 </div>
 
@@ -204,7 +318,7 @@ export default {
                     <span>Starred</span>
                 </button>
 
-                <button @click="toggleIncludeBlank" type="button"
+                <button v-if="selectedKind !== 'rapid_log'" @click="toggleIncludeBlank" type="button"
                     :aria-pressed="includeBlank"
                     :class="includeBlank ? 'bg-stone-200/90 text-slate-900 border-stone-300' : 'bg-white text-stone-600 border-stone-200/90 hover:bg-stone-50'"
                     class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border shadow-sm transition-all">
@@ -237,7 +351,7 @@ export default {
                 <template v-for="cell in calendarCells" :key="cell.key">
                     <div v-if="cell.day === null" class="h-8"></div>
                     <button v-else @click="selectDate(cell.iso)" type="button"
-                        :title="cell.count > 0 ? cell.iso + ' (' + cell.count + ' pages)' : cell.iso"
+                        :title="cell.count > 0 ? cell.iso + ' (' + cell.count + (cell.count === 1 ? ' item' : ' items') + ')' : cell.iso"
                         :class="selectedDate === cell.iso
                             ? 'bg-slate-900 text-white font-semibold'
                             : cell.count > 0
@@ -295,12 +409,12 @@ export default {
                 <div class="flex items-baseline justify-between mb-3">
                     <h2 class="text-sm font-bold text-slate-900 tracking-tight">{{ group.label }}</h2>
                     <span class="text-xs font-mono text-stone-500">
-                        {{ group.items.length }} {{ group.items.length === 1 ? 'page' : 'pages' }}
+                        {{ dayCountLabel(group) }}
                     </span>
                 </div>
 
-                <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
-                    <button v-for="item in group.items"
+                <div v-if="group.pages.length > 0" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
+                    <button v-for="item in group.pages"
                         :key="group.date + ':' + item.fileId + ':' + item.pageIndex"
                         @click="handleOpenPage(item)" type="button"
                         class="group text-left bg-white rounded-2xl border border-stone-200/90 hover:border-slate-400 shadow-sm hover:shadow-md transition-all overflow-hidden flex flex-col focus:outline-none focus:ring-2 focus:ring-slate-900/20">
@@ -351,13 +465,46 @@ export default {
                         </div>
                     </button>
                 </div>
+
+                <!-- Compact Rapid Log Activity Strip -->
+                <div v-if="group.rapidLogs.length > 0"
+                    :class="group.pages.length > 0 ? 'mt-3' : ''"
+                    class="bg-white rounded-2xl border border-stone-200/90 shadow-sm divide-y divide-stone-100 overflow-hidden">
+                    <div v-for="entry in group.rapidLogs" :key="entry.diffId"
+                        class="px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-1 sm:gap-3 text-xs hover:bg-stone-50/70 transition-colors">
+                        <div class="flex items-center gap-2.5 min-w-0">
+                            <span :class="rapidLogGlyph(entry).colorClass"
+                                class="w-4 text-center font-mono text-sm font-bold shrink-0"
+                                :title="entry.itemKind">
+                                {{ rapidLogGlyph(entry).symbol }}
+                            </span>
+                            <span class="px-1.5 py-0.5 rounded bg-stone-100 text-stone-600 text-[10px] font-semibold shrink-0">
+                                {{ rapidLogChangeLabel(entry) }}
+                            </span>
+                            <span v-if="entry.starred" title="Starred item" class="text-amber-500 shrink-0">★</span>
+                            <span :class="entry.cancelled || entry.changeType === 'REMOVED' ? 'line-through text-stone-400' : 'text-slate-800'"
+                                class="truncate">
+                                <span v-if="entry.parentText" class="text-stone-400">{{ entry.parentText }} › </span>{{ entry.text }}
+                            </span>
+                        </div>
+                        <button v-if="entry.pageIndex !== null" @click="handleOpenRapidLog(entry)" type="button"
+                            class="pl-6 sm:pl-0 text-left sm:text-right text-[11px] font-mono text-stone-500 hover:text-slate-900 shrink-0 truncate max-w-full sm:max-w-[180px] transition-colors"
+                            :title="entry.fileName + ' p. ' + (entry.pageIndex + 1)">
+                            {{ entry.fileName }} · p. {{ entry.pageIndex + 1 }}
+                        </button>
+                        <span v-else class="pl-6 sm:pl-0 text-[11px] font-mono text-stone-400 shrink-0 truncate max-w-full sm:max-w-[180px]"
+                            :title="entry.fileName">
+                            {{ entry.fileName }}
+                        </span>
+                    </div>
+                </div>
             </section>
 
             <!-- Pagination Footer -->
             <div v-if="hasMore" class="flex justify-center pt-2">
                 <button @click="loadMore" :disabled="isLoadingMore" type="button"
                     class="px-4 py-2 bg-white hover:bg-stone-50 text-slate-800 border border-stone-200/90 rounded-xl text-xs font-semibold shadow-sm transition-all disabled:opacity-60">
-                    {{ isLoadingMore ? 'Loading...' : 'Load more pages' }}
+                    {{ isLoadingMore ? 'Loading...' : 'Load more' }}
                 </button>
             </div>
         </div>

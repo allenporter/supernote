@@ -585,6 +585,7 @@ interface TimelineFilterOptions {
     includeBlank?: boolean;
     starredOnly?: boolean;
     tzOffsetMinutes?: number;
+    kinds?: string[] | null;
 }
 
 interface TimelinePage {
@@ -600,6 +601,42 @@ interface TimelinePage {
     keywords: string[];
     summary: string | null;
     imageUrl: string | null;
+}
+
+interface TimelineRapidLog {
+    diffId: string;
+    date: string;
+    timestampMs: number;
+    fileId: string;
+    fileName: string;
+    pageIndex: number | null;
+    pageId: string;
+    changeType: string;
+    itemKind: string;
+    text: string;
+    previousText: string | null;
+    parentText: string | null;
+    beforeState: string | null;
+    afterState: string | null;
+    starred: boolean;
+    cancelled: boolean;
+}
+
+interface TimelineEntry {
+    kind: string;
+    entryId: string;
+    date: string;
+    timestampMs: number;
+    sources: string[];
+    page: TimelinePage | null;
+    rapidLog: TimelineRapidLog | null;
+}
+
+interface TimelineEntriesResult {
+    items: TimelineEntry[];
+    availableKinds: string[];
+    nextCursor: string | null;
+    hasMore: boolean;
 }
 
 interface TimelinePagesResult {

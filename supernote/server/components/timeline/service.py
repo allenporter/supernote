@@ -11,9 +11,13 @@ from supernote.models.timeline import (
     TimelineDayCountVO,
     TimelineDaysRequestDTO,
     TimelineDaysVO,
+    TimelineEntriesRequestDTO,
+    TimelineEntriesVO,
+    TimelineEntryVO,
     TimelinePagesRequestDTO,
     TimelinePagesVO,
     TimelinePageVO,
+    TimelineRapidLogVO,
 )
 from supernote.server.exceptions import InvalidInputError
 
@@ -64,6 +68,32 @@ def _parse_cursor(cursor: str | None) -> tuple[int, int, int] | None:
         raise InvalidInputError(f"Invalid cursor {cursor!r}") from err
 
 
+def _parse_entry_cursor(cursor: str | None) -> tuple[int, str, str] | None:
+    if not cursor:
+        return None
+    parts = cursor.split("|", 2)
+    if len(parts) != 3 or not parts[1] or not parts[2]:
+        raise InvalidInputError(f"Invalid cursor {cursor!r}")
+    try:
+        return (int(parts[0]), parts[1], parts[2])
+    except ValueError as err:
+        raise InvalidInputError(f"Invalid cursor {cursor!r}") from err
+
+
+def _entry_to_vo(entry: TimelineEntry) -> TimelineEntryVO:
+    return TimelineEntryVO(
+        kind=entry.kind,
+        entry_id=entry.entry_id,
+        date=entry.day,
+        timestamp_ms=entry.timestamp_ms,
+        sources=list(entry.sources),
+        page=entry.payload if isinstance(entry.payload, TimelinePageVO) else None,
+        rapid_log=(
+            entry.payload if isinstance(entry.payload, TimelineRapidLogVO) else None
+        ),
+    )
+
+
 def _page_sort_key(vo: TimelinePageVO) -> tuple[int, int, int]:
     return (vo.timestamp_ms, vo.file_id, vo.page_index)
 
@@ -108,9 +138,52 @@ class TimelineService:
             starred_only=req.starred_only,
             include_summaries=include_summaries,
         )
-        entries = await self._collect_entries(query, kinds=kinds)
+        effective_kinds = kinds if kinds is not None else req.kinds
+        entries = await self._collect_entries(query, kinds=effective_kinds)
         entries.sort(key=lambda e: e.sort_key, reverse=True)
         return entries
+
+    async def list_entries_page(
+        self,
+        user_id: int,
+        req: TimelineEntriesRequestDTO,
+        *,
+        include_summaries: bool = True,
+    ) -> TimelineEntriesVO:
+        """Return paginated multi-kind timeline entries ordered newest-first."""
+        if not (1 <= req.limit <= _MAX_LIMIT):
+            raise InvalidInputError(f"limit must be between 1 and {_MAX_LIMIT}")
+        tz, start_ms, end_ms = _resolve_bounds(req)
+        cursor_key = _parse_entry_cursor(req.cursor)
+
+        query = TimelineQuery(
+            user_id=user_id,
+            tz=tz,
+            start_ms=start_ms,
+            end_ms=end_ms,
+            max_ts=cursor_key[0] if cursor_key else None,
+            include_blank=req.include_blank,
+            starred_only=req.starred_only,
+            include_summaries=include_summaries,
+        )
+        entries = await self._collect_entries(query, kinds=req.kinds)
+        entries.sort(key=lambda e: e.sort_key, reverse=True)
+        if cursor_key is not None:
+            entries = [e for e in entries if e.sort_key < cursor_key]
+
+        has_more = len(entries) > req.limit
+        page = entries[: req.limit]
+        next_cursor = (
+            f"{page[-1].timestamp_ms}|{page[-1].kind}|{page[-1].entry_id}"
+            if has_more and page
+            else None
+        )
+        return TimelineEntriesVO(
+            items=[_entry_to_vo(e) for e in page],
+            available_kinds=[provider.kind for provider in self._providers],
+            next_cursor=next_cursor,
+            has_more=has_more,
+        )
 
     async def list_pages(
         self,
@@ -176,7 +249,8 @@ class TimelineService:
             starred_only=req.starred_only,
             include_summaries=False,
         )
-        entries = await self._collect_entries(query, kinds=kinds)
+        effective_kinds = kinds if kinds is not None else req.kinds
+        entries = await self._collect_entries(query, kinds=effective_kinds)
         counts: dict[str, list[int]] = {}
         for entry in entries:
             bucket = counts.setdefault(entry.day, [0, 0, 0])

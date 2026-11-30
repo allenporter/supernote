@@ -52,7 +52,7 @@ class RapidLogComponent:
 
     domain = "rapid_log"
     dependencies: tuple[str, ...] = ()
-    platforms: tuple[str, ...] = ()
+    platforms: tuple[str, ...] = ("timeline",)
 
     async def async_setup(self, core: ServerCore, config: Mapping[str, Any]) -> None:
         """Instantiate `RapidLogService` and expose it via `RAPID_LOG_SERVICE_KEY`."""
