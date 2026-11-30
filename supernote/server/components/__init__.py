@@ -24,7 +24,7 @@ __all__ = [
 ]
 
 KNOWN_PLATFORMS: frozenset[str] = frozenset(
-    {"embedding", "http", "mcp", "ocr", "processor", "summary", "text"}
+    {"auth", "embedding", "http", "mcp", "ocr", "processor", "summary", "text"}
 )
 
 
@@ -55,6 +55,11 @@ BUILTIN_COMPONENTS: tuple[BuiltinComponentSpec, ...] = (
         domain="apple",
         import_path="supernote.server.components.apple:AppleComponent",
         default_enabled=False,
+    ),
+    BuiltinComponentSpec(
+        domain="auth",
+        import_path="supernote.server.components.auth:AuthComponent",
+        default_enabled=True,
     ),
     BuiltinComponentSpec(
         domain="config",
