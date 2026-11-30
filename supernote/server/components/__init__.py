@@ -24,7 +24,17 @@ __all__ = [
 ]
 
 KNOWN_PLATFORMS: frozenset[str] = frozenset(
-    {"auth", "embedding", "http", "mcp", "ocr", "processor", "summary", "text"}
+    {
+        "auth",
+        "embedding",
+        "http",
+        "mcp",
+        "ocr",
+        "processor",
+        "summary",
+        "text",
+        "timeline",
+    }
 )
 
 
