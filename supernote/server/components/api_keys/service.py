@@ -22,7 +22,7 @@ from supernote.models.extended import ApiKeyVO
 from supernote.server.db.models.api_key import ApiKeyDO
 from supernote.server.db.models.user import UserDO
 from supernote.server.db.session import DatabaseSessionManager
-from supernote.server.services.user import API_KEY_PREFIX, AuthMethod, SessionState
+from supernote.server.services.user import AuthMethod, SessionState
 
 __all__ = [
     "API_KEY_LAST_USED_TOUCH_INTERVAL_SECONDS",
@@ -33,6 +33,7 @@ __all__ = [
     "ApiKeyService",
 ]
 
+API_KEY_PREFIX = "sn_"
 MAX_API_KEY_NAME_LENGTH = 100
 MAX_API_KEYS_PER_USER = 50
 API_KEY_LAST_USED_TOUCH_INTERVAL_SECONDS = 60

@@ -62,7 +62,7 @@ class AuthRegistrar:
     @property
     def provider_names(self) -> tuple[str, ...]:
         """Registered auth provider names in registration order."""
-        return tuple(provider.name for provider in self._providers)
+        return tuple(provider.name.strip() for provider in self._providers)
 
 
 AUTH_REGISTRAR_KEY: web.AppKey[AuthRegistrar] = web.AppKey("auth_registrar")

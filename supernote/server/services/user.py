@@ -58,7 +58,6 @@ JWT_SECRET_KEY = "system:jwt_secret_key"
 # use a 100-year TTL for server-lifetime keys (unique_machine_id, jwt_secret_key, and sold_out_count).
 UNIQUE_MACHINE_ID_TTL = 100 * 365 * 24 * 3600
 SOLD_OUT_KEY_PREFIX = "user:sold_out_count:"
-API_KEY_PREFIX = "sn_"
 
 # Validate email format
 # 1. No consecutive dots: (?!.*\.\.)
@@ -671,7 +670,8 @@ class UserService:
             return None
         for provider in self._auth_providers:
             if provider.matches_token(token):
-                return await provider.verify_token(token)
+                if (session := await provider.verify_token(token)) is not None:
+                    return session
         if token.count(".") != 2:
             return None
         secret_key = await self.get_secret_key()

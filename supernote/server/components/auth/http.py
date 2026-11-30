@@ -71,6 +71,7 @@ from supernote.server.utils.request import parse_json_dto
 routes = web.RouteTableDef()
 
 UNKNOWN_IP = "unknown"
+MAX_LOGIN_RECORD_PAGE_SIZE = 100
 
 
 @dataclass
@@ -272,17 +273,15 @@ async def handle_query_equipment_by_no(request: web.Request) -> web.Response:
 async def handle_user_query(request: web.Request) -> web.Response:
     # Endpoint: POST / GET /api/user/query (OpenAPI Spec: queryUserById)
     # Purpose: Get flat user profile details (UserQueryByIdVO).
-    account = request.get(REQUEST_USER_KEY)
-    if not account:
-        raise SupernoteError("Unauthorized", status_code=401)
+    account = request[REQUEST_USER_KEY]
 
     user_service: UserService = request.app[USER_SERVICE_KEY]
-    user_vo = await user_service.get_user_profile(str(account))
+    user_vo = await user_service.get_user_profile(account)
     if not user_vo:
         raise SupernoteError("User not found", status_code=404)
 
     file_service: FileService = request.app[FILE_SERVICE_KEY]
-    total_capacity = str(await file_service.get_storage_quota(str(account)))
+    total_capacity = str(await file_service.get_storage_quota(account))
 
     return web.json_response(
         UserQueryByIdVO(
@@ -306,20 +305,18 @@ async def handle_user_query(request: web.Request) -> web.Response:
 async def handle_user_query_info(request: web.Request) -> web.Response:
     # Endpoint: POST / GET /api/user/query/info (OpenAPI Spec: queryUserInfo)
     # Purpose: Get refined user info object (UserQueryVO) for Supernote apps & device terminals.
-    account = request.get(REQUEST_USER_KEY)
-    if not account:
-        raise SupernoteError("Unauthorized", status_code=401)
+    account = request[REQUEST_USER_KEY]
 
     dto = await parse_json_dto(request, UserQueryDTO, allow_empty=True)
     equipment_no = dto.equipment_no or request.get(REQUEST_EQUIPMENT_NO_KEY)
 
     user_service: UserService = request.app[USER_SERVICE_KEY]
-    user_vo = await user_service.get_user_profile(str(account))
+    user_vo = await user_service.get_user_profile(account)
     if not user_vo:
         raise SupernoteError("User not found", status_code=404)
 
     file_service: FileService = request.app[FILE_SERVICE_KEY]
-    total_capacity = str(await file_service.get_storage_quota(str(account)))
+    total_capacity = str(await file_service.get_storage_quota(account))
 
     user_info = UserInfo(
         user_id=user_vo.user_id,
@@ -367,15 +364,11 @@ async def handle_account_clear(request: web.Request) -> web.Response:
     embeddings, cached PNGs), summaries, summary tags, schedule tasks and groups,
     device bindings, login records, and active sessions.
     """
-    account = request.get(REQUEST_USER_KEY)
-    if not account:
-        return web.json_response(
-            create_error_response("Unauthorized").to_dict(), status=401
-        )
+    account = request[REQUEST_USER_KEY]
 
     user_service: UserService = request.app[USER_SERVICE_KEY]
     try:
-        await user_service.clear_account(str(account))
+        await user_service.clear_account(account)
     except ValueError as e:
         return web.json_response(create_error_response(str(e)).to_dict(), status=400)
 
@@ -403,16 +396,12 @@ async def handle_logout(request: web.Request) -> web.Response:
 @interactive_session_only
 async def handle_update_password(request: web.Request) -> web.Response:
     """Update user password."""
-    account = request.get(REQUEST_USER_KEY)
-    if not account:
-        return web.json_response(
-            create_error_response("Unauthorized").to_dict(), status=401
-        )
+    account = request[REQUEST_USER_KEY]
 
     dto = await parse_json_dto(request, UpdatePasswordDTO)
     user_service: UserService = request.app[USER_SERVICE_KEY]
     try:
-        await user_service.update_password(str(account), dto)
+        await user_service.update_password(account, dto)
     except ValueError as e:
         raise InvalidInputError(str(e)) from e
     return web.json_response(BaseResponse().to_dict())
@@ -422,16 +411,12 @@ async def handle_update_password(request: web.Request) -> web.Response:
 @interactive_session_only
 async def handle_update_email(request: web.Request) -> web.Response:
     """Update user email."""
-    account = request.get(REQUEST_USER_KEY)
-    if not account:
-        return web.json_response(
-            create_error_response("Unauthorized").to_dict(), status=401
-        )
+    account = request[REQUEST_USER_KEY]
 
     dto = await parse_json_dto(request, UpdateEmailDTO)
     user_service: UserService = request.app[USER_SERVICE_KEY]
     try:
-        await user_service.update_email(str(account), dto)
+        await user_service.update_email(account, dto)
     except ValueError as e:
         raise InvalidInputError(str(e)) from e
     return web.json_response(BaseResponse().to_dict())
@@ -495,26 +480,27 @@ async def handle_retrieve_password(request: web.Request) -> web.Response:
 @interactive_session_only
 async def handle_login_record(request: web.Request) -> web.Response:
     """Query login records."""
-    account = request.get(REQUEST_USER_KEY)
-    if not account:
-        return web.json_response(
-            create_error_response("Unauthorized").to_dict(), status=401
-        )
+    account = request[REQUEST_USER_KEY]
 
     try:
         dto = await parse_json_dto(request, LoginRecordDTO)
-        page_no = int(dto.page_no or 1)
-        page_size = int(dto.page_size or 20)
+        page_no = int(dto.page_no) if dto.page_no is not None else 1
+        page_size = int(dto.page_size) if dto.page_size is not None else 20
     except (InvalidInputError, ValueError):
         return web.json_response(
             create_error_response("Invalid request format").to_dict(),
             status=400,
         )
+    if page_no < 1 or page_size < 1 or page_size > MAX_LOGIN_RECORD_PAGE_SIZE:
+        return web.json_response(
+            create_error_response(
+                f"pageNo must be >= 1 and pageSize must be between 1 and {MAX_LOGIN_RECORD_PAGE_SIZE}"
+            ).to_dict(),
+            status=400,
+        )
     user_service: UserService = request.app[USER_SERVICE_KEY]
 
-    records, total = await user_service.query_login_records(
-        str(account), page_no, page_size
-    )
+    records, total = await user_service.query_login_records(account, page_no, page_size)
 
     return web.json_response(
         {

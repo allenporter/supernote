@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from supernote.server.components.auth import AuthRegistrar
 from supernote.server.core import ServerCore
-from supernote.server.services.user import API_KEY_PREFIX, SessionState
+from supernote.server.services.user import SessionState
 
-from .service import API_KEY_SERVICE_KEY, ApiKeyService
+from .service import API_KEY_PREFIX, API_KEY_SERVICE_KEY, ApiKeyService
 
 __all__ = ["ApiKeyAuthProvider", "async_setup_auth"]
 

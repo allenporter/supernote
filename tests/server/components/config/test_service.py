@@ -260,6 +260,11 @@ async def test_config_service_protects_host_components_and_enforces_dependencies
     component_core: ServerCore,
 ) -> None:
     """`ConfigService` marks protected host components read-only and blocks breaking dependency order."""
+    auth_spec = BuiltinComponentSpec(
+        domain="auth",
+        import_path="supernote.server.components.auth:AuthComponent",
+        default_enabled=True,
+    )
     web_ui_spec = BuiltinComponentSpec(
         domain="web_ui",
         import_path="supernote.server.components.web_ui:WebUiComponent",
@@ -278,13 +283,20 @@ async def test_config_service_protects_host_components_and_enforces_dependencies
     service = ConfigService(
         core=component_core,
         loader=ComponentLoader(),
-        specs=(web_ui_spec, conversion_spec, summary_spec),
+        specs=(auth_spec, web_ui_spec, conversion_spec, summary_spec),
     )
 
     statuses = {s.domain: s for s in await service.list_component_statuses()}
+    assert statuses["auth"].read_only is True
     assert statuses["web_ui"].read_only is True
     assert statuses["conversion"].read_only is False
     assert statuses["summary"].read_only is False
+
+    with pytest.raises(
+        ConfigurationConflictError,
+        match="Component 'auth' cannot be modified dynamically via the API",
+    ):
+        await service.update_component_config("auth", {"enabled": False})
 
     with pytest.raises(
         ConfigurationConflictError,

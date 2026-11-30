@@ -4,7 +4,7 @@ This module defines `OAuthGrantDO`: one row per OAuth authorization a user appro
 through `/login-bridge`. The row holds SHA-256 digests of the grant's current access
 token and its refresh token, so verifying a Bearer token is one indexed lookup, no
 plaintext token is stored, and deleting the row ends every token issued under it.
-Managed by `supernote.server.services.user.UserService`.
+Managed by `supernote.server.components.oauth.grants.OAuthGrantStore`.
 """
 
 from sqlalchemy import ForeignKey, Integer, String
