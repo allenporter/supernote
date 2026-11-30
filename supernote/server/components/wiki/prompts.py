@@ -45,6 +45,7 @@ from supernote.server.utils.prompt_loader import PROMPT_LOADER, PromptId
 from .models import WikiPageDTO
 
 __all__ = [
+    "OVERSIZED_PAGE_CHARS",
     "BuiltCompilePrompt",
     "SourceRefTarget",
     "WikiClaimOp",
@@ -65,6 +66,9 @@ __all__ = [
     "sanitize_xml_payload",
     "select_candidate_pages",
 ]
+
+
+OVERSIZED_PAGE_CHARS = 4000
 
 
 @dataclass(frozen=True)
@@ -726,6 +730,8 @@ def build_compile_prompt(
             "edit_policy": p.edit_policy,
             "version": p.version,
             "aliases": p.aliases,
+            "body_chars": len(p.body_md),
+            "oversized": len(p.body_md) > OVERSIZED_PAGE_CHARS,
             "body_md": p.body_md[:8000],
         }
         for p in selected_candidates

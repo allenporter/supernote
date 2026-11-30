@@ -27,6 +27,7 @@ from supernote.server.components.wiki.compiler import WikiCompilerWorker
 from supernote.server.components.wiki.config import WikiConfig
 from supernote.server.components.wiki.export import WikiExportService
 from supernote.server.components.wiki.models import WikiUpsertInput
+from supernote.server.components.wiki.prompts import OVERSIZED_PAGE_CHARS
 from supernote.server.components.wiki.service import WikiService
 from supernote.server.db.models.file import UserFileDO
 from supernote.server.db.models.note_processing import NotePageContentDO
@@ -55,8 +56,6 @@ __all__ = [
     "run_wiki_eval",
     "seed_eval_database",
 ]
-
-OVERSIZED_PAGE_CHARS = 4000
 
 
 @dataclass(frozen=True)
