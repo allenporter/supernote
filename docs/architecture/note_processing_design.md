@@ -219,6 +219,8 @@ When enabled, `RapidLogService` subscribes inline on `LocalEventBus` to:
 
 Because `EventLogService` subscribes to `DomainEvent` with `include_subclasses=True`, every `rapid_log.diffs_recorded` event is automatically persisted to `f_user_event` immediately after its causal `note.page_transcribed` or `note.pages_delta` event. Downstream consumers (such as webhooks or cursor-driven agents) can poll `GET /api/extended/events?event_types=rapid_log.*` alongside `schedule.*` using a single monotonic `sync_token` cursor.
 
+In addition, `RapidLogComponent` registers `RapidLogModule` (`TaskType.RAPID_LOG`, `TaskScope.PAGE`, `depends_on=(TaskType.OCR_EXTRACTION,)`) on the `processor` platform. When `rapid_log` is enabled on a server with already-OCR'd pages, `ProcessorService` recovery automatically discovers pages lacking a `TaskType.RAPID_LOG` checkpoint and runs `RapidLogService.backfill_page` once per page to populate `f_rapid_log_diff` silently (without emitting `rapid_log.diffs_recorded` events or duplicating rows for pages already indexed by live OCR events).
+
 ---
 
 ## Extended Intelligence & Admin API Surface

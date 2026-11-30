@@ -6,6 +6,7 @@ import pytest
 
 from supernote.server.components.rapid_log import (
     RapidLogChangeType,
+    RapidLogDiffsRecordedEvent,
     RapidLogKind,
     RapidLogService,
 )
@@ -276,3 +277,48 @@ async def test_list_diffs_rejects_invalid_inputs(
         await service.list_diffs(
             user_id=101, limit=limit, start_ms=start_ms, end_ms=end_ms
         )
+
+
+async def test_backfill_page_persists_silently_and_skips_already_indexed_pages(
+    session_manager: DatabaseSessionManager,
+) -> None:
+    bus = LocalEventBus()
+    emitted: list[RapidLogDiffsRecordedEvent] = []
+
+    async def _on_recorded(event: RapidLogDiffsRecordedEvent) -> None:
+        emitted.append(event)
+
+    bus.subscribe(RapidLogDiffsRecordedEvent, _on_recorded, inline=True)
+    service = RapidLogService(session_manager=session_manager, event_bus=bus)
+
+    # Blank / prose-only pages return empty without error.
+    assert (
+        await service.backfill_page(
+            user_id=101, file_id=5001, page_id="P0", page_index=0, text_content="   "
+        )
+        == []
+    )
+
+    # First backfill records ADDED rows silently (no event emitted).
+    rows = await service.backfill_page(
+        user_id=101,
+        file_id=5001,
+        page_id="P1",
+        page_index=1,
+        text_content="• Prepare slides\n- Context note\n",
+        timestamp_ms=1_700_000_000_000,
+    )
+    assert len(rows) == 2
+    assert emitted == []
+
+    # Second backfill on the same (user_id, file_id, page_id) is a no-op.
+    second = await service.backfill_page(
+        user_id=101,
+        file_id=5001,
+        page_id="P1",
+        page_index=1,
+        text_content="• Prepare slides\n• Brand new task\n",
+    )
+    assert second == []
+    assert len(await service.list_diffs(user_id=101)) == 2
+    assert emitted == []

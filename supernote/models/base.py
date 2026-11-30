@@ -108,6 +108,7 @@ class TaskType(str, BaseEnum):
     PNG_CONVERSION = ("PNG_CONVERSION", "png")
     OCR_EXTRACTION = ("OCR_EXTRACTION", "ocr")
     EMBEDDING_GENERATION = ("EMBEDDING_GENERATION", "embedding")
+    RAPID_LOG = ("RAPID_LOG", "rapid_log")
     SUMMARY_GENERATION = ("SUMMARY_GENERATION", "summary")
     SUMMARY_OCR = ("SUMMARY_OCR", "summary_ocr", TaskEntityType.SUMMARY)
 
