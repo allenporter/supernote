@@ -172,15 +172,8 @@ async def async_resolve_component_configs(
     """
     static_configs = build_static_component_configs(server_config)
     static_sources = resolve_static_component_sources(server_config)
-    needs_db_lookup = any(
-        (static_source := static_sources.get(spec.domain)) is None
-        or not static_source.is_static
-        for spec in specs
-    )
-    persisted_configs = (
-        await coordination.get_values_by_prefix(_COMPONENT_CONFIG_KEY_PREFIX)
-        if needs_db_lookup
-        else {}
+    persisted_configs = await coordination.get_values_by_prefix(
+        _COMPONENT_CONFIG_KEY_PREFIX
     )
     resolved: dict[str, ResolvedComponentConfig] = {}
 
