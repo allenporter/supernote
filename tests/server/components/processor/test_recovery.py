@@ -7,7 +7,6 @@ import pytest
 
 from supernote.models.base import ProcessingStatus, TaskEntityType, TaskType
 from supernote.server.components.processor.base import (
-    ProcessorModule,
     ProcessorWorkItem,
     TaskGraph,
     TaskScope,
@@ -23,35 +22,7 @@ from supernote.server.db.models.note_processing import NotePageContentDO, System
 from supernote.server.db.session import DatabaseSessionManager
 from supernote.server.services.file import FileService
 
-
-class _NoteOnlyPageModule(ProcessorModule):
-    """Minimal page-scoped module that applies to `.note` files only."""
-
-    @property
-    def name(self) -> str:
-        return "NoteOnlyPageModule"
-
-    @property
-    def task_type(self) -> str:
-        return TaskType.PNG_CONVERSION
-
-    @property
-    def scope(self) -> TaskScope:
-        return TaskScope.PAGE
-
-    @property
-    def supports_standalone_images(self) -> bool:
-        return False
-
-    async def process(
-        self,
-        file_id: int,
-        session_manager: DatabaseSessionManager,
-        page_index: int | None = None,
-        page_id: str | None = None,
-        **kwargs: object,
-    ) -> None:
-        return None
+from .stubs import StubProcessorModule
 
 
 async def test_find_incomplete_work_items_skips_completed_and_unknown_entity_types(
@@ -216,7 +187,16 @@ async def test_find_missing_file_work_items_skips_images_for_note_only_page_modu
         )
         await session.commit()
 
-    graph = TaskGraph.build([_NoteOnlyPageModule()])
+    graph = TaskGraph.build(
+        [
+            StubProcessorModule(
+                TaskType.PNG_CONVERSION,
+                name="NoteOnlyPageModule",
+                scope=TaskScope.PAGE,
+                supports_standalone_images=False,
+            )
+        ]
+    )
     items = await find_missing_file_work_items(
         session_manager,
         file_service,

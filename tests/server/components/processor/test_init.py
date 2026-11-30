@@ -14,42 +14,23 @@ from supernote.server.components import KNOWN_PLATFORMS
 from supernote.server.components.processor import (
     PROCESSOR_SERVICE_KEY,
     ProcessorComponent,
-    ProcessorModule,
     ProcessorRegistrar,
     ProcessorService,
     TaskScope,
 )
 from supernote.server.core import Component, ComponentLoader, PlatformHost, ServerCore
-from supernote.server.db.session import DatabaseSessionManager
 from tests.server.components.conftest import LoadComponents
 
+from .stubs import StubProcessorModule
 
-class _CustomStage(ProcessorModule):
-    @property
-    def name(self) -> str:
-        return "CustomStage"
 
-    @property
-    def task_type(self) -> str:
-        return "CUSTOM_POST_HASH"
-
-    @property
-    def scope(self) -> TaskScope:
-        return TaskScope.FILE
-
-    @property
-    def depends_on(self) -> tuple[str, ...]:
-        return (TaskType.PAGE_HASHING,)
-
-    async def process(
-        self,
-        file_id: int,
-        session_manager: DatabaseSessionManager,
-        page_index: int | None = None,
-        page_id: str | None = None,
-        **kwargs: object,
-    ) -> None:
-        return None
+def _custom_stage() -> StubProcessorModule:
+    return StubProcessorModule(
+        "CUSTOM_POST_HASH",
+        name="CustomStage",
+        scope=TaskScope.FILE,
+        depends_on=(TaskType.PAGE_HASHING,),
+    )
 
 
 async def test_processor_component_protocol_and_idempotent_lifecycle(
@@ -79,7 +60,7 @@ async def test_processor_component_protocol_and_idempotent_lifecycle(
     assert service.image_include_patterns == ("Docs/**",)
     assert service.image_exclude_patterns == ("Archive/**",)
     with pytest.raises(RuntimeError, match="after platforms are finalized"):
-        comp.get_platform_registrar().register_module(_CustomStage())
+        comp.get_platform_registrar().register_module(_custom_stage())
     assert [m.task_type for m in service.task_graph.modules] == [
         TaskType.PAGE_HASHING,
     ]
@@ -135,7 +116,7 @@ async def test_processor_platform_accepts_external_component_stages(
     async def async_setup_processor(
         core: ServerCore, registrar: ProcessorRegistrar
     ) -> None:
-        registrar.register_module(_CustomStage())
+        registrar.register_module(_custom_stage())
 
     setattr(platform_mod, "async_setup_processor", async_setup_processor)
 

@@ -3,11 +3,7 @@
 import asyncio
 
 from supernote.models.base import TaskEntityType, TaskType
-from supernote.server.components.processor.base import (
-    ProcessorModule,
-    TaskGraph,
-    TaskScope,
-)
+from supernote.server.components.processor.base import TaskGraph, TaskScope
 from supernote.server.components.processor.runner import (
     collect_page_frontier,
     run_entity_dag,
@@ -23,73 +19,23 @@ from supernote.server.events import (
 )
 from supernote.server.services.file import FileService
 
-
-class _StubModule(ProcessorModule):
-    """Configurable test module recording invocations and optionally failing."""
-
-    def __init__(
-        self,
-        task_type: str,
-        *,
-        scope: TaskScope = TaskScope.FILE,
-        entity_type: TaskEntityType = TaskEntityType.FILE,
-        depends_on: tuple[str, ...] = (),
-        should_fail: bool = False,
-    ) -> None:
-        self._task_type = task_type
-        self._scope = scope
-        self._entity_type = entity_type
-        self._depends_on = depends_on
-        self._should_fail = should_fail
-        self.calls: list[tuple[int, int | None, str | None]] = []
-
-    @property
-    def name(self) -> str:
-        return f"Stub_{self._task_type}"
-
-    @property
-    def task_type(self) -> str:
-        return self._task_type
-
-    @property
-    def scope(self) -> TaskScope:
-        return self._scope
-
-    @property
-    def entity_type(self) -> TaskEntityType:
-        return self._entity_type
-
-    @property
-    def depends_on(self) -> tuple[str, ...]:
-        return self._depends_on
-
-    async def process(
-        self,
-        file_id: int,
-        session_manager: DatabaseSessionManager,
-        page_index: int | None = None,
-        page_id: str | None = None,
-        **kwargs: object,
-    ) -> None:
-        self.calls.append((file_id, page_index, page_id))
-        if self._should_fail:
-            raise RuntimeError(f"{self.name} boom")
+from .stubs import StubProcessorModule
 
 
 def test_collect_page_frontier_stops_at_file_barrier() -> None:
     """Verify collect_page_frontier collects chained page stages before a file barrier."""
-    hashing = _StubModule(TaskType.PAGE_HASHING, scope=TaskScope.FILE)
-    png = _StubModule(
+    hashing = StubProcessorModule(TaskType.PAGE_HASHING, scope=TaskScope.FILE)
+    png = StubProcessorModule(
         TaskType.PNG_CONVERSION,
         scope=TaskScope.PAGE,
         depends_on=(TaskType.PAGE_HASHING,),
     )
-    ocr = _StubModule(
+    ocr = StubProcessorModule(
         TaskType.OCR_EXTRACTION,
         scope=TaskScope.PAGE,
         depends_on=(TaskType.PNG_CONVERSION,),
     )
-    summary = _StubModule(
+    summary = StubProcessorModule(
         TaskType.SUMMARY_GENERATION,
         scope=TaskScope.FILE,
         depends_on=(TaskType.OCR_EXTRACTION,),
@@ -118,12 +64,12 @@ async def test_run_entity_dag_handles_empty_and_dependency_failure(
         is True
     )
 
-    first = _StubModule(
+    first = StubProcessorModule(
         "SUMMARY_STEP_1",
         entity_type=TaskEntityType.SUMMARY,
         should_fail=True,
     )
-    second = _StubModule(
+    second = StubProcessorModule(
         "SUMMARY_STEP_2",
         entity_type=TaskEntityType.SUMMARY,
         depends_on=("SUMMARY_STEP_1",),
@@ -173,7 +119,7 @@ async def test_run_file_dag_empty_graph_and_empty_subset(
         is False
     )
 
-    graph = TaskGraph.build([_StubModule(TaskType.PAGE_HASHING)])
+    graph = TaskGraph.build([StubProcessorModule(TaskType.PAGE_HASHING)])
     assert (
         await run_file_dag(
             1,
@@ -189,11 +135,11 @@ async def test_run_file_dag_empty_graph_and_empty_subset(
     )
 
 
-async def test_run_file_dag_publishes_failure_and_handles_zero_page_file(
+async def test_run_file_dag_failed_root_skips_page_frontier_and_emits_failure(
     session_manager: DatabaseSessionManager,
     file_service: FileService,
 ) -> None:
-    """Verify failed root skips page frontier and zero-page files complete cleanly."""
+    """Verify a failing root FILE stage skips dependent PAGE stages and publishes a failure event."""
     async with session_manager.session() as session:
         session.add(
             UserFileDO(
@@ -223,9 +169,8 @@ async def test_run_file_dag_publishes_failure_and_handles_zero_page_file(
     event_bus.subscribe(NoteProcessingFailedEvent, on_failed)
     event_bus.subscribe(NoteProcessingCompletedEvent, on_completed)
 
-    # Failing root FILE module skips dependent PAGE frontier and emits failure event.
-    failing_root = _StubModule(TaskType.PAGE_HASHING, should_fail=True)
-    dependent_page = _StubModule(
+    failing_root = StubProcessorModule(TaskType.PAGE_HASHING, should_fail=True)
+    dependent_page = StubProcessorModule(
         TaskType.PNG_CONVERSION,
         scope=TaskScope.PAGE,
         depends_on=(TaskType.PAGE_HASHING,),
@@ -246,15 +191,43 @@ async def test_run_file_dag_publishes_failure_and_handles_zero_page_file(
     assert failed_events[0].module_name == failing_root.name
     assert completed_events == []
 
-    # Succeeding root FILE module on a 0-page file skips page stages and emits completion.
-    ok_root = _StubModule(TaskType.PAGE_HASHING)
-    page_stage = _StubModule(
+
+async def test_run_file_dag_zero_page_file_skips_page_stages_and_emits_completed(
+    session_manager: DatabaseSessionManager,
+    file_service: FileService,
+) -> None:
+    """Verify a 0-page file skips page stages cleanly and publishes a completion event."""
+    async with session_manager.session() as session:
+        session.add(
+            UserFileDO(
+                id=778,
+                user_id=1,
+                directory_id=0,
+                file_name="blank.note",
+                storage_key="k778",
+                is_active="Y",
+                is_folder="N",
+            )
+        )
+        await session.commit()
+
+    event_bus = LocalEventBus()
+    completed_events: list[NoteProcessingCompletedEvent] = []
+
+    async def on_completed(event: Event) -> None:
+        if isinstance(event, NoteProcessingCompletedEvent):
+            completed_events.append(event)
+
+    event_bus.subscribe(NoteProcessingCompletedEvent, on_completed)
+
+    ok_root = StubProcessorModule(TaskType.PAGE_HASHING)
+    page_stage = StubProcessorModule(
         TaskType.PNG_CONVERSION,
         scope=TaskScope.PAGE,
         depends_on=(TaskType.PAGE_HASHING,),
     )
-    ok2 = await run_file_dag(
-        777,
+    ok = await run_file_dag(
+        778,
         user_id=1,
         task_graph=TaskGraph.build([ok_root, page_stage]),
         session_manager=session_manager,
@@ -262,8 +235,8 @@ async def test_run_file_dag_publishes_failure_and_handles_zero_page_file(
         event_bus=event_bus,
         page_concurrency=2,
     )
-    assert ok2 is True
+    assert ok is True
     assert page_stage.calls == []
     await asyncio.sleep(0)
     assert len(completed_events) == 1
-    assert completed_events[0].file_id == 777
+    assert completed_events[0].file_id == 778
