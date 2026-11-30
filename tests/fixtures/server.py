@@ -46,6 +46,7 @@ if TYPE_CHECKING:
     from supernote.client.summary import SummaryClient
     from supernote.client.web import WebClient
     from supernote.client.wiki import WikiClient
+    from supernote.server.components.oauth.grants import OAuthGrantStore
     from supernote.server.config import ServerConfig
     from supernote.server.db.session import DatabaseSessionManager
     from supernote.server.services.blob import BlobStorage
@@ -350,6 +351,16 @@ def user_service(
         return_value=service,
     ):
         yield service
+
+
+@pytest.fixture
+def oauth_grant_store(
+    session_manager: DatabaseSessionManager,
+) -> OAuthGrantStore:
+    """Provide an OAuthGrantStore backed by the test session_manager."""
+    from supernote.server.components.oauth.grants import OAuthGrantStore  # noqa: PLC0415
+
+    return OAuthGrantStore(session_manager)
 
 
 @pytest.fixture(name="client")

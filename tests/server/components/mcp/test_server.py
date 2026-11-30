@@ -9,6 +9,8 @@ import pytest
 
 from supernote.models.user import UserRegisterDTO
 from supernote.server.components.mcp.server import SupernoteTokenVerifier
+from supernote.server.components.oauth.auth import OAuthAuthProvider
+from supernote.server.components.oauth.grants import OAuthGrantStore
 from supernote.server.services.user import UserService
 from tests.server.components.conftest import call_mcp_tool, mcp_session
 
@@ -21,8 +23,10 @@ def mcp_enabled() -> bool:
 
 async def test_token_verifier_static_key_session_and_oauth(
     user_service: UserService,
+    oauth_grant_store: OAuthGrantStore,
 ) -> None:
     """Test SupernoteTokenVerifier handles OAuth tokens, static API keys, and session JWTs."""
+    user_service.set_auth_providers((OAuthAuthProvider(oauth_grant_store),))
     pw_md5 = hashlib.md5(b"password123").hexdigest()
     user = await user_service.register(
         UserRegisterDTO(email="mcpuser@example.com", password=pw_md5)
@@ -57,7 +61,7 @@ async def test_token_verifier_static_key_session_and_oauth(
     assert session_result.scopes == ["supernote:all"]
 
     # OAuth access token, and its grant revoked
-    oauth_token, _ = await user_service.create_oauth_grant(
+    oauth_token, _ = await oauth_grant_store.create_grant(
         user.id, "oauth_client_1", ["supernote:all"]
     )
     oauth_result = await verifier.verify_token(oauth_token)
@@ -65,8 +69,8 @@ async def test_token_verifier_static_key_session_and_oauth(
     assert oauth_result.user_id == user.id
     assert oauth_result.client_id == "oauth_client_1"
     assert oauth_result.scopes == ["supernote:all"]
-    [grant] = await user_service.list_oauth_grants(user.id)
-    await user_service.revoke_oauth_grant(user.id, grant.id)
+    [grant] = await oauth_grant_store.list_grants(user.id)
+    await oauth_grant_store.revoke_grant(user.id, grant.id)
     assert await verifier.verify_token(oauth_token) is None
 
     assert await verifier.verify_token("oauth_token_unknown") is None
@@ -123,8 +127,10 @@ async def test_mcp_http_requests_authenticate_and_succeed(
 
 async def test_token_verifier_sets_canonical_actor_for_oauth_and_api_keys(
     user_service: UserService,
+    oauth_grant_store: OAuthGrantStore,
 ) -> None:
     """Verify SupernoteTokenVerifier sets canonical `oauth:` and `api_key:` actor IDs."""
+    user_service.set_auth_providers((OAuthAuthProvider(oauth_grant_store),))
     user = await user_service.register(
         UserRegisterDTO(
             email="actor-test@example.com",
@@ -134,7 +140,7 @@ async def test_token_verifier_sets_canonical_actor_for_oauth_and_api_keys(
     )
     verifier = SupernoteTokenVerifier(user_service)
 
-    oauth_token, _ = await user_service.create_oauth_grant(
+    oauth_token, _ = await oauth_grant_store.create_grant(
         user.id, "   ", ["supernote:all"]
     )
     oauth_tok = await verifier.verify_token(oauth_token)

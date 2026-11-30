@@ -16,6 +16,7 @@ from typing import cast
 from urllib.parse import quote
 
 import yarl
+from aiohttp import web
 from aiohttp_asgi import ASGIResource
 from mashumaro.exceptions import InvalidFieldValue, MissingField
 from mashumaro.mixins.json import DataClassJSONMixin
@@ -34,13 +35,18 @@ from starlette.requests import Request
 from starlette.responses import RedirectResponse, Response
 from starlette.routing import Route
 
+from supernote.models.base import BaseResponse, create_error_response
+from supernote.models.extended import OAuthGrantListResponseVO
 from supernote.server.components.http import HttpRegistrar
 from supernote.server.core import ServerCore
+from supernote.server.keys import REQUEST_USER_ID_KEY
+from supernote.server.routes.decorators import interactive_session_only
 from supernote.server.services.coordination import CoordinationService
 from supernote.server.services.user import SessionState, UserService
 from supernote.server.utils.auth_utils import get_token_from_request
 
 from .client_metadata import ClientMetadataUnavailableError
+from .grants import OAUTH_GRANT_STORE_KEY, OAuthGrantStore
 from .models import (
     LoginBridgeClientVO,
     LoginBridgeDecision,
@@ -97,11 +103,12 @@ async def _client_metadata_unavailable(request: Request, exc: Exception) -> Resp
 
 def create_auth_app(
     user_service: UserService,
+    grant_store: OAuthGrantStore,
     coordination_service: CoordinationService,
     issuer_url: str,
 ) -> Starlette:
     """Create the Starlette ASGI app for the OAuth 2.1 Authorization Server."""
-    provider = SupernoteOAuthProvider(user_service, coordination_service, issuer_url)
+    provider = SupernoteOAuthProvider(grant_store, coordination_service, issuer_url)
     metadata_issuer = AnyHttpUrl(issuer_url)
     # RFC 9207: authorization responses carry the metadata issuer, verbatim.
     issuer = str(metadata_issuer)
@@ -326,11 +333,45 @@ def create_auth_app(
     return app
 
 
+oauth_routes = web.RouteTableDef()
+
+
+@oauth_routes.get("/api/extended/oauth/grants")
+@interactive_session_only
+async def handle_list_oauth_grants(request: web.Request) -> web.Response:
+    """List OAuth clients the authenticated user has authorized."""
+    user_id = request[REQUEST_USER_ID_KEY]
+    grant_store = request.app[OAUTH_GRANT_STORE_KEY]
+    grants = await grant_store.list_grants(user_id)
+    return web.json_response(OAuthGrantListResponseVO(grants=grants).to_dict())
+
+
+@oauth_routes.delete("/api/extended/oauth/grants/{grant_id}")
+@interactive_session_only
+async def handle_revoke_oauth_grant(request: web.Request) -> web.Response:
+    """Disconnect an OAuth client, ending its access and refresh tokens."""
+    user_id = request[REQUEST_USER_ID_KEY]
+    grant_id = request.match_info["grant_id"]
+    grant_store = request.app[OAUTH_GRANT_STORE_KEY]
+
+    revoked = await grant_store.revoke_grant(user_id, grant_id)
+    if not revoked:
+        return web.json_response(
+            create_error_response("OAuth grant not found or already revoked").to_dict(),
+            status=404,
+        )
+
+    return web.json_response(BaseResponse(success=True).to_dict())
+
+
 async def async_setup_http(core: ServerCore, registrar: HttpRegistrar) -> None:
-    """Register the OAuth 2.1 ASGI resource and bounded metrics paths."""
+    """Register OAuth grant management routes and the OAuth 2.1 ASGI resource."""
+    registrar.router.add_routes(oauth_routes)
     logger.info("Mounting OAuth 2.1 Authorization Server at %s", core.config.base_url)
+    grant_store = core.app[OAUTH_GRANT_STORE_KEY]
     auth_app = create_auth_app(
         core.user_service,
+        grant_store,
         core.coordination,
         core.config.base_url,
     )

@@ -18,6 +18,7 @@ from supernote.server.ai.models.embedding import EmbeddingTaskType
 from supernote.server.components.ai import EMBEDDING_MODEL_KEY
 from supernote.server.components.note_metadata import NOTE_METADATA_SERVICE_KEY
 from supernote.server.components.note_metadata.processor import NoteMetadataModule
+from supernote.server.components.oauth import OAuthGrantStore
 from supernote.server.components.processor import PROCESSOR_SERVICE_KEY
 from supernote.server.config import AiConfig, ModelConfig, ServerConfig
 from supernote.server.constants import USER_DATA_BUCKET
@@ -912,12 +913,14 @@ async def test_api_keys_denied_on_key_management_endpoints(
     ).status == 403
 
 
+@pytest.mark.parametrize("mcp_enabled", [True])
 async def test_extended_oauth_grants_unauthorized(client: TestClient) -> None:
     """Test that OAuth grant endpoints return 401 without authentication."""
     assert (await client.get("/api/extended/oauth/grants")).status == 401
     assert (await client.delete("/api/extended/oauth/grants/g1")).status == 401
 
 
+@pytest.mark.parametrize("mcp_enabled", [True])
 async def test_api_keys_denied_on_oauth_grant_endpoints(
     client: TestClient,
     extended_client: ExtendedClient,
@@ -935,6 +938,7 @@ async def test_api_keys_denied_on_oauth_grant_endpoints(
         await sn_api_key.extended.revoke_oauth_grant("g1")
 
 
+@pytest.mark.parametrize("mcp_enabled", [True])
 async def test_extended_oauth_grants_empty_for_new_user(
     extended_client: ExtendedClient,
 ) -> None:
@@ -1346,33 +1350,38 @@ async def test_extended_note_metadata_resolves_links(
     assert meta_vo.pages[1].has_five_star is False
 
 
+@pytest.mark.parametrize("mcp_enabled", [True])
 async def test_extended_oauth_grants_lists_authorized_clients(
     extended_client: ExtendedClient,
     user_service: UserService,
+    oauth_grant_store: OAuthGrantStore,
 ) -> None:
     user_id = await user_service.get_user_id("test@example.com")
-    await user_service.create_oauth_grant(
+    await oauth_grant_store.create_grant(
         user_id, "https://client.example.com/", ["supernote:all"]
     )
-    [expected] = await user_service.list_oauth_grants(user_id)
+    [expected] = await oauth_grant_store.list_grants(user_id)
 
     listed = await extended_client.list_oauth_grants()
 
     assert listed.grants == [expected]
 
 
+@pytest.mark.parametrize("mcp_enabled", [True])
 async def test_extended_oauth_grants_disconnect(
     extended_client: ExtendedClient,
     user_service: UserService,
+    oauth_grant_store: OAuthGrantStore,
 ) -> None:
     user_id = await user_service.get_user_id("test@example.com")
-    access, _ = await user_service.create_oauth_grant(user_id, "c", ["supernote:all"])
-    [grant] = await user_service.list_oauth_grants(user_id)
+    access, _ = await oauth_grant_store.create_grant(user_id, "c", ["supernote:all"])
+    [grant] = await oauth_grant_store.list_grants(user_id)
 
     assert (await extended_client.revoke_oauth_grant(grant.id)).success is True
     assert await user_service.verify_token(access) is None
 
 
+@pytest.mark.parametrize("mcp_enabled", [True])
 async def test_extended_oauth_grants_disconnect_unknown_is_404(
     extended_client: ExtendedClient,
 ) -> None:
@@ -1380,14 +1389,16 @@ async def test_extended_oauth_grants_disconnect_unknown_is_404(
         await extended_client.revoke_oauth_grant("missing")
 
 
+@pytest.mark.parametrize("mcp_enabled", [True])
 async def test_oauth_tokens_denied_on_oauth_grant_endpoints(
     client: TestClient,
     create_test_user: None,
     user_service: UserService,
+    oauth_grant_store: OAuthGrantStore,
 ) -> None:
     """An OAuth client cannot list or disconnect the user's other clients."""
     user_id = await user_service.get_user_id("test@example.com")
-    access, _ = await user_service.create_oauth_grant(user_id, "c", ["supernote:all"])
+    access, _ = await oauth_grant_store.create_grant(user_id, "c", ["supernote:all"])
     headers = {"Authorization": f"Bearer {access}"}
 
     assert (

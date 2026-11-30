@@ -3,8 +3,7 @@
 Implements `SupernoteOAuthProvider`, which identifies clients by Client ID Metadata
 Documents (see `.client_metadata`) and exchanges PKCE authorization codes. Short-lived
 authorization codes live in `supernote.server.services.coordination.CoordinationService`;
-access and refresh tokens belong to a grant row managed by
-`supernote.server.services.user.UserService`.
+access and refresh tokens belong to a grant row managed by `.grants.OAuthGrantStore`.
 """
 
 import logging
@@ -28,7 +27,6 @@ from mcp.shared.auth import (
 from pydantic import AnyHttpUrl, AnyUrl, ValidationError
 
 from supernote.server.services.coordination import CoordinationService
-from supernote.server.services.user import OAUTH_ACCESS_TOKEN_TTL_SECONDS, UserService
 
 from .client_metadata import (
     LOOPBACK_HOSTS,
@@ -38,6 +36,7 @@ from .client_metadata import (
     fetch_client_metadata_document,
     resolve_client_metadata,
 )
+from .grants import OAUTH_ACCESS_TOKEN_TTL_SECONDS, OAuthGrantStore
 from .models import (
     MCPScope,
     SupernoteAccessToken,
@@ -157,12 +156,12 @@ class SupernoteOAuthProvider(
 
     def __init__(
         self,
-        user_service: UserService,
+        grant_store: OAuthGrantStore,
         coordination_service: CoordinationService,
         issuer_url: str,
         fetch_document: DocumentFetcher | None = None,
     ):
-        self.user_service = user_service
+        self._grant_store = grant_store
         self.issuer_url = issuer_url
         self._coordination = coordination_service
         self._fetch_document = fetch_document or fetch_client_metadata_document
@@ -255,7 +254,7 @@ class SupernoteOAuthProvider(
                 error_description="authorization code has already been used",
             )
 
-        access_token, refresh_token = await self.user_service.create_oauth_grant(
+        access_token, refresh_token = await self._grant_store.create_grant(
             authorization_code.user_id,
             authorization_code.client_id,
             authorization_code.scopes,
@@ -272,7 +271,7 @@ class SupernoteOAuthProvider(
         self, client: OAuthClientInformationFull, refresh_token: str
     ) -> SupernoteRefreshToken | None:
         """Loads a RefreshToken by its token string."""
-        grant = await self.user_service.load_oauth_refresh_token(refresh_token)
+        grant = await self._grant_store.load_refresh_token(refresh_token)
         if grant is None:
             return None
         return SupernoteRefreshToken(
@@ -290,7 +289,7 @@ class SupernoteOAuthProvider(
         scopes: list[str],
     ) -> OAuthToken:
         """Exchanges a refresh token for a new access token on the same grant."""
-        access_token = await self.user_service.refresh_oauth_grant(refresh_token.token)
+        access_token = await self._grant_store.refresh_grant(refresh_token.token)
         if access_token is None:
             raise TokenError(
                 error="invalid_grant",
@@ -306,7 +305,7 @@ class SupernoteOAuthProvider(
 
     async def load_access_token(self, token: str) -> SupernoteAccessToken | None:
         """Loads an access token by its token."""
-        grant = await self.user_service.load_oauth_access_token(token)
+        grant = await self._grant_store.load_access_token(token)
         if grant is None:
             return None
         return SupernoteAccessToken(
@@ -319,4 +318,4 @@ class SupernoteOAuthProvider(
 
     async def revoke_token(self, token: AccessToken | RefreshToken) -> None:
         """Revokes an access or refresh token (a refresh token ends its grant)."""
-        await self.user_service.revoke_oauth_token(token.token)
+        await self._grant_store.revoke_token(token.token)

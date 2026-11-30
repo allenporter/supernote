@@ -15,7 +15,7 @@ async def test_oauth_component_lifecycle(
     assert isinstance(component, Component)
     assert component.domain == "oauth"
     assert component.dependencies == ()
-    assert component.platforms == ("http",)
+    assert component.platforms == ("auth", "http")
 
     await loader.async_stop_all(component_core)
     await loader.async_stop_all(component_core)

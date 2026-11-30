@@ -39,6 +39,7 @@ from supernote.server.components.conversion.processor import (
 from supernote.server.components.fake_ai import FakeAiComponent
 from supernote.server.components.gemini import GeminiComponent
 from supernote.server.components.integrity import INTEGRITY_SERVICE_KEY
+from supernote.server.components.oauth import OAUTH_GRANT_STORE_KEY
 from supernote.server.components.openai import OpenAIComponent
 from supernote.server.components.processor import PROCESSOR_SERVICE_KEY
 from supernote.server.components.search import SEARCH_SERVICE_KEY
@@ -400,6 +401,7 @@ async def test_jwt_auth_middleware_blocks_api_key_on_interactive_route(
     assert "Interactive session required" in (await forbidden_resp.json())["errorMsg"]
 
 
+@pytest.mark.parametrize("mcp_enabled", [True])
 async def test_jwt_auth_middleware_accepts_oauth_token_on_file_apis_and_blocks_interactive_route(
     client: TestClient,
     create_test_user: None,
@@ -408,7 +410,8 @@ async def test_jwt_auth_middleware_accepts_oauth_token_on_file_apis_and_blocks_i
     user_service = client.app[USER_SERVICE_KEY]
     user_id = await user_service.get_user_id("test@example.com")
 
-    oauth_token, _ = await user_service.create_oauth_grant(
+    grant_store = client.app[OAUTH_GRANT_STORE_KEY]
+    oauth_token, _ = await grant_store.create_grant(
         user_id, "composer_app", ["supernote:all"]
     )
     oauth_headers = {"Authorization": f"Bearer {oauth_token}"}

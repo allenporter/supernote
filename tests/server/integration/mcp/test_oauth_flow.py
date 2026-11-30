@@ -7,7 +7,7 @@ from aiohttp.test_utils import TestClient
 
 from supernote.client.client import Client
 from supernote.client.login_client import LoginClient
-from supernote.server.keys import USER_SERVICE_KEY
+from supernote.server.components.oauth import OAUTH_GRANT_STORE_KEY
 from tests.fixtures.oauth import (
     OTHER_CLIENT_ID,
     OTHER_REDIRECT_URI,
@@ -386,17 +386,17 @@ async def test_oauth_token_revocation(
     access_token = tokens["access_token"]
     refresh_token = tokens["refresh_token"]
 
-    user_service = client.app[USER_SERVICE_KEY]
-    assert await user_service.load_oauth_access_token(access_token) is not None
-    assert await user_service.load_oauth_refresh_token(refresh_token) is not None
+    grant_store = client.app[OAUTH_GRANT_STORE_KEY]
+    assert await grant_store.load_access_token(access_token) is not None
+    assert await grant_store.load_refresh_token(refresh_token) is not None
 
     revoke_access_resp = await client.post(
         "/revoke",
         data={"token": access_token, "client_id": client_id, "client_secret": ""},
     )
     assert revoke_access_resp.status == 200
-    assert await user_service.load_oauth_access_token(access_token) is None
-    assert await user_service.load_oauth_refresh_token(refresh_token) is not None
+    assert await grant_store.load_access_token(access_token) is None
+    assert await grant_store.load_refresh_token(refresh_token) is not None
 
     revoke_refresh_resp = await client.post(
         "/revoke",
@@ -408,7 +408,7 @@ async def test_oauth_token_revocation(
         },
     )
     assert revoke_refresh_resp.status == 200
-    assert await user_service.load_oauth_refresh_token(refresh_token) is None
+    assert await grant_store.load_refresh_token(refresh_token) is None
 
     refresh_attempt = await client.post(
         "/token",
