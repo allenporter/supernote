@@ -39,6 +39,8 @@ from supernote.server.events import (
     LocalEventBus,
     SummaryDeletedEvent,
     SummaryUpdatedEvent,
+    VfsContentUpdatedEvent,
+    VfsItemPurgedEvent,
 )
 from supernote.server.exceptions import FileError, FileNotFound
 from supernote.server.services.blob import BlobStorage
@@ -55,6 +57,7 @@ from supernote.server.utils.image import (
 )
 from supernote.server.utils.paths import (
     get_conversion_pdf_path,
+    get_conversion_pdf_prefix,
     get_page_png_path,
     get_summary_conversion_prefix,
     get_summary_handwriting_prefix,
@@ -205,6 +208,10 @@ class ConversionService:
         if event_bus is not None:
             event_bus.subscribe(SummaryUpdatedEvent, self._handle_summary_updated)
             event_bus.subscribe(SummaryDeletedEvent, self._handle_summary_deleted)
+            event_bus.subscribe(
+                VfsContentUpdatedEvent, self._handle_vfs_content_updated
+            )
+            event_bus.subscribe(VfsItemPurgedEvent, self._handle_vfs_item_purged)
 
     async def _get_required_note_node(
         self, user: str, file_id: int
@@ -540,6 +547,39 @@ class ConversionService:
     async def _handle_summary_deleted(self, event: SummaryDeletedEvent) -> None:
         """Remove all cached handwriting renders when a summary is deleted."""
         await self._cleanup_summary_renders(event.user_id, event.summary_id)
+
+    async def _delete_conversion_pdf_blobs(
+        self, user_id: int, file_id: int, file_md5: str
+    ) -> None:
+        """Delete cached on-demand PDF conversion blobs for a specific file MD5."""
+        prefix = get_conversion_pdf_prefix(
+            user_id=user_id, file_id=file_id, file_md5=file_md5
+        )
+        for pdf_key in await self.blob_storage.list_blobs(CACHE_BUCKET, prefix):
+            try:
+                await self.blob_storage.delete(CACHE_BUCKET, pdf_key)
+            except (FileNotFoundError, OSError) as err:
+                logger.warning(
+                    "Failed to delete stale conversion blob %s: %s", pdf_key, err
+                )
+
+    async def _handle_vfs_content_updated(self, event: VfsContentUpdatedEvent) -> None:
+        """Remove stale cached PDF exports when a file's content MD5 changes."""
+        if event.old_md5 and event.old_md5 != event.new_md5:
+            await self._delete_conversion_pdf_blobs(
+                user_id=event.user_id,
+                file_id=event.item_id,
+                file_md5=event.old_md5,
+            )
+
+    async def _handle_vfs_item_purged(self, event: VfsItemPurgedEvent) -> None:
+        """Remove cached PDF exports when a file is permanently purged."""
+        if not event.is_folder and event.md5:
+            await self._delete_conversion_pdf_blobs(
+                user_id=event.user_id,
+                file_id=event.item_id,
+                file_md5=event.md5,
+            )
 
     async def _get_page_id(self, file_id: int, page_index: int) -> str | None:
         """Look up the `NotePageContentDO.page_id` for `(file_id, page_index)`."""

@@ -151,6 +151,7 @@ class VfsItemPurgedEvent(Event):
     user_id: int
     name: str
     is_folder: bool = False
+    md5: str | None = None
 
 
 @dataclass
