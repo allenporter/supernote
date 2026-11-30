@@ -4,6 +4,7 @@ import test from 'node:test';
 import { logout, setToken } from '../../supernote/server/static/js/api/http.js';
 import {
     fetchTimelineDays,
+    fetchTimelineEntries,
     fetchTimelinePages,
 } from '../../supernote/server/static/js/api/timeline.js';
 
@@ -115,6 +116,73 @@ test('timeline.js: fetchTimelineDays sends POST payload and normalizes day count
             tzOffsetMinutes: 0,
         });
         assert.deepEqual(days, [{ date: '2026-03-14', count: 3, createdCount: 2, editedCount: 1 }]);
+    } finally {
+        globalThis.fetch = origFetch;
+        logout();
+    }
+});
+
+test('timeline.js: fetchTimelineEntries normalizes page and rapid_log entries with kinds filter', async () => {
+    const origFetch = globalThis.fetch;
+    /** @type {Record<string, any> | null} */
+    let capturedBody = null;
+    try {
+        setToken('tl-tok');
+        globalThis.fetch = async (url, init) => {
+            assert.equal(url, '/api/extended/timeline/entries');
+            assert.equal(init?.method, 'POST');
+            capturedBody = JSON.parse(String(init?.body || '{}'));
+            return new Response(
+                JSON.stringify({
+                    success: true,
+                    availableKinds: ['page', 'rapid_log'],
+                    items: [
+                        {
+                            kind: 'rapid_log',
+                            entryId: '9001',
+                            date: '2026-04-11',
+                            timestampMs: 1775916000000,
+                            sources: ['state_changed'],
+                            page: null,
+                            rapidLog: {
+                                diffId: '9001',
+                                date: '2026-04-11',
+                                timestampMs: 1775916000000,
+                                fileId: '5001',
+                                fileName: 'Daily.note',
+                                pageIndex: 0,
+                                pageId: 'P1',
+                                changeType: 'STATE_CHANGED',
+                                itemKind: 'TASK',
+                                text: 'Ship timeline',
+                                previousText: null,
+                                parentText: null,
+                                beforeState: 'INCOMPLETE',
+                                afterState: 'COMPLETED',
+                                starred: true,
+                                cancelled: false,
+                            },
+                        },
+                    ],
+                    nextCursor: null,
+                    hasMore: false,
+                }),
+                { status: 200 },
+            );
+        };
+
+        const result = await fetchTimelineEntries({
+            kinds: ['rapid_log'],
+            tzOffsetMinutes: 0,
+        });
+
+        assert.deepEqual(capturedBody?.kinds, ['rapid_log']);
+        assert.deepEqual(result.availableKinds, ['page', 'rapid_log']);
+        assert.equal(result.items.length, 1);
+        assert.equal(result.items[0].kind, 'rapid_log');
+        assert.equal(result.items[0].rapidLog?.text, 'Ship timeline');
+        assert.equal(result.items[0].rapidLog?.afterState, 'COMPLETED');
+        assert.equal(result.items[0].rapidLog?.starred, true);
     } finally {
         globalThis.fetch = origFetch;
         logout();

@@ -1,10 +1,10 @@
 /**
- * Composable managing cross-notebook timeline pages, filters, and calendar day counts.
+ * Composable managing cross-notebook timeline entries, filters, and calendar day counts.
  */
 
 import { computed, ref } from 'vue';
 import { onLogout } from '../api/http.js';
-import { fetchTimelineDays, fetchTimelinePages } from '../api/timeline.js';
+import { fetchTimelineDays, fetchTimelineEntries } from '../api/timeline.js';
 import { getErrorMessage } from '../utils/format.js';
 
 /**
@@ -72,8 +72,12 @@ export function shiftMonthKey(monthKey, deltaMonths) {
 }
 
 export function useTimeline() {
-    /** @type {import('vue').Ref<TimelinePage[]>} */
+    /** @type {import('vue').Ref<TimelineEntry[]>} */
     const items = ref([]);
+    /** @type {import('vue').Ref<string[]>} */
+    const availableKinds = ref([]);
+    /** @type {import('vue').Ref<string>} */
+    const selectedKind = ref('all');
     /** @type {import('vue').Ref<Record<string, TimelineDayCount>>} */
     const daysByDate = ref({});
     const isLoading = ref(false);
@@ -94,10 +98,14 @@ export function useTimeline() {
     let loadSeq = 0;
     let userNavigatedCalendar = false;
 
+    const activeKinds = computed(() =>
+        selectedKind.value === 'all' ? null : [selectedKind.value],
+    );
+
     const groupedDays = computed(() => {
-        /** @type {Array<{ date: string, label: string, items: TimelinePage[] }>} */
+        /** @type {Array<{ date: string, label: string, items: TimelineEntry[], pages: TimelinePage[], rapidLogs: TimelineRapidLog[] }>} */
         const groups = [];
-        /** @type {Map<string, { date: string, label: string, items: TimelinePage[] }>} */
+        /** @type {Map<string, { date: string, label: string, items: TimelineEntry[], pages: TimelinePage[], rapidLogs: TimelineRapidLog[] }>} */
         const byDate = new Map();
         for (const item of items.value) {
             let group = byDate.get(item.date);
@@ -106,11 +114,18 @@ export function useTimeline() {
                     date: item.date,
                     label: formatTimelineDayHeading(item.date),
                     items: [],
+                    pages: [],
+                    rapidLogs: [],
                 };
                 byDate.set(item.date, group);
                 groups.push(group);
             }
             group.items.push(item);
+            if (item.kind === 'page' && item.page) {
+                group.pages.push(item.page);
+            } else if (item.kind === 'rapid_log' && item.rapidLog) {
+                group.rapidLogs.push(item.rapidLog);
+            }
         }
         return groups;
     });
@@ -128,6 +143,7 @@ export function useTimeline() {
                 endDate,
                 includeBlank: includeBlank.value,
                 starredOnly: starredOnly.value,
+                kinds: activeKinds.value,
             });
             /** @type {Record<string, TimelineDayCount>} */
             const map = {};
@@ -147,14 +163,16 @@ export function useTimeline() {
         isLoading.value = true;
         error.value = null;
         try {
-            const result = await fetchTimelinePages({
+            const result = await fetchTimelineEntries({
                 startDate: selectedDate.value,
                 endDate: selectedDate.value,
                 includeBlank: includeBlank.value,
                 starredOnly: starredOnly.value,
+                kinds: activeKinds.value,
             });
             if (seq !== loadSeq) return;
             items.value = result.items;
+            availableKinds.value = result.availableKinds;
             nextCursor.value = result.nextCursor;
             hasMore.value = result.hasMore;
         } catch (e) {
@@ -174,15 +192,17 @@ export function useTimeline() {
         const seq = loadSeq;
         isLoadingMore.value = true;
         try {
-            const result = await fetchTimelinePages({
+            const result = await fetchTimelineEntries({
                 startDate: selectedDate.value,
                 endDate: selectedDate.value,
                 includeBlank: includeBlank.value,
                 starredOnly: starredOnly.value,
+                kinds: activeKinds.value,
                 cursor: nextCursor.value,
             });
             if (seq !== loadSeq) return;
             items.value = [...items.value, ...result.items];
+            availableKinds.value = result.availableKinds;
             nextCursor.value = result.nextCursor;
             hasMore.value = result.hasMore;
         } catch (e) {
@@ -201,6 +221,15 @@ export function useTimeline() {
     async function selectDate(isoDate) {
         selectedDate.value = selectedDate.value === isoDate ? null : isoDate;
         await loadTimeline();
+    }
+
+    /**
+     * @param {string} kind
+     */
+    async function selectKind(kind) {
+        if (selectedKind.value === kind) return;
+        selectedKind.value = kind;
+        await refreshAll();
     }
 
     async function refreshAll() {
@@ -223,6 +252,8 @@ export function useTimeline() {
         loadSeq += 1;
         userNavigatedCalendar = false;
         items.value = [];
+        availableKinds.value = [];
+        selectedKind.value = 'all';
         daysByDate.value = {};
         error.value = null;
         nextCursor.value = null;
@@ -237,6 +268,8 @@ export function useTimeline() {
 
     return {
         items,
+        availableKinds,
+        selectedKind,
         groupedDays,
         daysByDate,
         isLoading,
@@ -252,6 +285,7 @@ export function useTimeline() {
         loadMore,
         loadMonthDays,
         selectDate,
+        selectKind,
         refreshAll,
         resetTimeline,
     };
