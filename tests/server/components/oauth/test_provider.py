@@ -11,6 +11,7 @@ from pydantic import AnyUrl
 from pytest_aiohttp import AiohttpClient
 
 from supernote.models.user import UserRegisterDTO
+from supernote.server.components.api_keys.service import ApiKeyService
 from supernote.server.components.oauth.client_metadata import (
     ClientMetadataUnavailableError,
 )
@@ -51,6 +52,7 @@ async def test_login_bridge_rejects_static_api_keys(
     load_components: LoadComponents,
     aiohttp_client: AiohttpClient,
     user_service: UserService,
+    api_key_service: ApiKeyService,
     oauth_grant_store: OAuthGrantStore,
 ) -> None:
     """Verify static Bearer API keys cannot mint OAuth authorization codes via /login-bridge."""
@@ -58,10 +60,10 @@ async def test_login_bridge_rejects_static_api_keys(
     user = await user_service.register(
         UserRegisterDTO(email="bridgeuser@example.com", password=pw_md5)
     )
-    raw_api_key, _ = await user_service.create_api_key(user.id, "Headless CLI")
+    raw_api_key, _ = await api_key_service.create_key(user.id, "Headless CLI")
     session_jwt = await user_service.create_session("bridgeuser@example.com")
 
-    await load_components("auth", "http", "oauth")
+    await load_components("auth", "api_keys", "http", "oauth")
     client = await aiohttp_client(component_core.app)
 
     # Unauthenticated POST returns 401

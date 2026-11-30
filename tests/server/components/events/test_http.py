@@ -14,6 +14,7 @@ from supernote.client.exceptions import (
 )
 from supernote.client.schedule import ScheduleClient
 from supernote.models.user import UserRegisterDTO
+from supernote.server.components.api_keys import API_KEY_SERVICE_KEY
 from supernote.server.components.events import EVENT_LOG_SERVICE_KEY
 from supernote.server.services.user import UserService
 
@@ -96,7 +97,9 @@ async def test_list_events_user_isolation(
     other_user = await user_service.register(
         UserRegisterDTO(email="other_events@example.com", password="a" * 32)
     )
-    other_key, _ = await user_service.create_api_key(other_user.id, "Other Events")
+    other_key, _ = await client.app[API_KEY_SERVICE_KEY].create_key(
+        other_user.id, "Other Events"
+    )
 
     class _OtherAuth(AbstractAuth):
         async def async_get_access_token(self) -> str:
@@ -172,7 +175,7 @@ async def test_list_events_api_key_actor_and_exclude_self(
     test_user_id: int,
 ) -> None:
     """Verify API key mutations record api_key:<id> actor and excludeActors=self suppresses self-echo."""
-    raw_key, created_key = await user_service.create_api_key(
+    raw_key, created_key = await client.app[API_KEY_SERVICE_KEY].create_key(
         test_user_id, "Magic Todo Agent"
     )
 

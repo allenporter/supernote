@@ -46,6 +46,7 @@ if TYPE_CHECKING:
     from supernote.client.summary import SummaryClient
     from supernote.client.web import WebClient
     from supernote.client.wiki import WikiClient
+    from supernote.server.components.api_keys.service import ApiKeyService
     from supernote.server.components.oauth.grants import OAuthGrantStore
     from supernote.server.config import ServerConfig
     from supernote.server.db.session import DatabaseSessionManager
@@ -351,6 +352,18 @@ def user_service(
         return_value=service,
     ):
         yield service
+
+
+@pytest.fixture
+def api_key_service(
+    session_manager: DatabaseSessionManager,
+) -> ApiKeyService:
+    """Provide an ApiKeyService backed by the test session_manager."""
+    from supernote.server.components.api_keys.service import (  # noqa: PLC0415
+        ApiKeyService,
+    )
+
+    return ApiKeyService(session_manager)
 
 
 @pytest.fixture

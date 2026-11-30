@@ -17,6 +17,7 @@ from supernote.models.schedule import (
     UpdateScheduleTaskVO,
 )
 from supernote.models.user import UserRegisterDTO
+from supernote.server.components.api_keys import API_KEY_SERVICE_KEY
 from supernote.server.services.user import UserService
 
 
@@ -1058,7 +1059,10 @@ async def _other_schedule_client(
     other_user = await user_service.register(
         UserRegisterDTO(email=email, password="a" * 32)
     )
-    other_key, _ = await user_service.create_api_key(other_user.id, "Other Schedule")
+    assert client.app is not None
+    other_key, _ = await client.app[API_KEY_SERVICE_KEY].create_key(
+        other_user.id, "Other Schedule"
+    )
 
     class OtherAuth(AbstractAuth):
         async def async_get_access_token(self) -> str:

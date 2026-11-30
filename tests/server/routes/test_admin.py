@@ -16,6 +16,7 @@ from supernote.client.exceptions import (
 )
 from supernote.models.base import ProcessingStatus, TaskType
 from supernote.models.user import UserRegisterDTO
+from supernote.server.components.api_keys import API_KEY_SERVICE_KEY
 from supernote.server.components.processor import (
     PROCESSOR_SERVICE_KEY,
     ProcessorModule,
@@ -471,7 +472,10 @@ async def test_admin_api_key_denied_on_admin_endpoints(
     assert ok_resp.status == 200
 
     admin_id = await user_service.get_user_id("admin@example.com")
-    raw_api_key, _ = await user_service.create_api_key(admin_id, "Admin MCP Key")
+    assert client.app is not None
+    raw_api_key, _ = await client.app[API_KEY_SERVICE_KEY].create_key(
+        admin_id, "Admin MCP Key"
+    )
     headers = {"Authorization": f"Bearer {raw_api_key}"}
 
     users_resp = await client.get("/api/admin/users", headers=headers)

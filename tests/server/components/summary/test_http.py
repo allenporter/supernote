@@ -24,6 +24,7 @@ from supernote.models.summary import (
     UpdateSummaryGroupDTO,
 )
 from supernote.models.user import UserRegisterDTO
+from supernote.server.components.api_keys import API_KEY_SERVICE_KEY
 from supernote.server.components.conversion import CONVERSION_SERVICE_KEY
 from supernote.server.components.summary import SUMMARY_SERVICE_KEY
 from supernote.server.components.summary.service import DEFAULT_SUMMARY_PAGE_SIZE
@@ -929,7 +930,7 @@ async def test_summary_to_pdf_with_static_api_key(
     summary_id = await _add_handwritten_summary(client, summary_client, test_data_dir)
     user_service = client.app[USER_SERVICE_KEY]
     user_id = await user_service.get_user_id(TEST_USERNAME)
-    raw_api_key, _ = await user_service.create_api_key(user_id, "n8n")
+    raw_api_key, _ = await client.app[API_KEY_SERVICE_KEY].create_key(user_id, "n8n")
     assert raw_api_key.startswith("sn_")
 
     resp = await client.post(

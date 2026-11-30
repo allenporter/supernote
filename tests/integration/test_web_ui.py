@@ -22,6 +22,7 @@ from supernote.models.summary import (
     AddSummaryGroupDTO,
     QuerySummaryGroupDTO,
 )
+from supernote.server.components.api_keys import API_KEY_SERVICE_KEY
 from supernote.server.components.oauth import OAUTH_GRANT_STORE_KEY
 from supernote.server.components.processor import PROCESSOR_SERVICE_KEY
 from supernote.server.components.summary import SUMMARY_SERVICE_KEY
@@ -431,7 +432,7 @@ async def test_web_ui_settings_manages_clients_and_api_keys(
 ) -> None:
     """Verify #/settings lists, creates, and revokes OAuth grants and API keys."""
     assert client.app is not None
-    user_service = client.app[USER_SERVICE_KEY]
+    api_key_service = client.app[API_KEY_SERVICE_KEY]
     grant_store = client.app[OAUTH_GRANT_STORE_KEY]
     await grant_store.create_grant(
         test_user_id, "https://client.example.com/", ["supernote:all"]
@@ -465,7 +466,7 @@ async def test_web_ui_settings_manages_clients_and_api_keys(
             await created.wait_for(state="visible")
             raw_key = (await created.locator("code").text_content() or "").strip()
             assert raw_key.startswith("sn_")
-            user_keys = await user_service.list_api_keys(test_user_id)
+            user_keys = await api_key_service.list_keys(test_user_id)
             assert [k.name for k in user_keys] == ["Laptop CLI"]
             await page.get_by_role("button", name="Done").click()
             assert raw_key not in await page.content()
@@ -474,7 +475,7 @@ async def test_web_ui_settings_manages_clients_and_api_keys(
             dialog = page.get_by_role("dialog", name="Confirm Revoke")
             await dialog.get_by_role("button", name="Revoke").click()
             await page.get_by_text("No API keys.").wait_for(state="visible")
-            assert await user_service.list_api_keys(test_user_id) == []
+            assert await api_key_service.list_keys(test_user_id) == []
 
             await page.get_by_label("API key name").fill("Tablet")
             await page.get_by_role("button", name="Create key").click()

@@ -33,6 +33,7 @@ from supernote.models.events import (
     EventFeedListVO,
 )
 from supernote.models.schedule import ScheduleTaskInfo, ScheduleTaskLinkDTO
+from supernote.server.components.api_keys import API_KEY_SERVICE_KEY
 from supernote.server.components.events.service import (
     EVENT_LOG_SERVICE_KEY,
     EventLogService,
@@ -82,7 +83,9 @@ async def live_agent_env(
 ) -> _LiveAgentEnv:
     """Provision an API-key authenticated `EventsClient`, `ScheduleClient`, and `FileCursorStore`."""
     assert client.app is not None
-    raw_key, _ = await user_service.create_api_key(test_user_id, "Magic Todo Agent")
+    raw_key, _ = await client.app[API_KEY_SERVICE_KEY].create_key(
+        test_user_id, "Magic Todo Agent"
+    )
 
     class _ApiKeyAuth(AbstractAuth):
         async def async_get_access_token(self) -> str:

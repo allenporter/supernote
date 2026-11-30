@@ -52,6 +52,11 @@ BUILTIN_COMPONENTS: tuple[BuiltinComponentSpec, ...] = (
         config_schema_path="supernote.server.components.ai.config:AiComponentConfig",
     ),
     BuiltinComponentSpec(
+        domain="api_keys",
+        import_path="supernote.server.components.api_keys:ApiKeysComponent",
+        default_enabled=True,
+    ),
+    BuiltinComponentSpec(
         domain="apple",
         import_path="supernote.server.components.apple:AppleComponent",
         default_enabled=False,

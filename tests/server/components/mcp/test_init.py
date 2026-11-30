@@ -13,6 +13,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.types import CallToolResult, TextContent
 from prometheus_client import REGISTRY
 
+from supernote.server.components.api_keys import API_KEY_SERVICE_KEY
 from supernote.server.components.mcp import (
     McpComponent,
     McpRegistrar,
@@ -38,7 +39,7 @@ async def test_mcp_component_lifecycle(
     component_core.config.host = "127.0.0.1"
     component_core.config.mcp_port = pick_port()
 
-    loader = await load_components("mcp", start=False)
+    loader = await load_components("auth", "api_keys", "mcp", start=False)
     component = loader.get("mcp")
     assert isinstance(component, McpComponent)
     assert isinstance(component, Component)
@@ -61,7 +62,9 @@ async def test_mcp_component_lifecycle(
         url = await wait_for_mcp_server(
             component_core.config.host, component_core.config.mcp_port
         )
-        raw_key, _ = await user_service.create_api_key(test_user_id, "Lifecycle Test")
+        raw_key, _ = await component_core.app[API_KEY_SERVICE_KEY].create_key(
+            test_user_id, "Lifecycle Test"
+        )
         async with mcp_session(url, {"x-access-token": raw_key}) as session:
             tools = await session.list_tools()
             assert "sample_tool" in {t.name for t in tools.tools}
@@ -74,7 +77,7 @@ async def test_mcp_component_stop_after_setup_only(
     component_core: ServerCore,
     load_components: LoadComponents,
 ) -> None:
-    loader = await load_components("mcp", start=False)
+    loader = await load_components("auth", "api_keys", "mcp", start=False)
     await loader.async_stop_all(component_core)
 
 
