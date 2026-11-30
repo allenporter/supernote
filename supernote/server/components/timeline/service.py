@@ -65,7 +65,7 @@ class _Entry:
             file_name=self.file_name,
             page_index=self.pm.page_index,
             page_id=self.pm.page_id,
-            sources=[s for s in ("created", "edited", "dated") if s in self.sources],
+            sources=[s for s in ("created", "edited") if s in self.sources],
             is_blank=not self.pm.has_drawables,
             has_five_star=five_star,
             keywords=self.pm.keyword_texts,
@@ -125,17 +125,12 @@ def _parse_cursor(cursor: str | None) -> tuple[int, int, int] | None:
         raise InvalidInputError(f"Invalid cursor {cursor!r}") from err
 
 
-def _extract_dated_summary_hits(
+def _extract_page_summaries(
     rows: list[tuple[int | None, str | None]],
-    *,
-    tz: timezone,
-    start_ms: int | None,
-    end_ms: int | None,
-    max_ts: int | None,
-) -> tuple[dict[tuple[str, int, int], tuple[int, str | None]], set[tuple[int, int]]]:
-    """Extract `(day, file_id, page_index) -> (day_ts, summary)` hits from `SummaryDO.extra_metadata`."""
-    dated_hits: dict[tuple[str, int, int], tuple[int, str | None]] = {}
-    dated_pairs: set[tuple[int, int]] = set()
+) -> tuple[dict[tuple[str, int, int], str], dict[tuple[int, int], str]]:
+    """Extract summary blurbs by `(day, file_id, page_index)` and `(file_id, page_index)`."""
+    by_day_page: dict[tuple[str, int, int], str] = {}
+    by_page: dict[tuple[int, int], str] = {}
     for sum_fid, raw_meta in rows:
         if sum_fid is None or not raw_meta:
             continue
@@ -151,9 +146,11 @@ def _extract_dated_summary_hits(
         for seg in segments:
             if not isinstance(seg, dict):
                 continue
-            raw_dates = seg.get("extracted_dates")
+            seg_summary = str(seg.get("summary") or "").strip()
+            if not seg_summary:
+                continue
             raw_refs = seg.get("page_refs")
-            if not isinstance(raw_dates, list) or not isinstance(raw_refs, list):
+            if not isinstance(raw_refs, list):
                 continue
             valid_indices = [
                 p - 1
@@ -162,30 +159,21 @@ def _extract_dated_summary_hits(
             ]
             if not valid_indices:
                 continue
-            seg_summary = str(seg.get("summary") or "").strip() or None
+            for page_idx in valid_indices:
+                by_page.setdefault((sum_fid, page_idx), seg_summary)
+            raw_dates = seg.get("extracted_dates")
+            if not isinstance(raw_dates, list):
+                continue
             for raw_day in raw_dates:
                 if not isinstance(raw_day, str):
                     continue
                 try:
-                    d = date.fromisoformat(raw_day.strip())
+                    day_str = date.fromisoformat(raw_day.strip()).isoformat()
                 except ValueError:
                     continue
-                day_ts = int(
-                    datetime(d.year, d.month, d.day, tzinfo=tz).timestamp() * 1000
-                )
-                if start_ms is not None and day_ts < start_ms:
-                    continue
-                if end_ms is not None and day_ts >= end_ms:
-                    continue
-                if max_ts is not None and day_ts > max_ts:
-                    continue
-                day_str = d.isoformat()
                 for page_idx in valid_indices:
-                    dated_hits.setdefault(
-                        (day_str, sum_fid, page_idx), (day_ts, seg_summary)
-                    )
-                    dated_pairs.add((sum_fid, page_idx))
-    return dated_hits, dated_pairs
+                    by_day_page.setdefault((day_str, sum_fid, page_idx), seg_summary)
+    return by_day_page, by_page
 
 
 class TimelineService:
@@ -237,8 +225,6 @@ class TimelineService:
         self,
         user_id: int,
         req: TimelineDaysRequestDTO,
-        *,
-        include_summaries: bool = True,
     ) -> TimelineDaysVO:
         """Return per-day activity counts for calendar navigation."""
         tz, start_ms, end_ms = _resolve_bounds(req)
@@ -248,15 +234,14 @@ class TimelineService:
             tz=tz,
             start_ms=start_ms,
             end_ms=end_ms,
-            include_summaries=include_summaries,
+            include_summaries=False,
         )
         counts: dict[str, list[int]] = {}
         for entry in entries:
-            bucket = counts.setdefault(entry.day, [0, 0, 0, 0])
+            bucket = counts.setdefault(entry.day, [0, 0, 0])
             bucket[0] += 1
             bucket[1] += int("created" in entry.sources)
             bucket[2] += int("edited" in entry.sources)
-            bucket[3] += int("dated" in entry.sources)
         return TimelineDaysVO(
             days=[
                 TimelineDayCountVO(
@@ -264,9 +249,8 @@ class TimelineService:
                     count=total,
                     created_count=created,
                     edited_count=edited,
-                    dated_count=dated,
                 )
-                for day, (total, created, edited, dated) in sorted(
+                for day, (total, created, edited) in sorted(
                     counts.items(), reverse=True
                 )
             ]
@@ -408,84 +392,30 @@ class TimelineService:
                             sources={"edited"},
                         )
 
-            # Optional LLM enrichment: handwritten-date segments from SummaryDO.extra_metadata.
-            if include_summaries:
-                sum_rows = [
-                    (row[0], row[1])
-                    for row in (
+            # Optional LLM enrichment: attach matching summary blurbs to existing page activity cards.
+            if include_summaries and merged:
+                file_ids = sorted({entry.pm.file_id for entry in merged.values()})
+                sum_rows: list[tuple[int | None, str | None]] = []
+                for i in range(0, len(file_ids), _SQL_PAIR_BATCH_SIZE):
+                    batch = (
                         await session.execute(
                             select(SummaryDO.file_id, SummaryDO.extra_metadata).where(
                                 SummaryDO.user_id == user_id,
                                 SummaryDO.is_deleted.is_(False),
                                 SummaryDO.is_summary_group.is_(False),
-                                SummaryDO.file_id.is_not(None),
+                                SummaryDO.file_id.in_(
+                                    file_ids[i : i + _SQL_PAIR_BATCH_SIZE]
+                                ),
                                 SummaryDO.extra_metadata.is_not(None),
                             )
                         )
                     ).all()
-                ]
-                dated_hits, dated_pairs = _extract_dated_summary_hits(
-                    sum_rows, tz=tz, start_ms=start_ms, end_ms=end_ms, max_ts=max_ts
-                )
-                if dated_pairs:
-                    meta_by_idx: dict[
-                        tuple[int, int], tuple[NotePageMetadataDO, str]
-                    ] = {}
-                    idx_list = list(dated_pairs)
-                    for i in range(0, len(idx_list), _SQL_PAIR_BATCH_SIZE):
-                        idx_stmt = (
-                            select(NotePageMetadataDO, UserFileDO.file_name)
-                            .join(
-                                UserFileDO,
-                                (NotePageMetadataDO.file_id == UserFileDO.id)
-                                & (NotePageMetadataDO.user_id == UserFileDO.user_id),
-                            )
-                            .where(
-                                NotePageMetadataDO.user_id == user_id,
-                                UserFileDO.is_active == "Y",
-                                UserFileDO.is_folder == "N",
-                                tuple_(
-                                    NotePageMetadataDO.file_id,
-                                    NotePageMetadataDO.page_index,
-                                ).in_(idx_list[i : i + _SQL_PAIR_BATCH_SIZE]),
-                            )
-                        )
-                        if not req.include_blank:
-                            idx_stmt = idx_stmt.where(
-                                NotePageMetadataDO.has_drawables.is_(True)
-                            )
-                        for pm, file_name in (await session.execute(idx_stmt)).all():
-                            meta_by_idx[(pm.file_id, pm.page_index)] = (pm, file_name)
-
-                    for (day_str, sum_fid, page_idx), (
-                        day_ts,
-                        seg_summary,
-                    ) in dated_hits.items():
-                        resolved_idx = meta_by_idx.get((sum_fid, page_idx))
-                        if resolved_idx is None:
-                            continue
-                        pm, file_name = resolved_idx
-                        starred = (
-                            _has_five_star(pm.page_json) if req.starred_only else None
-                        )
-                        if req.starred_only and not starred:
-                            continue
-                        key = (day_str, pm.file_id, pm.page_index)
-                        existing = merged.get(key)
-                        if existing is not None:
-                            existing.sources.add("dated")
-                            if existing.summary is None and seg_summary is not None:
-                                existing.summary = seg_summary
-                        else:
-                            merged[key] = _Entry(
-                                day=day_str,
-                                timestamp_ms=day_ts,
-                                pm=pm,
-                                file_name=file_name,
-                                has_five_star=starred,
-                                summary=seg_summary,
-                                sources={"dated"},
-                            )
+                    sum_rows.extend((row[0], row[1]) for row in batch)
+                by_day_page, by_page = _extract_page_summaries(sum_rows)
+                for entry in merged.values():
+                    entry.summary = by_day_page.get(
+                        (entry.day, entry.pm.file_id, entry.pm.page_index)
+                    ) or by_page.get((entry.pm.file_id, entry.pm.page_index))
 
         return list(merged.values())
 

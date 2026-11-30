@@ -612,5 +612,4 @@ interface TimelineDayCount {
     count: number;
     createdCount: number;
     editedCount: number;
-    datedCount: number;
 }

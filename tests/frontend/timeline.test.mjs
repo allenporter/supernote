@@ -102,7 +102,6 @@ test('timeline.js: fetchTimelineDays sends POST payload and normalizes day count
                             count: 3,
                             createdCount: 2,
                             editedCount: 1,
-                            datedCount: 1,
                         },
                     ],
                 }),
@@ -115,9 +114,7 @@ test('timeline.js: fetchTimelineDays sends POST payload and normalizes day count
             endDate: '2026-03-31',
             tzOffsetMinutes: 0,
         });
-        assert.deepEqual(days, [
-            { date: '2026-03-14', count: 3, createdCount: 2, editedCount: 1, datedCount: 1 },
-        ]);
+        assert.deepEqual(days, [{ date: '2026-03-14', count: 3, createdCount: 2, editedCount: 1 }]);
     } finally {
         globalThis.fetch = origFetch;
         logout();

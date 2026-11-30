@@ -34,7 +34,7 @@ The `config` component resolves each built-in component's effective configuratio
 | `search` | Yes | `ai` | `http`, `mcp`, `processor` | Lexical keyword search, vector embeddings, hybrid ranking, and `list_notebooks` / `search_notebook_chunks` MCP tools. |
 | `socketio` | Yes | — | `http` | Real-time Socket.IO sync notifications (`FILE-SYN`, `TASK-SYN`, `SUMMARY-SYN`). |
 | `summary` | Yes | `ai`, `conversion` | `http`, `processor` | Reading digests, AI notebook summaries, and cached digest handwriting PDF/PNG rendering. |
-| `timeline` | Yes | `note_metadata`, `events` | `http` | Cross-notebook chronological page timeline (`POST /api/extended/timeline/pages` and `/days`) combining `<PAGEID>` creation dates, synced page edit deltas (`note.pages_delta`), and optional AI summary date/blurb enrichment. |
+| `timeline` | Yes | `note_metadata`, `events` | `http` | Cross-notebook chronological page timeline (`POST /api/extended/timeline/pages` and `/days`) combining `<PAGEID>` creation dates, synced page edit deltas (`note.pages_delta`), and optional AI summary blurb enrichment. |
 | `transcript` | Yes | `ai`, `conversion`, `note_metadata` | `http`, `mcp`, `processor` | OCR page transcription stage, transcript storage, and `get_notebook_transcript` MCP tool. |
 | `web_ui` | Yes | — | `http` | Zero-build Vue 3 editorial Web UI served from `supernote/server/static/`. |
 | `webhooks` | No | `events` | — | HMAC-SHA256 signed outbound HTTP webhooks (`note.sync_completed`, etc.). |

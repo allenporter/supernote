@@ -331,22 +331,21 @@ async def test_list_days_counts_per_day(
             "count": 2,
             "createdCount": 1,
             "editedCount": 2,
-            "datedCount": 0,
         },
         {
             "date": "2026-03-10",
             "count": 1,
             "createdCount": 1,
             "editedCount": 0,
-            "datedCount": 0,
         },
     ]
 
 
-async def test_list_pages_and_days_enriches_from_summary_extracted_dates(
+async def test_list_pages_enriches_blurbs_without_duplicating_extracted_dates(
     session_manager: DatabaseSessionManager,
     test_user_id: int,
 ) -> None:
+    """Summary segments attach blurbs to real created/edited entries without fabricating dated rows."""
     await _seed_timeline_fixture(session_manager, test_user_id)
     async with session_manager.session() as session:
         session.add(
@@ -363,9 +362,19 @@ async def test_list_pages_and_days_enriches_from_summary_extracted_dates(
                             {
                                 "date_range": "2026-03-10",
                                 "summary": "Kickoff architecture notes",
-                                "extracted_dates": ["2026-03-10", "2026-03-18"],
+                                "extracted_dates": [
+                                    "2026-03-10",
+                                    "2026-03-18",
+                                    "2027-02-10",
+                                ],
                                 "page_refs": [1],
-                            }
+                            },
+                            {
+                                "date_range": "2026-03-14",
+                                "summary": "Follow-up design edits",
+                                "extracted_dates": ["2026-03-14"],
+                                "page_refs": [1],
+                            },
                         ]
                     }
                 ),
@@ -379,23 +388,21 @@ async def test_list_pages_and_days_enriches_from_summary_extracted_dates(
     assert [
         (i.date, i.file_id, i.page_index, i.sources, i.summary) for i in pages.items
     ] == [
-        ("2026-03-18", 1001, 0, ["dated"], "Kickoff architecture notes"),
-        ("2026-03-14", 1001, 0, ["edited"], None),
+        ("2026-03-14", 1001, 0, ["edited"], "Follow-up design edits"),
         ("2026-03-14", 1002, 0, ["created", "edited"], None),
-        ("2026-03-10", 1001, 0, ["created", "dated"], "Kickoff architecture notes"),
+        ("2026-03-10", 1001, 0, ["created"], "Kickoff architecture notes"),
     ]
 
     days = await service.list_days(
         test_user_id,
         TimelineDaysRequestDTO(start_date="2026-03-01", end_date="2026-03-31"),
     )
-    assert [(d.date, d.count, d.dated_count) for d in days.days] == [
-        ("2026-03-18", 1, 1),
-        ("2026-03-14", 2, 0),
-        ("2026-03-10", 1, 1),
+    assert [(d.date, d.count, d.created_count, d.edited_count) for d in days.days] == [
+        ("2026-03-14", 2, 1, 2),
+        ("2026-03-10", 1, 1, 0),
     ]
 
-    # When summary enrichment is disabled, dated entries and summaries are omitted.
+    # When summary enrichment is disabled, summaries are omitted.
     non_llm = await service.list_pages(
         test_user_id, TimelinePagesRequestDTO(), include_summaries=False
     )
@@ -404,6 +411,145 @@ async def test_list_pages_and_days_enriches_from_summary_extracted_dates(
         ("2026-03-14", ["created", "edited"], None),
         ("2026-03-10", ["created"], None),
     ]
+
+
+async def test_monthly_calendar_and_future_log_do_not_repeat_across_extracted_dates(
+    session_manager: DatabaseSessionManager,
+    test_user_id: int,
+) -> None:
+    """Monthly calendars and future logs appear only on their real creation/edit dates."""
+    async with session_manager.session() as session:
+        session.add_all(
+            [
+                UserFileDO(
+                    id=6001,
+                    user_id=test_user_id,
+                    storage_key="k6001",
+                    file_name="bujo_monthly_november.note",
+                    directory_id=0,
+                    is_active="Y",
+                    create_time=_utc_ms(2026, 11, 8),
+                ),
+                NotePageMetadataDO(
+                    user_id=test_user_id,
+                    file_id=6001,
+                    page_index=0,
+                    page_id="P20261108095039000000AAAAAAAAAAAA",
+                    has_ink=True,
+                    has_drawables=True,
+                    page_json="{}",
+                ),
+                NotePageMetadataDO(
+                    user_id=test_user_id,
+                    file_id=6001,
+                    page_index=1,
+                    page_id="P20261108095246000000BBBBBBBBBBBB",
+                    has_ink=True,
+                    has_drawables=True,
+                    page_json="{}",
+                ),
+                SummaryDO(
+                    user_id=test_user_id,
+                    file_id=6001,
+                    name="bujo_monthly_november",
+                    unique_identifier="sum-6001",
+                    is_summary_group=False,
+                    is_deleted=False,
+                    extra_metadata=json.dumps(
+                        {
+                            "segments": [
+                                {
+                                    "date_range": "November 2026",
+                                    "summary": "November backlog and calendar events",
+                                    "extracted_dates": [
+                                        f"2026-11-{d:02d}" for d in range(1, 31)
+                                    ],
+                                    "page_refs": [1, 2],
+                                }
+                            ]
+                        }
+                    ),
+                ),
+                UserFileDO(
+                    id=6002,
+                    user_id=test_user_id,
+                    storage_key="k6002",
+                    file_name="Future_Log.note",
+                    directory_id=0,
+                    is_active="Y",
+                    create_time=_utc_ms(2026, 1, 1),
+                ),
+                NotePageMetadataDO(
+                    user_id=test_user_id,
+                    file_id=6002,
+                    page_index=0,
+                    page_id="P20260101100000000000CCCCCCCCCCCC",
+                    has_ink=True,
+                    has_drawables=True,
+                    page_json="{}",
+                ),
+                SummaryDO(
+                    user_id=test_user_id,
+                    file_id=6002,
+                    name="Future_Log",
+                    unique_identifier="sum-6002",
+                    is_summary_group=False,
+                    is_deleted=False,
+                    extra_metadata=json.dumps(
+                        {
+                            "segments": [
+                                {
+                                    "date_range": "2026-2027 Future Log",
+                                    "summary": "Upcoming travel and deadlines",
+                                    "extracted_dates": [
+                                        "2026-04-15",
+                                        "2026-07-04",
+                                        "2026-12-24",
+                                        "2027-02-10",
+                                    ],
+                                    "page_refs": [1],
+                                }
+                            ]
+                        }
+                    ),
+                ),
+            ]
+        )
+        await session.commit()
+
+    service = TimelineService(session_manager=session_manager)
+    pages = await service.list_pages(test_user_id, TimelinePagesRequestDTO())
+    assert [
+        (i.date, i.file_name, i.page_index, i.sources, i.summary) for i in pages.items
+    ] == [
+        (
+            "2026-11-08",
+            "bujo_monthly_november.note",
+            1,
+            ["created"],
+            "November backlog and calendar events",
+        ),
+        (
+            "2026-11-08",
+            "bujo_monthly_november.note",
+            0,
+            ["created"],
+            "November backlog and calendar events",
+        ),
+        (
+            "2026-01-01",
+            "Future_Log.note",
+            0,
+            ["created"],
+            "Upcoming travel and deadlines",
+        ),
+    ]
+
+    nov_days = await service.list_days(
+        test_user_id,
+        TimelineDaysRequestDTO(start_date="2026-11-01", end_date="2026-11-30"),
+    )
+    assert [(d.date, d.count) for d in nov_days.days] == [("2026-11-08", 2)]
 
 
 @pytest.mark.parametrize(

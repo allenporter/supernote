@@ -118,7 +118,6 @@ async def test_timeline_days_route_returns_counts(
             "count": 1,
             "createdCount": 1,
             "editedCount": 0,
-            "datedCount": 0,
         }
     ]
 
@@ -185,8 +184,7 @@ async def test_timeline_pages_gates_summary_enrichment_on_summary_component(
     assert resp.status == 200
     items = (await resp.json())["items"]
     assert [(i["date"], i["sources"], i["summary"]) for i in items] == [
-        ("2026-03-20", ["dated"], "Handwritten planner entry"),
-        ("2026-03-14", ["created"], None),
+        ("2026-03-14", ["created"], "Handwritten planner entry"),
     ]
 
     loader = client.app[COMPONENT_LOADER_KEY]
