@@ -81,7 +81,7 @@ wiki:
 Every configurable built-in component declares a `config_schema_path` on its [`BuiltinComponentSpec`](../../../supernote/server/components/__init__.py) pointing to a `mashumaro` `DataClassDictMixin` dataclass in `supernote/server/components/<domain>/config.py`:
 
 1. **Single input path (`async_setup(core, config)`)**: Each component parses its typed config dataclass from the `config: Mapping[str, Any]` argument passed to `async_setup(core, config)` (e.g., `self._config = McpConfig.from_dict(config)`) instead of reading flat attributes off `core.config`.
-2. **Schema-driven validation and UI introspection**: `ConfigService` lazily loads `config_schema_path` via `load_component_config_schema(spec)` to validate persisted database configs and incoming `PUT /api/extended/system/components/{domain}` payloads, and extracts declarative `ComponentFieldSpecVO` descriptors (`name`, `type`, `default`) so the Web UI can render component settings without hardcoding per-component forms.
+2. **Schema-driven validation**: `ConfigService` lazily loads `config_schema_path` via `load_component_config_schema(spec)` to validate persisted database configs and incoming `PUT /api/extended/system/components/{domain}` payloads, while the Web UI renders purpose-built configuration cards per component.
 3. **Default `enabled` schema for simple components**: Components with no domain-specific settings beyond an `enabled` toggle expose a single boolean `enabled` field defaulting to `spec.default_enabled`.
 
 ### 2.4 Runtime Reconfiguration vs. Restart-Required Components

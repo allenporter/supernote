@@ -17,28 +17,8 @@ class GeminiConfig(DataClassJSONMixin):
     enabled: bool = False
     """Whether the Google Gemini AI provider component is enabled."""
 
-    api_key: str | None = None
-    """Default Google Gemini API key for authenticating requests."""
-
-    base_url: str | None = None
-    """Optional custom Gemini API base URL."""
-
     providers: dict[str, ProviderConfig] = field(default_factory=dict)
-    """Named Gemini provider entries (populated automatically from `api_key`/`base_url` when `gemini` is not explicitly in `providers`)."""
-
-    def __post_init__(self) -> None:
-        if (self.api_key or self.base_url) and "gemini" not in self.providers:
-            self.providers["gemini"] = ProviderConfig(
-                api_key=self.api_key,
-                base_url=self.base_url,
-                type="gemini",
-            )
-        elif "gemini" in self.providers:
-            gemini_entry = self.providers["gemini"]
-            if self.api_key is None:
-                self.api_key = gemini_entry.api_key
-            if self.base_url is None:
-                self.base_url = gemini_entry.base_url
+    """Named Google Gemini provider entries (e.g. `gemini` or custom named accounts)."""
 
     class Config(BaseConfig):
         omit_none = True

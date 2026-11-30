@@ -715,3 +715,56 @@ async def test_async_reconfigure_rolls_back_failed_start(
     assert ("stop", "webhooks") in events
 
     await loader.async_stop_all(server_core)
+
+
+async def test_async_reconfigure_updates_live_configurable_in_place(
+    loader: ComponentLoader, server_core: ServerCore
+) -> None:
+    """`async_reconfigure` updates a running `LiveConfigurable` in place without stop/restart, preserves it on error, and stops it when disabled."""
+    events: list[tuple[str, str]] = []
+    applied_configs: list[dict[str, object]] = []
+
+    class LiveRecordingComponent(RecordingComponent):
+        async def async_update_config(
+            self, core: ServerCore, config: dict[str, object]
+        ) -> None:
+            if config.get("bad"):
+                raise ValueError("invalid live update")
+            applied_configs.append(dict(config))
+
+    comp = LiveRecordingComponent(domain="ai", events=events)
+    loader.register(comp)
+    await loader.async_setup_all(server_core, {"ai": {"enabled": True}})
+    await loader.async_start_all(server_core)
+
+    # In-place live update does not stop or replace the running component.
+    await loader.async_reconfigure(
+        server_core,
+        LiveRecordingComponent(domain="ai", events=events),
+        {"enabled": True, "prompts_dir": "/new"},
+    )
+    assert loader.get("ai") is comp
+    assert applied_configs == [{"enabled": True, "prompts_dir": "/new"}]
+    assert ("stop", "ai") not in events
+
+    # A failing live update leaves the running component intact.
+    with pytest.raises(ValueError, match="invalid live update"):
+        await loader.async_reconfigure(
+            server_core,
+            LiveRecordingComponent(domain="ai", events=events),
+            {"enabled": True, "bad": True},
+        )
+    assert loader.is_running("ai") is True
+    assert loader.get("ai") is comp
+
+    # Disabling falls through to stop and unregister.
+    await loader.async_reconfigure(
+        server_core,
+        LiveRecordingComponent(domain="ai", events=events),
+        {"enabled": False},
+    )
+    assert loader.is_running("ai") is False
+    assert loader.get("ai") is None
+    assert ("stop", "ai") in events
+
+    await loader.async_stop_all(server_core)

@@ -1045,10 +1045,6 @@ test('client.js: fetchSystemComponents and updateSystemComponent normalize compo
         runtimeConfigurable: true,
         restartRequired: false,
         config: { enabled: false },
-        fields: [
-            { name: 'enabled', type: 'boolean', default: false },
-            { name: 'endpoints', type: 'array', default: [] },
-        ],
     };
     try {
         setToken('admin-tok');

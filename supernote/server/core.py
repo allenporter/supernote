@@ -390,6 +390,9 @@ class ComponentLoader:
                 (comp for comp in self._initialized if comp.domain == domain),
                 None,
             )
+            if enabled and isinstance(existing, LiveConfigurable):
+                await existing.async_update_config(core, config)
+                return
             if existing is not None:
                 logger.debug(
                     "Stopping running component %r for reconfiguration", domain

@@ -13,7 +13,7 @@ import importlib
 import json
 import logging
 from collections.abc import Mapping, Sequence
-from dataclasses import MISSING, dataclass, fields, is_dataclass
+from dataclasses import dataclass, fields, is_dataclass
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
@@ -23,8 +23,6 @@ from mashumaro.mixins.dict import DataClassDictMixin
 from supernote.models.base import ErrorCode
 from supernote.models.config import (
     ComponentConfigSource,
-    ComponentFieldSpecVO,
-    ComponentFieldType,
     ComponentStatusVO,
 )
 from supernote.server.components import (
@@ -45,6 +43,8 @@ from supernote.server.exceptions import (
     SupernoteError,
 )
 
+from .legacy import build_static_component_configs, resolve_static_component_sources
+
 if TYPE_CHECKING:
     from supernote.server.services.coordination import CoordinationService
 
@@ -56,83 +56,44 @@ __all__ = [
     "async_resolve_component_configs",
     "async_save_component_config",
     "build_static_component_configs",
-    "extract_component_field_specs",
     "load_component_config_schema",
 ]
 
 logger = logging.getLogger(__name__)
 
 _COMPONENT_CONFIG_KEY_PREFIX = "component_config:"
-_AI_PROVIDER_DOMAINS: frozenset[str] = frozenset(
-    {"apple", "fake_ai", "gemini", "openai"}
-)
 # Components that host the HTTP server, Web UI, Config API itself, or test-only fakes
 # cannot be disabled dynamically via the database/API (only via code, env, or config.yaml).
 _PROTECTED_DYNAMIC_DOMAINS: frozenset[str] = frozenset(
     {"config", "fake_ai", "http", "web_ui"}
 )
 _SECRET_FIELD_NAMES: frozenset[str] = frozenset({"api_key", "secret"})
-_REDACTED_SECRET = "***"
 
 
-def _redact_secrets(value: Any) -> Any:
-    """Return a copy of ``value`` with secret string fields replaced by ``'***'``."""
+def _strip_secrets(value: Any) -> Any:
+    """Return a copy of ``value`` with secret fields (``api_key``, ``secret``) omitted."""
     if isinstance(value, Mapping):
         return {
-            k: (
-                _REDACTED_SECRET
-                if k in _SECRET_FIELD_NAMES and isinstance(v, str) and v
-                else _redact_secrets(v)
-            )
+            k: _strip_secrets(v)
             for k, v in value.items()
+            if k not in _SECRET_FIELD_NAMES
         }
     if isinstance(value, list):
-        return [_redact_secrets(item) for item in value]
+        return [_strip_secrets(item) for item in value]
     return value
 
 
-def _list_item_identity(item: Any) -> tuple[str, str | None] | None:
-    """Return a stable identity key for list-of-mapping entries (e.g. webhook endpoints)."""
-    if not isinstance(item, Mapping):
-        return None
-    url = item.get("url")
-    if not isinstance(url, str) or not url:
-        return None
-    user = item.get("user")
-    return (url, user if isinstance(user, str) else None)
-
-
-def _restore_redacted_secrets(incoming: Any, existing: Any) -> Any:
-    """Replace ``'***'`` secret placeholders in ``incoming`` with matching values from ``existing``."""
-    if isinstance(incoming, Mapping):
-        existing_map = existing if isinstance(existing, Mapping) else {}
-        result: dict[str, Any] = {}
-        for k, v in incoming.items():
-            if k in _SECRET_FIELD_NAMES and v == _REDACTED_SECRET:
-                existing_val = existing_map.get(k)
-                if not isinstance(existing_val, str) or not existing_val:
-                    raise InvalidInputError(
-                        f"Cannot preserve redacted placeholder for secret field {k!r} with no existing value."
-                    )
-                result[k] = existing_val
-            else:
-                result[k] = _restore_redacted_secrets(v, existing_map.get(k))
-        return result
-    if isinstance(incoming, list):
-        existing_list = existing if isinstance(existing, list) else []
-        by_identity: dict[tuple[str, str | None], list[Mapping[str, Any]]] = {}
-        for existing_item in existing_list:
-            ident = _list_item_identity(existing_item)
-            if ident is not None:
-                by_identity.setdefault(ident, []).append(existing_item)
-        restored_list: list[Any] = []
-        for item in incoming:
-            ident = _list_item_identity(item)
-            matches = by_identity.get(ident, []) if ident is not None else []
-            matched_existing = matches[0] if len(matches) == 1 else None
-            restored_list.append(_restore_redacted_secrets(item, matched_existing))
-        return restored_list
-    return incoming
+def _preserve_omitted_secrets(incoming: Any, existing: Any) -> Any:
+    """Carry over omitted secret fields from ``existing`` when updating nested mappings."""
+    if not isinstance(incoming, Mapping) or not isinstance(existing, Mapping):
+        return incoming
+    merged: dict[str, Any] = {
+        k: _preserve_omitted_secrets(v, existing.get(k)) for k, v in incoming.items()
+    }
+    for secret_key in _SECRET_FIELD_NAMES:
+        if secret_key not in incoming and secret_key in existing:
+            merged[secret_key] = existing[secret_key]
+    return merged
 
 
 class ConfigurationConflictError(SupernoteError):
@@ -144,121 +105,6 @@ class ConfigurationConflictError(SupernoteError):
             error_code=ErrorCode.CONFLICT_EXISTS,
             status_code=409,
         )
-
-
-def _configured_ai_provider_domains(server_config: ServerConfig) -> set[str]:
-    declared = {
-        server_config.ai.provider_type(name).strip().lower()
-        for name in server_config.ai.providers
-    }
-    return (server_config.ai.active_provider_types | declared) & _AI_PROVIDER_DOMAINS
-
-
-def _bridge_ai_provider_configs(
-    server_config: ServerConfig,
-    configs: dict[str, dict[str, Any]],
-) -> None:
-    """Copy legacy `ai.providers` entries one-way into per-provider component configs (`apple`, `fake_ai`, `gemini`, `openai`).
-
-    Each provider component owns its own `providers` configuration; legacy `ai.providers`
-    entries of type `<domain>` are copied into `configs[domain]["providers"]` and implicitly
-    enable `<domain>` unless `configs[domain]["enabled"]` is explicitly set.
-    """
-    ai_domains = _configured_ai_provider_domains(server_config)
-    for domain in _AI_PROVIDER_DOMAINS:
-        raw_domain_cfg = configs.get(domain, {})
-        domain_cfg: dict[str, Any] = {
-            **raw_domain_cfg,
-            "enabled": bool(raw_domain_cfg.get("enabled", domain in ai_domains)),
-        }
-        legacy_entries = {
-            name: p_cfg.to_dict()
-            for name, p_cfg in server_config.ai.providers.items()
-            if server_config.ai.provider_type(name).strip().lower() == domain
-        }
-        if legacy_entries:
-            domain_cfg["providers"] = {
-                **domain_cfg.get("providers", {}),
-                **legacy_entries,
-            }
-        configs[domain] = domain_cfg
-    configs["ai"].pop("providers", None)
-
-
-def _resolve_static_component_sources(
-    server_config: ServerConfig,
-) -> dict[str, ComponentConfigSource]:
-    """Return the static source tier (`ENV` or `YAML`) for every explicitly configured component domain.
-
-    Starts from the per-field sources recorded by `ServerConfig.load` and expands
-    an explicit `ai:` section in `config.yaml` to the active AI provider component
-    domains (`apple`, `fake_ai`, `gemini`, `openai`).
-    """
-    sources = dict(server_config.component_sources)
-    for domain in _configured_ai_provider_domains(server_config):
-        sources.setdefault(domain, sources.get("ai", ComponentConfigSource.YAML))
-    return sources
-
-
-def build_static_component_configs(
-    server_config: ServerConfig,
-) -> dict[str, dict[str, Any]]:
-    """Build a per-component configuration dictionary (`{domain: {key: value}}`) from `ServerConfig`.
-
-    This is a transitional bridge from legacy top-level `config.yaml` fields
-    (such as `mcp_enabled: true`, `web_enabled: true`, or `ai.providers`) to
-    the target format where every component is configured under its own
-    root-level `<domain>:` section in `config.yaml` (e.g. `mcp: {enabled: true}`).
-
-    The dictionary returned here (`{domain: config_dict}`) is the target end-state
-    shape consumed by `ComponentLoader` and `ConfigService`.
-
-    TODO: Once all configurable components define a `config_schema_path` dataclass
-    and read from their `async_setup(core, config)` mapping rather than flat
-    `core.config` attributes, retire the legacy `metadata={"component": ...}`
-    and `_AI_PROVIDER_DOMAINS` bridging below.
-    """
-    configs: dict[str, dict[str, Any]] = {
-        domain: copy.deepcopy(cfg)
-        for domain, cfg in server_config.root_component_configs.items()
-    }
-    configs["ai"] = {
-        **configs.get("ai", {}),
-        **server_config.ai.to_dict(),
-    }
-    _bridge_ai_provider_configs(server_config, configs)
-    for f in fields(server_config):
-        comp_meta = f.metadata.get("component")
-        val = getattr(server_config, f.name)
-        if isinstance(comp_meta, str):
-            if val or comp_meta in configs:
-                configs[comp_meta] = {
-                    **configs.get(comp_meta, {}),
-                    **copy.deepcopy(val),
-                }
-            else:
-                configs[comp_meta] = {}
-        elif isinstance(comp_meta, tuple):
-            domain, target_key = comp_meta
-            if (
-                target_key in server_config.root_component_configs.get(domain, {})
-                and val == f.default
-                and server_config.component_sources.get(domain)
-                != ComponentConfigSource.ENV
-            ):
-                continue
-            configs[domain] = {
-                **configs.get(domain, {}),
-                target_key: copy.deepcopy(val),
-            }
-    # Legacy one-off: `oauth` is historically toggled alongside `mcp_enabled`
-    # rather than having its own flag.
-    # TODO: Support `oauth` enabled by default independently of `mcp`.
-    configs["oauth"] = {
-        **configs.get("oauth", {}),
-        "enabled": bool(configs.get("mcp", {}).get("enabled", True)),
-    }
-    return configs
 
 
 @dataclass(frozen=True)
@@ -299,38 +145,6 @@ def load_component_config_schema(
     return schema_cls
 
 
-def extract_component_field_specs(
-    spec: BuiltinComponentSpec,
-) -> list[ComponentFieldSpecVO]:
-    """Extract declarative field descriptors from ``spec.config_schema_path`` (or default `enabled`)."""
-    schema_cls = load_component_config_schema(spec)
-    if schema_cls is None or not is_dataclass(schema_cls):
-        return [
-            ComponentFieldSpecVO(
-                name="enabled",
-                type=ComponentFieldType.BOOLEAN,
-                default=spec.default_enabled,
-            )
-        ]
-    result: list[ComponentFieldSpecVO] = []
-    for f in fields(schema_cls):
-        if f.name.startswith("_"):
-            continue
-        default_val: Any = None
-        if f.default is not MISSING:
-            default_val = f.default
-        elif f.default_factory is not MISSING:
-            default_val = f.default_factory()
-        result.append(
-            ComponentFieldSpecVO(
-                name=f.name,
-                type=ComponentFieldType.from_type_annotation(str(f.type)),
-                default=default_val,
-            )
-        )
-    return result
-
-
 async def async_save_component_config(
     coordination: CoordinationService,
     domain: str,
@@ -357,7 +171,7 @@ async def async_resolve_component_configs(
     falling back to the component's default configuration.
     """
     static_configs = build_static_component_configs(server_config)
-    static_sources = _resolve_static_component_sources(server_config)
+    static_sources = resolve_static_component_sources(server_config)
     resolved: dict[str, ResolvedComponentConfig] = {}
 
     for spec in specs:
@@ -421,7 +235,7 @@ async def async_resolve_component_configs(
             source=ComponentConfigSource.DEFAULT,
         )
 
-        # Legacy one-off: `oauth` inherits `mcp`'s resolved enabled state when not configured directly.
+    # Legacy one-off: `oauth` inherits `mcp`'s resolved enabled state when not configured directly.
     mcp_entry = resolved.get("mcp")
     oauth_entry = resolved.get("oauth")
     if (
@@ -497,8 +311,7 @@ class ConfigService:
                 or isinstance(self._loader.get(spec.domain), LiveConfigurable)
             ),
             restart_required=(entry.enabled != running),
-            config=_redact_secrets(entry.config),
-            fields=extract_component_field_specs(spec),
+            config=_strip_secrets(entry.config),
         )
 
     def list_running_domains(self) -> list[str]:
@@ -543,6 +356,142 @@ class ConfigService:
                     f"Cannot disable component '{domain}' while dependent component '{spec.domain}' is enabled."
                 )
 
+    def _merge_and_validate(
+        self,
+        spec: BuiltinComponentSpec,
+        current_entry: ResolvedComponentConfig,
+        updates: Mapping[str, Any],
+        resolved: Mapping[str, ResolvedComponentConfig],
+    ) -> dict[str, Any]:
+        """Merge ``updates`` onto current config, validate schema/fields, and check dependencies."""
+        domain = spec.domain
+        preserved_updates: dict[str, Any] = _preserve_omitted_secrets(
+            updates, current_entry.config
+        )
+        merged_config: dict[str, Any] = {
+            **current_entry.config,
+            **preserved_updates,
+        }
+
+        schema_cls = load_component_config_schema(spec)
+        if schema_cls is not None and is_dataclass(schema_cls):
+            schema_fields = [
+                f for f in fields(schema_cls) if not f.name.startswith("_")
+            ]
+            allowed_keys = {f.name for f in schema_fields}
+            bool_keys = {
+                f.name for f in schema_fields if f.type is bool or f.type == "bool"
+            }
+        else:
+            allowed_keys = {"enabled"}
+            bool_keys = {"enabled"}
+
+        extra_keys = set(updates.keys()) - allowed_keys
+        if extra_keys:
+            raise InvalidInputError(
+                f"Unexpected configuration field(s) for component '{domain}': "
+                f"{', '.join(sorted(extra_keys))}"
+            )
+        # Mashumaro's default `bool` deserializer coerces ints/strings to booleans;
+        # reject non-bool values explicitly so malformed payloads fail with 400.
+        for key in bool_keys:
+            if key in merged_config and not isinstance(merged_config[key], bool):
+                raise InvalidInputError(
+                    f"Component '{domain}' field '{key}' must be a boolean."
+                )
+
+        if schema_cls is not None:
+            try:
+                merged_config = schema_cls.from_dict(merged_config).to_dict()
+            except (
+                InvalidFieldValue,
+                MissingField,
+                ValueError,
+                TypeError,
+                KeyError,
+            ) as err:
+                raise InvalidInputError(
+                    f"Invalid configuration for component '{domain}': {err}"
+                ) from err
+
+        if domain == "ai":
+            if updates.get("providers"):
+                raise InvalidInputError(
+                    "AI providers are configured on individual provider components (`openai`, `gemini`)."
+                )
+            if not merged_config.get("providers"):
+                merged_config.pop("providers", None)
+
+        merged_config["enabled"] = is_component_enabled(spec, merged_config)
+        self._validate_dependency_graph(
+            domain, bool(merged_config["enabled"]), resolved
+        )
+        return merged_config
+
+    async def _apply_live_update(
+        self,
+        spec: BuiltinComponentSpec,
+        current_entry: ResolvedComponentConfig,
+        merged_config: Mapping[str, Any],
+        was_running: bool,
+    ) -> bool:
+        """Apply ``merged_config`` live if the component supports runtime or in-place reconfiguration."""
+        domain = spec.domain
+        can_update_live = spec.runtime_configurable or (
+            merged_config["enabled"]
+            and was_running
+            and isinstance(self._loader.get(domain), LiveConfigurable)
+        )
+        if not can_update_live:
+            return False
+
+        try:
+            await self._loader.async_reconfigure(
+                self._core, load_component_from_spec(spec), merged_config
+            )
+        except ComponentError as err:
+            raise ConfigurationConflictError(
+                f"Cannot reconfigure component '{domain}': {err}"
+            ) from err
+        except (ValueError, TypeError) as err:
+            if was_running and not self._loader.is_running(domain):
+                await self._loader.async_reconfigure(
+                    self._core,
+                    load_component_from_spec(spec),
+                    {**current_entry.config, "enabled": was_running},
+                )
+            raise InvalidInputError(
+                f"Failed to reconfigure component '{domain}': {err}"
+            ) from err
+        return True
+
+    async def _persist_or_rollback(
+        self,
+        spec: BuiltinComponentSpec,
+        current_entry: ResolvedComponentConfig,
+        merged_config: Mapping[str, Any],
+        was_running: bool,
+        applied_live: bool,
+    ) -> None:
+        """Persist ``merged_config`` to `CoordinationService`, rolling back live state on failure."""
+        domain = spec.domain
+        try:
+            await async_save_component_config(self._coordination, domain, merged_config)
+        except Exception:
+            if applied_live:
+                try:
+                    await self._loader.async_reconfigure(
+                        self._core,
+                        load_component_from_spec(spec),
+                        {**current_entry.config, "enabled": was_running},
+                    )
+                except Exception:
+                    logger.exception(
+                        "Failed to roll back live config for component %r after DB save error",
+                        domain,
+                    )
+            raise
+
     async def update_component_config(
         self,
         domain: str,
@@ -565,142 +514,17 @@ class ConfigService:
                     f"Component '{domain}' is managed by {current_entry.source} configuration and is read-only."
                 )
 
-            restored_updates: dict[str, Any] = _restore_redacted_secrets(
-                updates, current_entry.config
+            merged_config = self._merge_and_validate(
+                spec, current_entry, updates, resolved
             )
-            merged_config: dict[str, Any] = {
-                **current_entry.config,
-                **restored_updates,
-            }
-            # Reconcile top-level `api_key`/`base_url` shortcuts with `providers[domain]`
-            # so live rotation, clearing, or switching to named providers never resurrects stale values.
-            if domain in {"openai", "gemini"}:
-                if "providers" in restored_updates:
-                    if "api_key" not in restored_updates:
-                        merged_config.pop("api_key", None)
-                    if "base_url" not in restored_updates:
-                        merged_config.pop("base_url", None)
-                elif "api_key" in restored_updates or "base_url" in restored_updates:
-                    existing_providers = merged_config.get("providers")
-                    if isinstance(existing_providers, Mapping):
-                        merged_config["providers"] = {
-                            k: v for k, v in existing_providers.items() if k != domain
-                        }
-
-            field_specs = extract_component_field_specs(spec)
-            allowed_keys = {f.name for f in field_specs}
-            extra_keys = set(restored_updates.keys()) - allowed_keys
-            if extra_keys:
-                raise InvalidInputError(
-                    f"Unexpected configuration field(s) for component '{domain}': "
-                    f"{', '.join(sorted(extra_keys))}"
-                )
-            for f_spec in field_specs:
-                # Mashumaro's default `bool` deserializer coerces ints/strings to booleans;
-                # reject non-bool values explicitly so malformed payloads fail with 400.
-                if (
-                    f_spec.type is ComponentFieldType.BOOLEAN
-                    and f_spec.name in merged_config
-                    and not isinstance(merged_config[f_spec.name], bool)
-                ):
-                    raise InvalidInputError(
-                        f"Component '{domain}' field '{f_spec.name}' must be a boolean."
-                    )
-
-            schema_cls = load_component_config_schema(spec)
-            if schema_cls is not None:
-                try:
-                    validated = schema_cls.from_dict(merged_config)
-                    merged_config = validated.to_dict()
-                except (
-                    InvalidFieldValue,
-                    MissingField,
-                    ValueError,
-                    TypeError,
-                    KeyError,
-                ) as err:
-                    raise InvalidInputError(
-                        f"Invalid configuration for component '{domain}': {err}"
-                    ) from err
-
-            if domain == "ai":
-                if restored_updates.get("providers"):
-                    raise InvalidInputError(
-                        "AI providers are configured on individual provider components (`openai`, `gemini`)."
-                    )
-                if not merged_config.get("providers"):
-                    merged_config.pop("providers", None)
-
-            merged_config["enabled"] = is_component_enabled(spec, merged_config)
-            self._validate_dependency_graph(
-                domain, bool(merged_config["enabled"]), resolved
-            )
-
-            live_updated_comp: LiveConfigurable | None = None
-            reconfigured_runtime = False
             was_running = self._loader.is_running(domain)
-            if spec.runtime_configurable:
-                comp_instance = load_component_from_spec(spec)
-                try:
-                    await self._loader.async_reconfigure(
-                        self._core, comp_instance, merged_config
-                    )
-                except ComponentError as err:
-                    raise ConfigurationConflictError(
-                        f"Cannot reconfigure component '{domain}': {err}"
-                    ) from err
-                except (ValueError, TypeError) as err:
-                    if was_running and not self._loader.is_running(domain):
-                        await self._loader.async_reconfigure(
-                            self._core,
-                            load_component_from_spec(spec),
-                            current_entry.config,
-                        )
-                    raise InvalidInputError(
-                        f"Failed to reconfigure component '{domain}': {err}"
-                    ) from err
-                reconfigured_runtime = True
-            elif merged_config["enabled"] and was_running:
-                existing_comp = self._loader.get(domain)
-                if isinstance(existing_comp, LiveConfigurable):
-                    try:
-                        await existing_comp.async_update_config(
-                            self._core, merged_config
-                        )
-                    except (ValueError, TypeError) as err:
-                        raise InvalidInputError(
-                            f"Failed to reconfigure component '{domain}': {err}"
-                        ) from err
-                    live_updated_comp = existing_comp
+            applied_live = await self._apply_live_update(
+                spec, current_entry, merged_config, was_running
+            )
+            await self._persist_or_rollback(
+                spec, current_entry, merged_config, was_running, applied_live
+            )
 
-            try:
-                await async_save_component_config(
-                    self._coordination, domain, merged_config
-                )
-            except Exception:
-                if reconfigured_runtime:
-                    try:
-                        await self._loader.async_reconfigure(
-                            self._core,
-                            load_component_from_spec(spec),
-                            {**current_entry.config, "enabled": was_running},
-                        )
-                    except Exception:
-                        logger.exception(
-                            "Failed to roll back runtime reconfiguration for component %r after DB save error",
-                            domain,
-                        )
-                elif live_updated_comp is not None:
-                    try:
-                        await live_updated_comp.async_update_config(
-                            self._core, current_entry.config
-                        )
-                    except Exception:
-                        logger.exception(
-                            "Failed to roll back live config for component %r after DB save error",
-                            domain,
-                        )
-                raise
             updated_entry = ResolvedComponentConfig(
                 domain=domain,
                 config=merged_config,

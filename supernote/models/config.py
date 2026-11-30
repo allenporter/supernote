@@ -6,7 +6,6 @@ and `supernote.client.config.ConfigClient`.
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
@@ -19,8 +18,6 @@ from .base import BaseResponse
 
 __all__ = [
     "ComponentConfigSource",
-    "ComponentFieldSpecVO",
-    "ComponentFieldType",
     "ComponentListResponseVO",
     "ComponentStatusResponseVO",
     "ComponentStatusVO",
@@ -41,51 +38,6 @@ class ComponentConfigSource(StrEnum):
     def is_static(self) -> bool:
         """Whether this tier comes from static startup configuration (`env` or `yaml`)."""
         return self in (ComponentConfigSource.ENV, ComponentConfigSource.YAML)
-
-
-class ComponentFieldType(StrEnum):
-    """Normalized UI field type for a component configuration field."""
-
-    BOOLEAN = "boolean"
-    INTEGER = "integer"
-    NUMBER = "number"
-    STRING = "string"
-    ARRAY = "array"
-    OBJECT = "object"
-
-    @classmethod
-    def from_type_annotation(cls, type_repr: str) -> ComponentFieldType:
-        """Map a Python type annotation string to a normalized UI field type."""
-        lowered = type_repr.lower()
-        if "bool" in lowered:
-            return cls.BOOLEAN
-        if "list" in lowered or "sequence" in lowered or "tuple" in lowered:
-            return cls.ARRAY
-        if "dict" in lowered or "mapping" in lowered:
-            return cls.OBJECT
-        if "float" in lowered:
-            return cls.NUMBER
-        if re.search(r"\bint\b", lowered):
-            return cls.INTEGER
-        return cls.STRING
-
-
-@dataclass
-class ComponentFieldSpecVO(DataClassJSONMixin):
-    """Schema metadata for a single configuration field of a built-in component."""
-
-    name: str
-    """Field name in the component configuration dictionary."""
-
-    type: ComponentFieldType
-    """Normalized field type (`BOOLEAN`, `INTEGER`, `NUMBER`, `STRING`, `ARRAY`, `OBJECT`)."""
-
-    default: Any = None
-    """Default value when unset."""
-
-    class Config(BaseConfig):
-        omit_none = True
-        code_generation_options = [TO_DICT_ADD_OMIT_NONE_FLAG]  # type: ignore[list-item]
 
 
 @dataclass
@@ -120,9 +72,6 @@ class ComponentStatusVO(DataClassJSONMixin):
 
     config: dict[str, Any] = field(default_factory=dict)
     """Effective component configuration dictionary."""
-
-    fields: list[ComponentFieldSpecVO] = field(default_factory=list)
-    """Declarative field descriptors extracted from the component's config schema."""
 
     class Config(BaseConfig):
         omit_none = True

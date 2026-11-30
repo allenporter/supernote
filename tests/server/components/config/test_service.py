@@ -15,11 +15,7 @@ from aiohttp import web
 from pytest_aiohttp import AiohttpServer
 
 from supernote.models.base import TaskType
-from supernote.models.config import (
-    ComponentConfigSource,
-    ComponentFieldSpecVO,
-    ComponentFieldType,
-)
+from supernote.models.config import ComponentConfigSource
 from supernote.server.components import BUILTIN_COMPONENTS, BuiltinComponentSpec
 from supernote.server.components.ai import (
     EMBEDDING_MODEL_KEY,
@@ -34,7 +30,6 @@ from supernote.server.components.config.service import (
     ConfigurationConflictError,
     async_resolve_component_configs,
     async_save_component_config,
-    extract_component_field_specs,
     load_component_config_schema,
 )
 from supernote.server.components.events import EventsComponent
@@ -258,19 +253,6 @@ async def test_config_service_list_and_update_component_config(
     assert updated_wiki.config["debounce_seconds"] == 45.0
 
     await loader.async_stop_all(component_core)
-
-
-def test_extract_component_field_specs() -> None:
-    """`extract_component_field_specs` returns typed `ComponentFieldSpecVO` descriptors."""
-    fields = extract_component_field_specs(_WIKI_SPEC)
-    by_name = {f.name: f for f in fields}
-    assert by_name["enabled"] == ComponentFieldSpecVO(
-        name="enabled",
-        type=ComponentFieldType.BOOLEAN,
-        default=False,
-    )
-    assert by_name["debounce_seconds"].type is ComponentFieldType.NUMBER
-    assert by_name["max_pages_per_batch"].type is ComponentFieldType.INTEGER
 
 
 async def test_config_service_protects_host_components_and_enforces_dependencies(
@@ -511,9 +493,14 @@ async def test_legacy_and_root_yaml_resolve_identically(
         ),
         (
             "gemini",
-            {"gemini": {"enabled": True, "api_key": "yaml-gemini-key"}},
+            {
+                "gemini": {
+                    "enabled": True,
+                    "providers": {"gemini": {"api_key": "yaml-gemini-key"}},
+                }
+            },
             {"SUPERNOTE_GEMINI_API_KEY": "env-gemini-key"},
-            {"api_key": "env-gemini-key"},
+            {"providers": {"gemini": {"api_key": "env-gemini-key"}}},
         ),
         (
             "ai",
@@ -578,7 +565,10 @@ async def test_ai_and_provider_root_yaml_compatibility(
     (root_dir / "config.yaml").write_text(
         yaml.safe_dump(
             {
-                "gemini": {"enabled": True, "api_key": "root-gemini-key"},
+                "gemini": {
+                    "enabled": True,
+                    "providers": {"gemini": {"api_key": "root-gemini-key"}},
+                },
                 "openai": {
                     "enabled": True,
                     "providers": {
@@ -600,7 +590,6 @@ async def test_ai_and_provider_root_yaml_compatibility(
     assert resolved["gemini"].enabled is True
     assert resolved["gemini"].source == ComponentConfigSource.YAML
     gemini_cfg = GeminiConfig.from_dict(resolved["gemini"].config)
-    assert gemini_cfg.api_key == "root-gemini-key"
     assert gemini_cfg.providers["gemini"].api_key == "root-gemini-key"
 
     assert resolved["openai"].enabled is True
@@ -620,7 +609,10 @@ async def test_ai_and_provider_root_yaml_compatibility(
             ServerConfig.load(root_dir), coordination_service
         )
     assert env_resolved["gemini"].source == ComponentConfigSource.ENV
-    assert env_resolved["gemini"].config["api_key"] == "env-gemini-key"
+    assert (
+        env_resolved["gemini"].config["providers"]["gemini"]["api_key"]
+        == "env-gemini-key"
+    )
 
 
 async def test_ai_provider_config_does_not_lock_roles_and_role_clearing_persists(
@@ -644,7 +636,7 @@ async def test_ai_provider_config_does_not_lock_roles_and_role_clearing_persists
     assert ai_status.source is ComponentConfigSource.DEFAULT
     assert "providers" not in ai_status.config
     assert initial_statuses["gemini"].source is ComponentConfigSource.ENV
-    assert initial_statuses["gemini"].config["api_key"] == "***"
+    assert "api_key" not in initial_statuses["gemini"].config
 
     # Update ocr and explicitly clear embedding while providers stays sourced from ENV.
     updated = await service.update_component_config(
@@ -675,7 +667,10 @@ async def test_ai_provider_config_does_not_lock_roles_and_role_clearing_persists
     re_resolved = await service.resolve_all()
     assert re_resolved["ai"].config["ocr"]["model"] == "gemini-2.5-pro"
     assert "embedding" not in re_resolved["ai"].config
-    assert re_resolved["gemini"].config["api_key"] == "secret-gemini-key"
+    assert (
+        re_resolved["gemini"].config["providers"]["gemini"]["api_key"]
+        == "secret-gemini-key"
+    )
 
     # Pinning SUPERNOTE_GEMINI_OCR_MODEL marks `ai` as ENV-managed (whole-component read-only).
     with patch.dict(
@@ -698,10 +693,10 @@ async def test_ai_provider_config_does_not_lock_roles_and_role_clearing_persists
         )
 
 
-async def test_secret_redaction_preserves_existing_secret_on_partial_update(
+async def test_secret_fields_are_omitted_from_status_responses(
     component_core: ServerCore,
 ) -> None:
-    """Echoing redacted `'***'` secrets back on update preserves the stored secret."""
+    """Secret fields (`secret`, `api_key`) are omitted from `ComponentStatusVO.config` while persisted in storage."""
     loader = ComponentLoader()
     loader.register(EventsComponent())
     await loader.async_setup_all(component_core, {"events": {"enabled": True}})
@@ -721,13 +716,11 @@ async def test_secret_redaction_preserves_existing_secret_on_partial_update(
             ],
         },
     )
-    assert created.config["endpoints"][0]["secret"] == "***"
+    assert "secret" not in created.config["endpoints"][0]
 
-    # Toggle enabled while echoing the redacted config back (matching Web UI behavior).
-    toggled = await service.update_component_config(
-        "webhooks", {**created.config, "enabled": False}
-    )
-    assert toggled.config["endpoints"][0]["secret"] == "***"
+    # Toggling `enabled` without sending `endpoints` preserves the stored endpoint secret.
+    toggled = await service.update_component_config("webhooks", {"enabled": False})
+    assert "secret" not in toggled.config["endpoints"][0]
 
     resolved = (await service.resolve_all())["webhooks"]
     assert resolved.config["endpoints"][0]["secret"] == "real-hmac-secret"
@@ -816,74 +809,6 @@ async def test_ai_live_reconfiguration_propagates_to_consumers(
         )
     still_ocr = component_core.app[OCR_MODEL_KEY]
     assert still_ocr is not None and still_ocr.model_id == "fake-ocr-v2"
-
-
-async def test_webhook_secret_redaction_preserves_identity_on_delete_and_rejects_new_placeholder(
-    component_core: ServerCore,
-) -> None:
-    """Deleting/reordering webhook endpoints matches secrets by identity and rejects unresolved '***'."""
-    loader = ComponentLoader()
-    loader.register(EventsComponent())
-    await loader.async_setup_all(component_core, {"events": {"enabled": True}})
-    await loader.async_start_all(component_core)
-    specs = (_WEBHOOKS_SPEC,)
-    service = ConfigService(core=component_core, loader=loader, specs=specs)
-
-    created = await service.update_component_config(
-        "webhooks",
-        {
-            "enabled": True,
-            "endpoints": [
-                {
-                    "url": "https://a.example/hook",
-                    "user": "a@example.com",
-                    "secret": "secret-a",
-                },
-                {
-                    "url": "https://b.example/hook",
-                    "user": "b@example.com",
-                    "secret": "secret-b",
-                },
-            ],
-        },
-    )
-    assert created.config["endpoints"][0]["secret"] == "***"
-    assert created.config["endpoints"][1]["secret"] == "***"
-
-    # Delete endpoint A and save endpoint B with its redacted placeholder — must keep secret-b, never secret-a.
-    await service.update_component_config(
-        "webhooks",
-        {
-            "enabled": True,
-            "endpoints": [created.config["endpoints"][1]],
-        },
-    )
-    resolved = (await service.resolve_all())["webhooks"]
-    assert resolved.config["endpoints"] == [
-        {
-            "url": "https://b.example/hook",
-            "user": "b@example.com",
-            "secret": "secret-b",
-            "events": [],
-        }
-    ]
-
-    # Sending '***' for a brand-new endpoint must be rejected instead of storing literal '***'.
-    with pytest.raises(InvalidInputError, match="redacted placeholder"):
-        await service.update_component_config(
-            "webhooks",
-            {
-                "enabled": True,
-                "endpoints": [
-                    {
-                        "url": "https://c.example/hook",
-                        "user": "c@example.com",
-                        "secret": "***",
-                    }
-                ],
-            },
-        )
-    await loader.async_stop_all(component_core)
 
 
 async def test_ai_live_reconfiguration_prompts_dir_set_and_clear(
@@ -1176,36 +1101,60 @@ async def test_openai_live_reconfiguration_enables_discovery_and_role_assignment
     assert await ai_comp.discover_models() == []
 
 
-async def test_gemini_live_api_key_rotation_redaction_and_clearing(
+async def test_gemini_live_api_key_rotation_and_clearing(
     component_core: ServerCore,
     load_components: LoadComponents,
 ) -> None:
-    """`PUT` on `gemini` rotates top-level `api_key`, preserves redacted `'***'`, and clears cleanly."""
+    """`PUT` on `gemini` rotates `providers.gemini.api_key`, preserves it when omitted, and clears cleanly."""
     loader = await load_components("ai")
     specs = tuple(s for s in BUILTIN_COMPONENTS if s.domain in {"ai", "gemini"})
     service = ConfigService(core=component_core, loader=loader, specs=specs)
 
     created = await service.update_component_config(
-        "gemini", {"enabled": True, "api_key": "sk-old"}
+        "gemini",
+        {"enabled": True, "providers": {"gemini": {"api_key": "sk-old"}}},
     )
     assert created.running is True
-    assert created.config["api_key"] == "***"
-    assert (await service.resolve_all())["gemini"].config["providers"]["gemini"][
-        "api_key"
-    ] == "sk-old"
+    assert "api_key" not in created.config["providers"]["gemini"]
+    assert (
+        GeminiConfig.from_dict((await service.resolve_all())["gemini"].config)
+        .providers["gemini"]
+        .api_key
+        == "sk-old"
+    )
 
-    # Rotating `api_key` updates `providers["gemini"].api_key` instead of keeping `sk-old`.
-    await service.update_component_config("gemini", {"api_key": "sk-new"})
+    # Rotating `api_key` updates `providers.gemini.api_key` cleanly.
+    await service.update_component_config(
+        "gemini", {"providers": {"gemini": {"api_key": "sk-new"}}}
+    )
     resolved = (await service.resolve_all())["gemini"].config
-    assert resolved["api_key"] == "sk-new"
-    assert resolved["providers"]["gemini"]["api_key"] == "sk-new"
+    assert GeminiConfig.from_dict(resolved).providers["gemini"].api_key == "sk-new"
 
-    # Echoing redacted `'***'` preserves `sk-new`.
-    await service.update_component_config("gemini", {"enabled": True, "api_key": "***"})
-    assert (await service.resolve_all())["gemini"].config["api_key"] == "sk-new"
+    # Updating a sibling field (`base_url`) without sending `api_key` preserves `sk-new`.
+    await service.update_component_config(
+        "gemini",
+        {"providers": {"gemini": {"base_url": "https://proxy.example/v1"}}},
+    )
+    with_base_url = (await service.resolve_all())["gemini"].config["providers"][
+        "gemini"
+    ]
+    assert with_base_url["api_key"] == "sk-new"
+    assert with_base_url["base_url"] == "https://proxy.example/v1"
 
-    # Clearing `api_key` to `None` removes the old key instead of resurrecting it.
-    await service.update_component_config("gemini", {"api_key": None})
+    # Explicitly passing `api_key: None` clears the key instead of preserving it.
+    await service.update_component_config(
+        "gemini",
+        {
+            "providers": {
+                "gemini": {"api_key": None, "base_url": "https://proxy.example/v1"}
+            }
+        },
+    )
+    cleared_key = (await service.resolve_all())["gemini"].config["providers"]["gemini"]
+    assert "api_key" not in cleared_key
+    assert cleared_key["base_url"] == "https://proxy.example/v1"
+
+    # Clearing `providers` removes the entry cleanly.
+    await service.update_component_config("gemini", {"providers": {}})
     cleared = (await service.resolve_all())["gemini"].config
-    assert "api_key" not in cleared
-    assert "gemini" not in cleared.get("providers", {})
+    assert GeminiConfig.from_dict(cleared).providers == {}
