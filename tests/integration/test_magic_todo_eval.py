@@ -15,6 +15,7 @@ from evals.magic_todo import (
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DATASET_PATH = REPO_ROOT / "evals/magic_todo/dataset.yaml"
+HARD_DATASET_PATH = REPO_ROOT / "evals/magic_todo/hard_dataset.yaml"
 
 
 def test_magic_todo_dataset_manifest_is_well_formed() -> None:
@@ -76,3 +77,22 @@ async def test_run_magic_todo_eval_all_arms_with_fake_model(
     assert "Magic Todo Eval Report" in md
     assert "`rapid_log_diffs`" in md
     assert "`raw_transcripts`" in md
+
+
+async def test_magic_todo_hard_dataset_manifest_and_fake_run() -> None:
+    dataset = load_magic_todo_dataset(HARD_DATASET_PATH)
+    assert dataset.name == "supernote-magic-todo-hard-v1"
+    assert len(dataset.initial_tasks) == 20
+    assert len(dataset.turns) == 8
+    assert len(dataset.expected_tasks) == 10
+    assert any(t.schedule_actions for t in dataset.turns)
+
+    report = await run_magic_todo_eval(
+        dataset,
+        DeterministicFakeTodoModel(),
+        arms=(EvalArm.RAPID_LOG_DIFFS,),
+    )
+    rl = report.arms[0]
+    assert rl.metrics.llm_calls == 8
+    assert rl.metrics.expected_matched >= 9
+    assert rl.metrics.false_positive_count == 0
