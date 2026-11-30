@@ -2,7 +2,7 @@
 
 Maps physical Supernote device serial numbers (`equipment_no`) to `UserDO.id` accounts,
 managed by `supernote.server.services.user.UserService` and exposed via
-`supernote.server.routes.auth`.
+`supernote.server.components.auth.http`.
 """
 
 from sqlalchemy import ForeignKey, Integer, String

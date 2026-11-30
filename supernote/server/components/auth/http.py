@@ -39,6 +39,8 @@ from supernote.models.user import (
     UserQueryVO,
     UserRegisterDTO,
 )
+from supernote.server.components.http import HttpRegistrar
+from supernote.server.core import ServerCore
 from supernote.server.exceptions import InvalidInputError, SupernoteError
 from supernote.server.keys import (
     CONFIG_KEY,
@@ -48,6 +50,7 @@ from supernote.server.keys import (
     REQUEST_USER_KEY,
     USER_SERVICE_KEY,
 )
+from supernote.server.routes.decorators import interactive_session_only, public_route
 from supernote.server.services.file import FileService
 from supernote.server.services.user import UserService
 from supernote.server.utils.auth_utils import get_token_from_request
@@ -64,8 +67,6 @@ from supernote.server.utils.rate_limit import (
     RESET_KEY_IP,
 )
 from supernote.server.utils.request import parse_json_dto
-
-from .decorators import interactive_session_only, public_route
 
 routes = web.RouteTableDef()
 
@@ -522,3 +523,8 @@ async def handle_login_record(request: web.Request) -> web.Response:
             # ... other standard response fields
         }
     )
+
+
+async def async_setup_http(core: ServerCore, registrar: HttpRegistrar) -> None:
+    """Register core authentication, user profile, and device binding HTTP routes."""
+    registrar.router.add_routes(routes)
