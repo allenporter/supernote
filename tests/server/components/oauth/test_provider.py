@@ -14,6 +14,7 @@ from supernote.models.user import UserRegisterDTO
 from supernote.server.components.oauth.client_metadata import (
     ClientMetadataUnavailableError,
 )
+from supernote.server.components.oauth.grants import OAuthGrantStore
 from supernote.server.components.oauth.models import (
     LoginBridgeDecision,
     LoginBridgeResponseVO,
@@ -50,6 +51,7 @@ async def test_login_bridge_rejects_static_api_keys(
     load_components: LoadComponents,
     aiohttp_client: AiohttpClient,
     user_service: UserService,
+    oauth_grant_store: OAuthGrantStore,
 ) -> None:
     """Verify static Bearer API keys cannot mint OAuth authorization codes via /login-bridge."""
     pw_md5 = hashlib.md5(b"password123").hexdigest()
@@ -59,7 +61,7 @@ async def test_login_bridge_rejects_static_api_keys(
     raw_api_key, _ = await user_service.create_api_key(user.id, "Headless CLI")
     session_jwt = await user_service.create_session("bridgeuser@example.com")
 
-    await load_components("http", "oauth")
+    await load_components("auth", "http", "oauth")
     client = await aiohttp_client(component_core.app)
 
     # Unauthenticated POST returns 401
@@ -84,7 +86,7 @@ async def test_login_bridge_rejects_static_api_keys(
     assert header_resp.status == 403
 
     # OAuth 2.1 access tokens are also forbidden from authorizing new OAuth clients (403)
-    existing_oauth_token, _ = await user_service.create_oauth_grant(
+    existing_oauth_token, _ = await oauth_grant_store.create_grant(
         user.id, "client_1", ["supernote:all"]
     )
     oauth_resp = await client.post(
@@ -119,7 +121,7 @@ async def test_oauth_provider_tokens_follow_their_grant(
     )
     session_jwt = await user_service.create_session("granted@example.com")
 
-    await load_components("http", "oauth")
+    await load_components("auth", "http", "oauth")
     client = await aiohttp_client(component_core.app)
 
     client_id = TEST_CLIENT_ID
@@ -259,6 +261,7 @@ async def test_authorize_and_login_bridge_consent_invariants(
     load_components: LoadComponents,
     aiohttp_client: AiohttpClient,
     user_service: UserService,
+    oauth_grant_store: OAuthGrantStore,
     coordination_service: CoordinationService,
 ) -> None:
     """Verify /authorize omits None params, GET /login-bridge always redirects to UI, and POST validates scopes."""
@@ -382,7 +385,7 @@ async def test_authorize_and_login_bridge_consent_invariants(
     code_str = cb_qs["code"][0]
 
     provider = SupernoteOAuthProvider(
-        user_service=user_service,
+        grant_store=oauth_grant_store,
         coordination_service=coordination_service,
         issuer_url=component_core.config.base_url,
     )
@@ -414,13 +417,13 @@ async def test_authorize_and_login_bridge_consent_invariants(
     ],
 )
 async def test_get_client_rejects_malformed_or_unsafe_client_ids(
-    user_service: UserService,
+    oauth_grant_store: OAuthGrantStore,
     coordination_service: CoordinationService,
     bad_client_id: str,
 ) -> None:
     """Verify get_client rejects client IDs that break the Client Identifier URL rules."""
     provider = SupernoteOAuthProvider(
-        user_service=user_service,
+        grant_store=oauth_grant_store,
         coordination_service=coordination_service,
         issuer_url="http://localhost:8080",
     )
@@ -438,13 +441,13 @@ async def test_get_client_rejects_malformed_or_unsafe_client_ids(
     ids=["http-lan-name", "http-lan-address", "root-path", "no-document"],
 )
 async def test_get_client_falls_back_to_indieauth(
-    user_service: UserService,
+    oauth_grant_store: OAuthGrantStore,
     coordination_service: CoordinationService,
     client_id: str,
 ) -> None:
     """A client ID that serves no metadata document is an IndieAuth-style client."""
     provider = SupernoteOAuthProvider(
-        user_service,
+        oauth_grant_store,
         coordination_service,
         "https://notes.example",
         FakeDocumentFetcher(),
@@ -527,10 +530,10 @@ def test_validate_redirect_uri_default_and_custom_scheme_traversal() -> None:
 
 
 async def test_get_client_builds_a_public_client(
-    user_service: UserService, coordination_service: CoordinationService
+    oauth_grant_store: OAuthGrantStore, coordination_service: CoordinationService
 ) -> None:
     provider = SupernoteOAuthProvider(
-        user_service,
+        oauth_grant_store,
         coordination_service,
         "https://notes.example",
         FakeDocumentFetcher(),
@@ -558,11 +561,11 @@ async def test_get_client_builds_a_public_client(
 
 
 async def test_unavailable_memo_is_bounded(
-    user_service: UserService, coordination_service: CoordinationService
+    oauth_grant_store: OAuthGrantStore, coordination_service: CoordinationService
 ) -> None:
     fetcher = FakeDocumentFetcher()
     provider = SupernoteOAuthProvider(
-        user_service, coordination_service, "https://notes.example", fetcher
+        oauth_grant_store, coordination_service, "https://notes.example", fetcher
     )
     memo_limit = 8
     with patch(
@@ -577,24 +580,24 @@ async def test_unavailable_memo_is_bounded(
 
 
 async def test_get_client_returns_none_for_an_invalid_document(
-    user_service: UserService, coordination_service: CoordinationService
+    oauth_grant_store: OAuthGrantStore, coordination_service: CoordinationService
 ) -> None:
     fetcher = FakeDocumentFetcher()
     fetcher.documents[TEST_CLIENT_ID] = client_document(TEST_CLIENT_ID, "not a url")
     provider = SupernoteOAuthProvider(
-        user_service, coordination_service, "https://notes.example", fetcher
+        oauth_grant_store, coordination_service, "https://notes.example", fetcher
     )
     assert await provider.get_client(TEST_CLIENT_ID) is None
 
 
 async def test_get_client_does_not_refetch_an_unavailable_document_at_once(
-    user_service: UserService, coordination_service: CoordinationService
+    oauth_grant_store: OAuthGrantStore, coordination_service: CoordinationService
 ) -> None:
     """The SDK's /authorize error path asks twice; the second ask must not fetch."""
     fetcher = FakeDocumentFetcher()
     fetcher.errors[TEST_CLIENT_ID] = ClientMetadataUnavailableError("timed out")
     provider = SupernoteOAuthProvider(
-        user_service, coordination_service, "https://notes.example", fetcher
+        oauth_grant_store, coordination_service, "https://notes.example", fetcher
     )
     for _ in range(2):
         with pytest.raises(ClientMetadataUnavailableError):

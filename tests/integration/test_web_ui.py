@@ -22,6 +22,7 @@ from supernote.models.summary import (
     AddSummaryGroupDTO,
     QuerySummaryGroupDTO,
 )
+from supernote.server.components.oauth import OAUTH_GRANT_STORE_KEY
 from supernote.server.components.processor import PROCESSOR_SERVICE_KEY
 from supernote.server.components.summary import SUMMARY_SERVICE_KEY
 from supernote.server.constants import USER_DATA_BUCKET
@@ -422,6 +423,7 @@ async def test_web_ui_desktop_and_mobile_smoke(
     assert not errors, f"Unexpected browser/network errors: {errors}"
 
 
+@pytest.mark.parametrize("mcp_enabled", [True])
 async def test_web_ui_settings_manages_clients_and_api_keys(
     client: TestClient,
     auth_headers: dict[str, str],
@@ -430,7 +432,8 @@ async def test_web_ui_settings_manages_clients_and_api_keys(
     """Verify #/settings lists, creates, and revokes OAuth grants and API keys."""
     assert client.app is not None
     user_service = client.app[USER_SERVICE_KEY]
-    await user_service.create_oauth_grant(
+    grant_store = client.app[OAUTH_GRANT_STORE_KEY]
+    await grant_store.create_grant(
         test_user_id, "https://client.example.com/", ["supernote:all"]
     )
     base_url = str(client.make_url("")).rstrip("/")
@@ -490,7 +493,7 @@ async def test_web_ui_settings_manages_clients_and_api_keys(
             await page.get_by_role("button", name="Disconnect").click()
             await dialog.get_by_role("button", name="Disconnect").click()
             await page.get_by_text("No clients connected.").wait_for(state="visible")
-            assert await user_service.list_oauth_grants(test_user_id) == []
+            assert await grant_store.list_grants(test_user_id) == []
         finally:
             await browser.close()
 

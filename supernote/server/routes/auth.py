@@ -2,8 +2,7 @@
 
 Implements the challenge-response login handshake (`handle_random_code`, `handle_login`),
 Admin-First public registration (`handle_register`), password/email updates, login history,
-static Bearer API key management (`/api/extended/keys*`), OAuth client grant
-inspection/revocation (`/api/extended/oauth/grants*`), CSRF token issuance, and hardware
+static Bearer API key management (`/api/extended/keys*`), CSRF token issuance, and hardware
 equipment binding (`bind_equipment`, `unbind_equipment`, `query_user_equipment`). Delegates
 account, API key, and JWT session operations to `supernote.server.services.user.UserService`
 and enforces brute-force protection via `supernote.server.utils.rate_limit.RateLimiter`.
@@ -33,7 +32,6 @@ from supernote.models.extended import (
     ApiKeyListResponseVO,
     CreateApiKeyDTO,
     CreateApiKeyResponseVO,
-    OAuthGrantListResponseVO,
 )
 from supernote.models.user import (
     LoginRecordDTO,
@@ -592,34 +590,6 @@ async def handle_delete_api_key(request: web.Request) -> web.Response:
     if not revoked:
         return web.json_response(
             create_error_response("API key not found or already revoked").to_dict(),
-            status=404,
-        )
-
-    return web.json_response(BaseResponse(success=True).to_dict())
-
-
-@routes.get("/api/extended/oauth/grants")
-@interactive_session_only
-async def handle_list_oauth_grants(request: web.Request) -> web.Response:
-    """List MCP OAuth clients the authenticated user has authorized."""
-    user_id = request[REQUEST_USER_ID_KEY]
-    user_service: UserService = request.app[USER_SERVICE_KEY]
-    grants = await user_service.list_oauth_grants(user_id)
-    return web.json_response(OAuthGrantListResponseVO(grants=grants).to_dict())
-
-
-@routes.delete("/api/extended/oauth/grants/{grant_id}")
-@interactive_session_only
-async def handle_revoke_oauth_grant(request: web.Request) -> web.Response:
-    """Disconnect an MCP OAuth client, ending its access and refresh tokens."""
-    user_id = request[REQUEST_USER_ID_KEY]
-    grant_id = request.match_info["grant_id"]
-    user_service: UserService = request.app[USER_SERVICE_KEY]
-
-    revoked = await user_service.revoke_oauth_grant(user_id, grant_id)
-    if not revoked:
-        return web.json_response(
-            create_error_response("OAuth grant not found or already revoked").to_dict(),
             status=404,
         )
 

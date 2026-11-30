@@ -12,6 +12,7 @@ from supernote.models.user import UserRegisterDTO
 from supernote.server.components.oauth.client_metadata import (
     ClientMetadataUnavailableError,
 )
+from supernote.server.components.oauth.grants import OAuthGrantStore
 from supernote.server.components.oauth.models import MCPScope
 from supernote.server.core import ServerCore
 from supernote.server.services.user import UserService
@@ -87,7 +88,7 @@ async def failing_clients(
     client_metadata_documents.errors[FAILING_CLIENTS["unavailable"][0]] = (
         ClientMetadataUnavailableError("timed out")
     )
-    await load_components("http", "oauth")
+    await load_components("auth", "http", "oauth")
     return await aiohttp_client(component_core.app)
 
 
@@ -300,6 +301,7 @@ async def test_login_bridge_client_refuses(
 async def test_login_bridge_client_requires_an_interactive_session(
     failing_clients: TestClient,
     user_service: UserService,
+    oauth_grant_store: OAuthGrantStore,
     credential: str | None,
     status: int,
     body: dict[str, str],
@@ -315,7 +317,7 @@ async def test_login_bridge_client_requires_an_interactive_session(
         api_key, _ = await user_service.create_api_key(user.id, "Headless CLI")
         headers["Authorization"] = f"Bearer {api_key}"
     elif credential == "oauth_token":
-        token, _ = await user_service.create_oauth_grant(
+        token, _ = await oauth_grant_store.create_grant(
             user.id, TEST_CLIENT_ID, [MCPScope.ALL]
         )
         headers["Authorization"] = f"Bearer {token}"
