@@ -115,6 +115,7 @@ class WikiEvalInitialPage:
     summary: str = ""
     aliases: tuple[str, ...] = ()
     is_umbrella: bool = False
+    expect_keep_intact: bool = False
     linked_notebook: str = ""
 
 
@@ -193,6 +194,9 @@ class WikiEvalMetrics:
     seeded_umbrella_initial_chars: int | None = None
     seeded_umbrella_final_chars: int | None = None
     seeded_umbrella_delta_chars: int | None = None
+    intact_control_initial_chars: int | None = None
+    intact_control_final_chars: int | None = None
+    intact_control_retained_ratio: float | None = None
 
 
 @dataclass
@@ -258,6 +262,7 @@ def load_wiki_eval_dataset(path: Path) -> WikiEvalDataset:
             summary=str(ip.get("summary") or ""),
             aliases=tuple(str(a) for a in (ip.get("aliases") or [])),
             is_umbrella=bool(ip.get("is_umbrella", False)),
+            expect_keep_intact=bool(ip.get("expect_keep_intact", False)),
             linked_notebook=str(ip.get("linked_notebook") or ""),
         )
         for ip in (raw.get("initial_pages") or [])
@@ -552,8 +557,11 @@ def _compute_metrics(
     seeded_umbrella_initial_chars: int | None = None
     seeded_umbrella_final_chars: int | None = None
     seeded_umbrella_delta_chars: int | None = None
+    intact_control_initial_chars: int | None = None
+    intact_control_final_chars: int | None = None
+    intact_control_retained_ratio: float | None = None
+    pages_by_slug = {p.slug: p for p in pages}
     if umbrella_pages:
-        pages_by_slug = {p.slug: p for p in pages}
         seeded_umbrella_initial_chars = sum(len(ip.body_md) for ip in umbrella_pages)
         seeded_umbrella_final_chars = sum(
             len(pages_by_slug[ip.slug].body_md)
@@ -562,6 +570,20 @@ def _compute_metrics(
         )
         seeded_umbrella_delta_chars = (
             seeded_umbrella_final_chars - seeded_umbrella_initial_chars
+        )
+
+    intact_controls = [ip for ip in dataset.initial_pages if ip.expect_keep_intact]
+    if intact_controls:
+        intact_control_initial_chars = sum(len(ip.body_md) for ip in intact_controls)
+        intact_control_final_chars = sum(
+            len(pages_by_slug[ip.slug].body_md)
+            for ip in intact_controls
+            if ip.slug in pages_by_slug
+        )
+        intact_control_retained_ratio = (
+            round(intact_control_final_chars / intact_control_initial_chars, 3)
+            if intact_control_initial_chars
+            else 1.0
         )
 
     transcribed = sum(1 for nb in dataset.notebooks if nb.pages)
@@ -597,6 +619,9 @@ def _compute_metrics(
         seeded_umbrella_initial_chars=seeded_umbrella_initial_chars,
         seeded_umbrella_final_chars=seeded_umbrella_final_chars,
         seeded_umbrella_delta_chars=seeded_umbrella_delta_chars,
+        intact_control_initial_chars=intact_control_initial_chars,
+        intact_control_final_chars=intact_control_final_chars,
+        intact_control_retained_ratio=intact_control_retained_ratio,
     )
 
 
@@ -776,6 +801,14 @@ def format_markdown_report(report: WikiEvalReport) -> str:
     ):
         lines.append(
             f"| Seeded umbrella size (chars) | {m.seeded_umbrella_initial_chars} -> {m.seeded_umbrella_final_chars} ({m.seeded_umbrella_delta_chars:+d}) |"
+        )
+    if (
+        m.intact_control_initial_chars is not None
+        and m.intact_control_final_chars is not None
+        and m.intact_control_retained_ratio is not None
+    ):
+        lines.append(
+            f"| Intact control size (chars) | {m.intact_control_initial_chars} -> {m.intact_control_final_chars} ({m.intact_control_retained_ratio * 100:.1f}% retained) |"
         )
     lines.extend(
         [

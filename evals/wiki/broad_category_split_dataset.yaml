@@ -39,6 +39,42 @@ initial_pages:
 
       ## Mid-Year Leadership & Ops Summit Notes
       Executive sync covering decision-making ownership, clarifying subteam leads across hardware, firmware, telemetry, and supply chain, reviewing ADR cadence, addressing cross-team silos, mentoring senior engineers across manufacturing and cloud teams, tracking quarterly cloud spend and BOM margin targets, reviewing lab safety checklists, coordinating Q3 intern project scopes, and clearing backlog items for workspace badge access, fleet spares staging, and customer QBR slide decks.
+  - slug: projects/wind-tunnel-test-rig
+    title: Wind Tunnel Test Rig
+    page_kind: project
+    expect_keep_intact: true
+    linked_notebook: Daily_Log_2026.note
+    summary: >-
+      Deep single-subject reference for the closed-loop subsonic wind tunnel test
+      rig, covering duct geometry, fan drive, pitot instrumentation, calibration
+      procedures, thermal limits, and preventive maintenance.
+    body_md: |-
+      ## Overview
+      The Northstar subsonic closed-loop wind tunnel test rig is a dedicated bench-scale aerodynamic fixture housed in Lab Bay 2. It provides repeatable, low-turbulence laminar airflow from 2 m/s to 32 m/s across a 600mm x 600mm octagonal test section for characterizing rotor efficiency, shroud drag, gimbal vibration, and gust-recovery stability without waiting for outdoor weather windows.
+
+      ## Structural Frame & Duct Geometry
+      - **Contraction Cone**: Fiberglass-laid 6.25:1 area contraction ratio (1500mm x 1500mm settling chamber tapering to 600mm x 600mm test section over 1.8m) with fifth-order Bell-Mehta wall curvature to prevent boundary-layer separation.
+      - **Flow Conditioning Stack**: Aluminum honeycomb straightener (6mm cell diameter, 60mm depth, L/D = 10) followed by three stainless-steel anti-turbulence mesh screens (24, 32, and 40 mesh, 62% open area) spaced 120mm apart to keep freestream turbulence intensity below 0.35% at 20 m/s.
+      - **Test Section**: Removable 1.2m acrylic viewing panels with recessed flush latches and EPDM perimeter gaskets; floor-mounted six-axis strut balance isolated on sorbothane vibration pads to decouple fan-motor harmonics.
+      - **Diffuser & Return Leg**: 7-degree total divergence angle into four mitered turning-vane corners (sheet-aluminum airfoil vanes spaced at 75mm pitch) returning to the axial fan nacelle.
+
+      ## Drive System & Airflow Control
+      - **Axial Fan**: 900mm 9-blade variable-pitch composite impeller driven by a 15kW three-phase synchronous motor via a variable-frequency drive (VFD) rated for continuous duty.
+      - **Speed Loop**: Closed-loop PID controller running on the Lab Bay 2 PLC at 50Hz, referencing differential static pressure across the contraction cone; settles to within +/-0.08 m/s of target setpoint in under 4 seconds.
+      - **Gust Generator**: Servo-actuated dual-louvre vane array upstream of the test section capable of injecting programmed sinusoidal or step gust profiles up to +12 m/s over 400ms rise time.
+      - **Acoustic Attenuation**: Perforated-steel acoustic liners backed with 50mm mineral wool along the return leg keep operator-station noise below 74 dBA at 25 m/s.
+
+      ## Instrumentation & Calibration Procedure
+      - **Primary Velocity Reference**: Dual-port Pitot-static probe mounted 150mm ahead of the strut centerline, plumbed to a temperature-compensated differential pressure transducer (+/-2500 Pa full scale, 0.1% FS accuracy).
+      - **Six-Axis Load Cell**: ATI-compatible strain-gauge balance measuring lift, drag, side force, roll, pitch, and yaw at 1kHz via synchronized 24-bit ADC channels over EtherCAT.
+      - **Ambient Compensation**: Barometric pressure, relative humidity, and dual RTD air-temperature probes inside the settling chamber compute live air density for Reynolds-number normalization.
+      - **Quarterly Calibration Routine**: Zero-offset tare with fan locked out and doors sealed; dead-weight calibration on lift/drag axes (0N to 80N in 10N steps, verifying linearity within 0.25%); traverse-grid velocity uniformity sweep across 25 points in the test section confirming <1.2% spatial deviation outside the 20mm wall boundary layer.
+
+      ## Operating Limits & Safety Interlocks
+      - **Thermal Ceiling**: Closed-loop recirculation heats tunnel air by ~1.5C per 10 minutes at 30 m/s; ceiling-mounted chilled-water heat exchanger in the settling chamber caps air temperature at 35C. Automatic VFD ramp-down triggers at 42C.
+      - **Interlocks**: Magnetic reed switches on both acrylic access panels, E-stop mushroom buttons at operator desk and diffuser door, and motor over-current relay hard-wired in series with the VFD safe-torque-off input.
+      - **Preventive Maintenance**: Inspect anti-turbulence screens monthly for dust loading; grease fan-shaft pillow-block bearings every 500 run hours; replace acrylic panel gaskets annually; log every calibration sheet in the Lab Bay 2 binder and backup raw EtherCAT CSV captures to NAS nightly.
+      - **Standard Test Protocol**: Before each sweep, run a 3-minute thermal stabilization pass at 15 m/s, record ambient barometric pressure and settling-chamber RTD baselines, execute ascending and descending velocity ramps (5, 10, 15, 20, 25, and 30 m/s with 20-second dwell per step) to quantify hysteresis, and archive the normalized thrust-drag polar alongside the fixture mounting torque sheet.
 notebooks:
   - file_name: Daily_Log_2026.note
     description: Running Bullet Journal daily log spanning July-October 2026 across 16 multi-day pages.
@@ -62,6 +98,7 @@ notebooks:
         text_content: |-
           07.09 THU
           • Kestrel IP54 spray re-test passed with silicone O-ring! Nadia signing off Rev C enclosure
+          • Wind Tunnel Test Rig Q3 quarterly calibration completed: lift/drag linearity verified at 0.18%, replaced worn EPDM gasket on right acrylic door
           • Priya flagged ClickHouse disk compaction spike during 02:00 UTC rollup job
             - Moving rollup to hourly materialized views to flatten I/O
           • Dentist appointment at 3:30pm
@@ -179,6 +216,7 @@ notebooks:
         text_content: |-
           09.25 FRI
           • Kestrel Drone cold-weather test (-5C chamber) w/ Nadia: 21700 pack endurance held at 34 minutes with pre-heat routine
+          • Wind Tunnel Test Rig logged 500 run hours — greased fan-shaft pillow-block bearings and verified gust generator step response at 380ms rise time
           • Owen completed dual-vendor audit — Baja Assembly officially promoted to co-primary SMT partner (50/50 split with Harbor Circuits starting Q1 2027)
           • Coffee machine descaled
 

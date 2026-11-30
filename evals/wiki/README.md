@@ -41,9 +41,11 @@ Large-scale 12-notebook, **70-page** multi-quarter corpus spanning Feb–Nov 202
 
 Stress-tests recovery from an over-broad "black-hole" umbrella page:
 
-- **Pre-seeded bloated umbrella (`initial_pages`)**: `topics/company-operations-and-engineering` (~4.5k+ chars of blended Jan–Jun 2026 chronological updates and 30 names, linked to `Daily_Log_2026.note`).
-- **Incoming corpus**: 16 pages of July–October daily bullet logs (`Daily_Log_2026.note`, 2 sequential 8-page windows) + `Q3_Ops_Review.note` (3 pages) + 5 Schedule tasks spanning 6 distinct recurring initiatives, recurring collaborators, and noisy one-off errands.
-- **Granularity & concentration metrics**: In addition to concept/fact recall, `report.md` and `report.json` track `max_body_chars`, `top_page_char_share`, `oversized_pages` (> 4,000 chars), `dedicated_concept_recall` (concepts owning a distinct page slug/title rather than buried inside a shared umbrella), `max_concepts_on_single_page`, and `seeded_umbrella_delta_chars` (whether the seeded umbrella shrank into a slim hub or kept growing).
+- **Pre-seeded pages (`initial_pages`)**:
+  - Bloated umbrella (`is_umbrella: true`): `topics/company-operations-and-engineering` (~5.3k chars of blended Nov 2025–Jun 2026 chronological updates and 30 names, linked to `Daily_Log_2026.note`).
+  - Cohesive negative control (`expect_keep_intact: true`): `projects/wind-tunnel-test-rig` (~4.3k chars, also `oversized: true`, documenting one deep single-subject engineering fixture) to verify the compiler does not over-fragment legitimately long single-subject pages.
+- **Incoming corpus**: 16 pages of July–October daily bullet logs (`Daily_Log_2026.note`, 2 sequential 8-page windows) + `Q3_Ops_Review.note` (3 pages) + 5 Schedule tasks spanning 6 distinct recurring initiatives, recurring collaborators, 2 updates to the intact control rig, and noisy one-off errands.
+- **Granularity & concentration metrics**: In addition to concept/fact recall, `report.md` and `report.json` track `max_body_chars`, `top_page_char_share`, `oversized_pages` (> 4,000 chars), `dedicated_concept_recall` (concepts owning a distinct page slug/title rather than buried inside a shared umbrella), `max_concepts_on_single_page`, `seeded_umbrella_delta_chars` (whether the seeded umbrella shrank into a slim hub or kept growing), and `intact_control_retained_ratio` (whether the cohesive oversized negative control stayed intact).
 
 ```bash
 uv run --no-sync python script/eval_wiki.py \
