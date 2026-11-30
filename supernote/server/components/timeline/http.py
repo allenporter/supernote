@@ -76,10 +76,7 @@ async def handle_timeline_days(request: web.Request) -> web.Response:
     user_id = request[REQUEST_USER_ID_KEY]
 
     timeline_service: TimelineService = request.app[TIMELINE_SERVICE_KEY]
-    include_summaries = request.app[COMPONENT_LOADER_KEY].get("summary") is not None
-    result_vo = await timeline_service.list_days(
-        user_id, req_dto, include_summaries=include_summaries
-    )
+    result_vo = await timeline_service.list_days(user_id, req_dto)
 
     return web.json_response(result_vo.to_dict())
 

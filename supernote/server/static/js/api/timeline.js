@@ -81,6 +81,5 @@ export async function fetchTimelineDays(options = {}) {
         count: Number(day.count || 0),
         createdCount: Number(day.createdCount || 0),
         editedCount: Number(day.editedCount || 0),
-        datedCount: Number(day.datedCount || 0),
     }));
 }

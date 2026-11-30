@@ -112,10 +112,8 @@ export default {
         function activityBadgeLabel(item) {
             const hasCreated = item.sources.includes('created');
             const hasEdited = item.sources.includes('edited');
-            const hasDated = item.sources.includes('dated');
             if (hasEdited && !hasCreated) return 'Edited';
             if (hasEdited && hasCreated) return 'Created · Edited';
-            if (hasDated && !hasCreated && !hasEdited) return 'Dated in notes';
             return null;
         }
 

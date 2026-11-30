@@ -85,7 +85,7 @@ class TimelinePageVO(DataClassJSONMixin):
     """Stable device `<PAGEID>` (empty string on legacy firmware)."""
 
     sources: list[str] = field(default_factory=list)
-    """Activity provenance labels for this page on `date` (`created`, `edited`, `dated`)."""
+    """Activity provenance labels for this page on `date` (`created`, `edited`)."""
 
     is_blank: bool = field(metadata=field_options(alias="isBlank"), default=False)
     has_five_star: bool = field(
@@ -124,7 +124,6 @@ class TimelineDayCountVO(DataClassJSONMixin):
     count: int
     created_count: int = field(metadata=field_options(alias="createdCount"), default=0)
     edited_count: int = field(metadata=field_options(alias="editedCount"), default=0)
-    dated_count: int = field(metadata=field_options(alias="datedCount"), default=0)
 
     class Config(BaseConfig):
         serialize_by_alias = True

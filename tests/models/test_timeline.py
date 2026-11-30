@@ -90,7 +90,6 @@ def test_timeline_vos_serialize_with_camel_case_aliases_and_string_ids() -> None
                 count=3,
                 created_count=2,
                 edited_count=1,
-                dated_count=1,
             )
         ]
     )
@@ -104,7 +103,6 @@ def test_timeline_vos_serialize_with_camel_case_aliases_and_string_ids() -> None
                 "count": 3,
                 "createdCount": 2,
                 "editedCount": 1,
-                "datedCount": 1,
             }
         ],
     }
