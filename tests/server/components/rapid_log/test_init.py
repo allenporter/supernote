@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from supernote.server.components.rapid_log import (
+    RAPID_LOG_SERVICE_KEY,
+    RapidLogService,
+)
 from supernote.server.core import Component, ServerCore
 from tests.server.components.conftest import LoadComponents
 
@@ -10,13 +14,14 @@ async def test_rapid_log_component_lifecycle(
     component_core: ServerCore,
     load_components: LoadComponents,
 ) -> None:
-    """Verify RapidLogComponent loads and supports idempotent start/stop."""
+    """Verify RapidLogComponent registers RapidLogService and supports idempotent start/stop."""
     loader = await load_components("rapid_log")
     component = loader.get("rapid_log")
     assert isinstance(component, Component)
     assert component.domain == "rapid_log"
     assert component.dependencies == ()
     assert component.platforms == ()
+    assert isinstance(component_core.app[RAPID_LOG_SERVICE_KEY], RapidLogService)
 
     await loader.async_stop_all(component_core)
     await loader.async_stop_all(component_core)

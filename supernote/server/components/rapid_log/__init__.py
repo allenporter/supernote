@@ -1,8 +1,8 @@
 """Bullet Journal Rapid Logging vertical component (`RapidLogComponent`).
 
-Owns structured Rapid Logging parsing (`parse_rapid_log`) and item-level
-structural diffing (`diff_rapid_log`, `diff_rapid_log_text`) across page
-transcript revisions.
+Owns structured Rapid Logging parsing (`parse_rapid_log`), item-level structural
+diffing (`diff_rapid_log`, `diff_rapid_log_text`), and durable diff persistence
+(`RapidLogService`) across page transcript revisions.
 """
 
 from __future__ import annotations
@@ -24,13 +24,16 @@ from .parser import (
     RapidLogTaskState,
     parse_rapid_log,
 )
+from .service import RAPID_LOG_SERVICE_KEY, RapidLogService
 
 __all__ = [
+    "RAPID_LOG_SERVICE_KEY",
     "RapidLogChangeType",
     "RapidLogComponent",
     "RapidLogDiff",
     "RapidLogItem",
     "RapidLogKind",
+    "RapidLogService",
     "RapidLogTaskState",
     "diff_rapid_log",
     "diff_rapid_log_text",
@@ -46,13 +49,17 @@ class RapidLogComponent:
     platforms: tuple[str, ...] = ()
 
     async def async_setup(self, core: ServerCore, config: Mapping[str, Any]) -> None:
-        """Initialize the Rapid Logging component."""
-        _ = (core, config)
+        """Instantiate `RapidLogService` and expose it via `RAPID_LOG_SERVICE_KEY`."""
+        _ = config
+        core.app[RAPID_LOG_SERVICE_KEY] = RapidLogService(
+            session_manager=core.session_manager,
+            event_bus=core.event_bus,
+        )
 
     async def async_start(self, core: ServerCore) -> None:
-        """Start background consumers for the Rapid Logging component."""
+        """No-op; `RapidLogService` subscribes inline to domain events in `async_setup`."""
         _ = core
 
     async def async_stop(self, core: ServerCore) -> None:
-        """Stop background consumers for the Rapid Logging component."""
+        """No-op; `RapidLogService` holds no background tasks."""
         _ = core

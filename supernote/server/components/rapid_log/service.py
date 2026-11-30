@@ -1,0 +1,228 @@
+"""Persistence and event-driven indexing service for Rapid Logging diffs (`f_rapid_log_diff`)."""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Sequence
+from typing import Any, cast
+
+from aiohttp import web
+from sqlalchemy import CursorResult, delete, select
+
+from supernote.server.db.models.rapid_log import RapidLogDiffDO
+from supernote.server.db.session import DatabaseSessionManager
+from supernote.server.events import (
+    Event,
+    LocalEventBus,
+    NotePagesDeltaEvent,
+    NotePageTranscribedEvent,
+    VfsItemPurgedEvent,
+)
+from supernote.server.exceptions import InvalidInputError
+
+from .diff import RapidLogChangeType, RapidLogDiff, diff_rapid_log_text
+from .parser import RapidLogKind
+
+__all__ = [
+    "RAPID_LOG_SERVICE_KEY",
+    "RapidLogService",
+]
+
+_MAX_LIMIT = 500
+
+
+def _diff_to_row(
+    *,
+    user_id: int,
+    file_id: int,
+    page_id: str,
+    page_index: int,
+    timestamp_ms: int,
+    diff: RapidLogDiff,
+) -> RapidLogDiffDO:
+    """Convert a domain `RapidLogDiff` into an ORM `RapidLogDiffDO` row."""
+    primary = diff.after if diff.after is not None else diff.before
+    assert primary is not None
+    before = diff.before
+    after = diff.after
+    previous_text = (
+        before.text
+        if before is not None and after is not None and before.text != after.text
+        else None
+    )
+    return RapidLogDiffDO(
+        user_id=user_id,
+        timestamp_ms=timestamp_ms,
+        file_id=file_id,
+        page_id=page_id,
+        page_index=page_index,
+        change_type=diff.change_type.value,
+        kind=primary.kind.value,
+        text=primary.text,
+        previous_text=previous_text,
+        parent_text=diff.parent_text,
+        before_state=before.task_state.value
+        if before is not None and before.task_state is not None
+        else None,
+        after_state=after.task_state.value
+        if after is not None and after.task_state is not None
+        else None,
+        before_starred=before.is_starred if before is not None else False,
+        after_starred=after.is_starred if after is not None else False,
+        before_cancelled=before.is_cancelled if before is not None else False,
+        after_cancelled=after.is_cancelled if after is not None else False,
+        line_number=primary.line_number,
+    )
+
+
+class RapidLogService:
+    """Records and queries per-user Rapid Logging diffs across notebook page revisions."""
+
+    def __init__(
+        self,
+        session_manager: DatabaseSessionManager,
+        event_bus: LocalEventBus | None = None,
+    ) -> None:
+        self._session_manager = session_manager
+        self._event_bus = event_bus
+        if self._event_bus is not None:
+            self._event_bus.subscribe(
+                NotePageTranscribedEvent,
+                self._on_page_transcribed,
+                inline=True,
+            )
+            self._event_bus.subscribe(
+                NotePagesDeltaEvent,
+                self._on_pages_delta,
+                inline=True,
+            )
+            self._event_bus.subscribe(
+                VfsItemPurgedEvent,
+                self._on_vfs_purged,
+                inline=True,
+            )
+
+    async def _on_page_transcribed(self, event: Event) -> None:
+        if not isinstance(event, NotePageTranscribedEvent):
+            return
+        await self.record_page_diff(
+            user_id=event.user_id,
+            file_id=event.file_id,
+            page_id=event.page_id,
+            page_index=event.page_index,
+            previous_text=event.previous_text,
+            current_text=event.text_content,
+        )
+
+    async def _on_pages_delta(self, event: Event) -> None:
+        if not isinstance(event, NotePagesDeltaEvent) or not event.deleted_page_texts:
+            return
+        timestamp_ms = int(time.time() * 1000)
+        for page_id, last_text in event.deleted_page_texts.items():
+            await self.record_page_diff(
+                user_id=event.user_id,
+                file_id=event.file_id,
+                page_id=page_id,
+                page_index=0,
+                previous_text=last_text,
+                current_text="",
+                timestamp_ms=timestamp_ms,
+            )
+
+    async def _on_vfs_purged(self, event: Event) -> None:
+        if not isinstance(event, VfsItemPurgedEvent) or event.is_folder:
+            return
+        await self.delete_file_diffs(event.user_id, event.item_id)
+
+    async def record_page_diff(
+        self,
+        *,
+        user_id: int,
+        file_id: int,
+        page_id: str,
+        page_index: int,
+        previous_text: str | None,
+        current_text: str | None,
+        timestamp_ms: int | None = None,
+    ) -> list[RapidLogDiffDO]:
+        """Diff two page transcripts and persist any Rapid Log item changes."""
+        diffs = diff_rapid_log_text(previous_text, current_text)
+        if not diffs:
+            return []
+
+        ts = timestamp_ms if timestamp_ms is not None else int(time.time() * 1000)
+        rows = [
+            _diff_to_row(
+                user_id=user_id,
+                file_id=file_id,
+                page_id=page_id,
+                page_index=page_index,
+                timestamp_ms=ts,
+                diff=diff,
+            )
+            for diff in diffs
+        ]
+        async with self._session_manager.session() as session:
+            session.add_all(rows)
+            await session.commit()
+        return rows
+
+    async def list_diffs(
+        self,
+        user_id: int,
+        *,
+        start_ms: int | None = None,
+        end_ms: int | None = None,
+        file_id: int | None = None,
+        kind: RapidLogKind | None = None,
+        change_types: Sequence[RapidLogChangeType] | None = None,
+        limit: int = 200,
+        descending: bool = True,
+    ) -> list[RapidLogDiffDO]:
+        """Return user-scoped Rapid Log diffs filtered by time range, file, kind, or change type."""
+        if not (1 <= limit <= _MAX_LIMIT):
+            raise InvalidInputError(f"limit must be between 1 and {_MAX_LIMIT}")
+
+        stmt = select(RapidLogDiffDO).where(RapidLogDiffDO.user_id == user_id)
+        if start_ms is not None:
+            stmt = stmt.where(RapidLogDiffDO.timestamp_ms >= start_ms)
+        if end_ms is not None:
+            stmt = stmt.where(RapidLogDiffDO.timestamp_ms < end_ms)
+        if file_id is not None:
+            stmt = stmt.where(RapidLogDiffDO.file_id == file_id)
+        if kind is not None:
+            stmt = stmt.where(RapidLogDiffDO.kind == kind.value)
+        if change_types:
+            stmt = stmt.where(
+                RapidLogDiffDO.change_type.in_([ct.value for ct in change_types])
+            )
+
+        if descending:
+            stmt = stmt.order_by(
+                RapidLogDiffDO.timestamp_ms.desc(), RapidLogDiffDO.id.desc()
+            )
+        else:
+            stmt = stmt.order_by(
+                RapidLogDiffDO.timestamp_ms.asc(), RapidLogDiffDO.id.asc()
+            )
+        stmt = stmt.limit(limit)
+
+        async with self._session_manager.session() as session:
+            result = await session.execute(stmt)
+            return list(result.scalars().all())
+
+    async def delete_file_diffs(self, user_id: int, file_id: int) -> int:
+        """Delete all recorded Rapid Log diffs for `(user_id, file_id)`."""
+        async with self._session_manager.session() as session:
+            result = await session.execute(
+                delete(RapidLogDiffDO).where(
+                    RapidLogDiffDO.user_id == user_id,
+                    RapidLogDiffDO.file_id == file_id,
+                )
+            )
+            await session.commit()
+            cursor = cast(CursorResult[Any], result)
+            return int(cursor.rowcount or 0)
+
+
+RAPID_LOG_SERVICE_KEY = web.AppKey("rapid_log_service", RapidLogService)
