@@ -624,16 +624,8 @@ class LocalEventBus:
         published by those handlers, allowing callers (e.g. graceful shutdown or
         tests) to synchronize deterministically without sleeping.
         """
-        while self._background_tasks:
-            tasks = tuple(self._background_tasks)
-            pending: list[asyncio.Task[None]] = []
-            for task in tasks:
-                if task.done():
-                    self._background_tasks.discard(task)
-                else:
-                    pending.append(task)
-            if pending:
-                await asyncio.gather(*pending, return_exceptions=True)
+        while pending := [t for t in self._background_tasks if not t.done()]:
+            await asyncio.gather(*pending, return_exceptions=True)
 
     async def _safe_execute(self, handler: EventHandler, event: Event) -> None:
         """Execute handler and log exceptions."""
