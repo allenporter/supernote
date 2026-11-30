@@ -122,16 +122,12 @@ async def clear_reprocess_targets(
         else:
             targets.append((fid, uid, fname))
 
-    if not targets:
-        return []
-
     async with session_manager.session() as session:
         stmt = stmt.where(SystemTaskDO.entity_type == TaskEntityType.FILE.value)
         if file_id is not None:
-            stmt = stmt.where(
-                SystemTaskDO.entity_id == file_id,
-                SystemTaskDO.user_id == targets[0][1],
-            )
+            stmt = stmt.where(SystemTaskDO.entity_id == file_id)
+            if targets:
+                stmt = stmt.where(SystemTaskDO.user_id == targets[0][1])
         await session.execute(stmt)
         await session.commit()
 

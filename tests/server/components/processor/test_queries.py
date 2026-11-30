@@ -474,7 +474,7 @@ async def test_clear_reprocess_targets_single_file_and_missing_target(
         )
         await session.commit()
 
-    # Missing/inactive file_id must not delete any checkpoints.
+    # Orphan file_id clears the checkpoint without returning a re-enqueue target.
     assert (
         await clear_reprocess_targets(
             session_manager, file_service, graph, "ocr", file_id=851
@@ -482,7 +482,7 @@ async def test_clear_reprocess_targets_single_file_and_missing_target(
         == []
     )
     async with session_manager.session() as session:
-        preserved = (
+        orphan_remaining = (
             (
                 await session.execute(
                     select(SystemTaskDO).where(SystemTaskDO.entity_id == 851)
@@ -491,7 +491,7 @@ async def test_clear_reprocess_targets_single_file_and_missing_target(
             .scalars()
             .all()
         )
-    assert len(preserved) == 1
+    assert orphan_remaining == []
 
     # Single allowed image with cascade=False clears only PNG_CONVERSION.
     targets = await clear_reprocess_targets(
