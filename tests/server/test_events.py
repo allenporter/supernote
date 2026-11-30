@@ -268,6 +268,28 @@ async def test_local_event_bus_inline_subscribers_execute_in_order() -> None:
     assert order == ["inline_1:7", "inline_2:7", "bg:7"]
 
 
+async def test_local_event_bus_wait_idle_does_not_spin_on_finished_tasks() -> None:
+    """Verify wait_idle() exits cleanly when a background task finishes before its done callback runs."""
+    bus = LocalEventBus()
+    handled: list[int] = []
+
+    async def fast_background_handler(ev: NoteUpdatedEvent) -> None:
+        handled.append(ev.file_id)
+
+    async def yielding_inline_handler(ev: NoteUpdatedEvent) -> None:
+        # Yielding once lets fast_background_handler finish while its
+        # done-callback (`_background_tasks.discard`) is still queued behind
+        # this coroutine's resume in the event loop ready queue.
+        await asyncio.sleep(0)
+
+    bus.subscribe(NoteUpdatedEvent, fast_background_handler, inline=False)
+    bus.subscribe(NoteUpdatedEvent, yielding_inline_handler, inline=True)
+
+    await bus.publish(NoteUpdatedEvent(file_id=1, user_id=1, file_path="a.note"))
+    await bus.wait_idle()
+    assert handled == [1]
+
+
 def test_note_pages_delta_event_payload_includes_deleted_page_texts() -> None:
     """Verify NotePagesDeltaEvent serializes deleted_page_texts in to_payload()."""
     delta_ev = NotePagesDeltaEvent(
