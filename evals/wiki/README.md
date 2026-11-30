@@ -37,6 +37,22 @@ uv run --no-sync python script/eval_wiki.py \
 
 Large-scale 12-notebook, **70-page** multi-quarter corpus spanning Feb–Nov 2026: 6 undated deep project notebooks whose later specs supersede earlier ones (`FieldNote_Initial_Spec.note` -> `FieldNote_Midyear_Pivot.note` -> `FieldNote_Launch_Notes.note`, `Home_Energy_Upgrade.note`, `Backyard_Workshop.note`, `Trail_Ultra_Prep.note`), 3 weekly/monthly/quarterly reflection notebooks, 2 recurring topic notebooks (`Reading_Log_2026.note`, `Robotics_Club_2026.note`), and a 32-page running `Daily_Log.note` (4 sequential 8-page windows). Evaluates backfill ordering, chunking, and cross-notebook decision evolution under realistic vault pressure.
 
+## Broad-Category Split Dataset (`broad_category_split_dataset.yaml`)
+
+Stress-tests recovery from an over-broad "black-hole" umbrella page:
+
+- **Pre-seeded bloated umbrella (`initial_pages`)**: `topics/company-operations-and-engineering` (~4.5k+ chars of blended Jan–Jun 2026 chronological updates and 30 names, linked to `Daily_Log_2026.note`).
+- **Incoming corpus**: 16 pages of July–October daily bullet logs (`Daily_Log_2026.note`, 2 sequential 8-page windows) + `Q3_Ops_Review.note` (3 pages) + 5 Schedule tasks spanning 6 distinct recurring initiatives, recurring collaborators, and noisy one-off errands.
+- **Granularity & concentration metrics**: In addition to concept/fact recall, `report.md` and `report.json` track `max_body_chars`, `top_page_char_share`, `oversized_pages` (> 4,000 chars), `dedicated_concept_recall` (concepts owning a distinct page slug/title rather than buried inside a shared umbrella), `max_concepts_on_single_page`, and `seeded_umbrella_delta_chars` (whether the seeded umbrella shrank into a slim hub or kept growing).
+
+```bash
+uv run --no-sync python script/eval_wiki.py \
+  --dataset evals/wiki/broad_category_split_dataset.yaml \
+  --target gemini:gemini-3.5-flash-lite \
+  --max-files-per-batch 1 \
+  --export-dir /tmp/wiki_eval_broad_split
+```
+
 ## Running the Eval
 
 ```bash

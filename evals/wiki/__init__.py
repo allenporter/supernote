@@ -1,11 +1,13 @@
 """Repeatable evaluation dataset and harness for the LLM Wiki backfill compiler."""
 
 from .harness import (
+    OVERSIZED_PAGE_CHARS,
     DeterministicFakeWikiModel,
     WikiEvalBatchTrace,
     WikiEvalConceptExpectation,
     WikiEvalDataset,
     WikiEvalFactExpectation,
+    WikiEvalInitialPage,
     WikiEvalMetrics,
     WikiEvalNotebook,
     WikiEvalPage,
@@ -19,11 +21,13 @@ from .harness import (
 )
 
 __all__ = [
+    "OVERSIZED_PAGE_CHARS",
     "DeterministicFakeWikiModel",
     "WikiEvalBatchTrace",
     "WikiEvalConceptExpectation",
     "WikiEvalDataset",
     "WikiEvalFactExpectation",
+    "WikiEvalInitialPage",
     "WikiEvalMetrics",
     "WikiEvalNotebook",
     "WikiEvalPage",

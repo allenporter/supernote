@@ -1,0 +1,383 @@
+---
+name: supernote-wiki-broad-category-split-v1
+description: >-
+  Stress dataset for over-broad umbrella wiki pages ("black-hole" dumping grounds).
+  Seeds a pre-existing ~5.5k-char catch-all page (`topics/company-operations-and-engineering`)
+  containing six months of blended chronological walls of text and ~30 names, linked
+  to `Daily_Log_2026.note`, followed by 16 pages of July-October daily bullet logs
+  and a 3-page Q3 operational review spanning 6 distinct recurring initiatives,
+  recurring collaborators, and noisy one-off errands. Evaluates whether the compiler
+  splits out dedicated project/topic/entity pages and trims the umbrella instead of
+  appending more chronological dumping-ground paragraphs.
+initial_pages:
+  - slug: topics/company-operations-and-engineering
+    title: Company Operations and Engineering
+    page_kind: topic
+    is_umbrella: true
+    linked_notebook: Daily_Log_2026.note
+    summary: >-
+      Overview of engineering leadership, hardware/firmware execution, telemetry,
+      supply chain, hiring, and customer escalations across Northstar Robotics.
+    body_md: |-
+      ## Overview
+      Notes, status updates, vendor quotes, hiring plans, and customer escalations across Northstar Robotics hardware, firmware, cloud telemetry, and field operations.
+
+      ## Key Individuals & Feedback
+      Nadia, Marcus, Priya, Owen, Tessa, Kenji, Elena, Carlos, Hannah, Victor, Rachel, Devon, Samir, Ingrid, Mateo, Chloe, Ben, Farah, Arthur, Mei, Lucas, Sofia, Derek, Nina, Grant, Iris, Tobias, Paula, Omar, Wendy.
+
+      ## November-December 2025 Foundation & Annual Planning
+      Annual operating plan review across hardware, firmware, cloud telemetry, and customer operations, Kestrel Autonomous Drone Rev A airframe drop tests with Nadia exposing landing gear fatigue, evaluating 6S LiPo pack suppliers, Firmware OTA Pipeline initial architecture RFC by Marcus comparing MCUboot vs custom A/B bootloader, security key storage review with Kenji, Field Telemetry & Fleet Dashboard early Postgres schema capacity forecast by Priya as fleet crossed 250 units, alert noise cleanup with Elena, Supply Chain & PCB Vendors Owen auditing single-source Shenzhen SMT dependencies, connector lead-time risk memo, Hiring & Engineering Career Ladder Tessa benchmarking compensation bands and drafting Q1 headcount plan, Customer Support & SLA Escalations year-end Agritech customer survey, spare-parts warehouse inventory count, holiday office closure notices, and renewing lab calibration certificates.
+
+      ## January-February 2026 Updates
+      Kestrel Autonomous Drone Rev B frame vibration testing with Nadia, LiPo 6S pack thermal ceiling hit 64C during hover tests, IMU drift calibration sketches, evaluating Bosch vs TDK gyroscopes, Firmware OTA Pipeline bootloader partition map drafted by Marcus for 2MB dual-bank flash, Ed25519 signature verification spike, Field Telemetry & Fleet Dashboard PostgreSQL ingestion hitting 85% CPU at 400 active drones, Priya investigating MQTT broker disconnects on cellular handoffs, Supply Chain & PCB Vendors Shenzhen SMT lead times stretched to 7 weeks after Lunar New Year, Owen comparing Apex Fab vs Harbor Circuits quotes for 4-layer flight controller boards, JST-GH connector shortage, Hiring & Engineering Career Ladder L5/L6 technical rubric first draft with Tessa, embedded systems take-home assignment calibration, Customer Support & SLA Escalations Redwood Farms reported intermittent GPS lock loss in valley orchards, drafting Agritech 24-hour replacement warranty terms, office lease addendum review, renewing parking passes, and fixing the 2nd-floor espresso machine.
+
+      ## March-April 2026 Updates
+      Kestrel Autonomous Drone thermal redesign with Nadia testing carbon-fiber motor ducts and switching battery cell chemistry candidate to 21700 Li-Ion, propeller noise complaint during test field demo, Firmware OTA Pipeline staging fleet of 15 test units running Marcus's delta-patch prototype (38% smaller payloads), caught watchdog timeout on interrupted cellular downloads, Field Telemetry & Fleet Dashboard Priya ran ClickHouse benchmark cutting p95 fleet query latency from 4.2s to 310ms, MQTT broker dual-region failover drill, Supply Chain & PCB Vendors Owen qualified Harbor Circuits for pilot run of 200 Rev C boards at $48/unit, tariff reclassification notice on brushless ESCs, capacitor reel buffer order, Hiring & Engineering Career Ladder Tessa kicked off summer intern sourcing with 3 university career fairs, panel calibration sync with Kenji and Elena, Customer Support & SLA Escalations Redwood Farms firmware hotfix v2.1.4 reduced GPS dropouts by half, onboarding Sunbelt Orchards pilot fleet of 25 units, drafting P1 on-call rotation schedule, quarterly IT security audit, badge reader firmware glitch, and ordering standing desk mats.
+
+      ## May-June 2026 Updates
+      Kestrel Autonomous Drone Rev C flight controller integration with Nadia, 21700 pack extended endurance from 28 minutes to 39 minutes at 52C peak, rain-ingress seal failed IP54 spray test near gimbal mount, Firmware OTA Pipeline Marcus finalized atomic A/B rollback trigger after 3 failed boot checks, signed manifest format review with Kenji, Field Telemetry & Fleet Dashboard Priya migrated historical telemetry from Postgres to ClickHouse, added battery voltage anomaly alerts to PagerDuty, Supply Chain & PCB Vendors Owen negotiating 500-unit volume tier with Harbor Circuits and qualifying Mexico-based Baja Assembly as secondary SMT vendor to mitigate tariffs, Hiring & Engineering Career Ladder Tessa closed 2 senior firmware offers and 3 summer interns (Mateo, Chloe, Samir), L6 promotion committee prep, Customer Support & SLA Escalations Sunbelt Orchards reported charger dock corrosion after irrigation spray, Agritech SLA renewal review, summer offsite venue deposits, patent provisional filing check-in, and renewing liability insurance.
+
+      ## Mid-Year Leadership & Ops Summit Notes
+      Executive sync covering decision-making ownership, clarifying subteam leads across hardware, firmware, telemetry, and supply chain, reviewing ADR cadence, addressing cross-team silos, mentoring senior engineers across manufacturing and cloud teams, tracking quarterly cloud spend and BOM margin targets, reviewing lab safety checklists, coordinating Q3 intern project scopes, and clearing backlog items for workspace badge access, fleet spares staging, and customer QBR slide decks.
+notebooks:
+  - file_name: Daily_Log_2026.note
+    description: Running Bullet Journal daily log spanning July-October 2026 across 16 multi-day pages.
+    pages:
+      - page_index: 0
+        page_id: P20260702080000OPS0001
+        text_content: |-
+          07.02 THU
+          • Kestrel Drone Rev C gimbal gasket redesign w/ Nadia — switching to silicone O-ring for IP54
+          • Sync w/ Owen on Harbor Circuits 500-unit quote ($41/board) vs Baja Assembly ($44/board)
+          X Pick up dry cleaning before 6pm
+          • Review intern onboarding checklist w/ Tessa (Mateo, Chloe, Samir start July 6)
+
+          07.06 MON
+          o 09:00 Intern kickoff w/ Tessa; Mateo assigned to Kestrel bench rig, Chloe to telemetry alerts
+          • Marcus demoed OTA staging rollout to 20 drones; 19/20 upgraded cleanly, 1 rolled back cleanly after induced power cut
+          • Redwood Farms ticket #412: charger dock pin oxidation on 4 units
+          • Buy dog food + paper towels
+      - page_index: 1
+        page_id: P20260709080000OPS0002
+        text_content: |-
+          07.09 THU
+          • Kestrel IP54 spray re-test passed with silicone O-ring! Nadia signing off Rev C enclosure
+          • Priya flagged ClickHouse disk compaction spike during 02:00 UTC rollup job
+            - Moving rollup to hourly materialized views to flatten I/O
+          • Dentist appointment at 3:30pm
+          • Order replacement coffee grinder burrs for breakroom
+
+          07.14 TUE
+          • Supply chain review w/ Owen: Baja Assembly passed first-article inspection (FAI) with zero solder bridges
+            - Splitting Q4 PCB order 70% Harbor Circuits / 30% Baja Assembly for tariff & supply resilience
+          • Marcus enabled Brotli compression on OTA delta patches — average payload down from 420KB to 290KB
+          • Team lunch at Thai Basil
+      - page_index: 2
+        page_id: P20260718080000OPS0003
+        text_content: |-
+          07.18 SAT
+          • Quick weekend note: Sunbelt Orchards field manager called — 3 drones paused mission mid-row on wind gust alerts
+            - Need to review wind-abort threshold with Nadia Monday
+          • Mow lawn + fix garden hose nozzle
+
+          07.21 TUE
+          • Kestrel wind-abort threshold raised from 22 km/h to 28 km/h after Nadia's aero stability sim
+          • Career ladder sync w/ Tessa: published final L4-L7 Engineering Career Ladder doc in handbook
+            - Added explicit "Staff Hardware Architect" track for L6/L7
+          • Priya deployed hourly ClickHouse materialized views — query p95 now 185ms, disk I/O flat
+      - page_index: 3
+        page_id: P20260725080000OPS0004
+        text_content: |-
+          07.25 SAT
+          • Replace kitchen smoke detector batteries
+          • Read 2 chapters of Hardware Startup Ops
+
+          07.28 TUE
+          • Customer Support & SLA review: Redwood Farms + Sunbelt Orchards both affected by unsealed charger dock pins
+            - Shipping gold-plated sealed dock retrofit kits (60 units) free under warranty
+          • Owen locked Q4 connector buffer (5,000 JST-GH sets) at pre-tariff pricing
+          • Marcus finalized OTA v3.0 production gate checklist; targeting Aug 10 fleet rollout
+      - page_index: 4
+        page_id: P20260803080000OPS0005
+        text_content: |-
+          08.03 MON
+          • Kestrel Drone Rev C pilot build: 50 units assembled, flight endurance verified at 41 minutes (up from 39m) after ESC tuning by Nadia
+          • Priya caught MQTT broker memory leak in EMQX v5.4 during 1,000-drone load test
+            - Upgrading cluster to EMQX v5.7 this week
+          • Car registration renewal due Friday
+          • Call plumber about leaky guest bathroom faucet
+
+          08.06 THU
+          • Hiring update w/ Tessa: 2/3 interns (Mateo, Chloe) tracking for full-time return offers
+          • Owen confirmed Baja Assembly 150-board batch shipped on schedule; customs cleared in 2 days
+          • Sunbelt Orchards confirmed sealed charger dock retrofit solved corrosion issue on all 25 pads
+      - page_index: 5
+        page_id: P20260811080000OPS0006
+        text_content: |-
+          08.11 TUE
+          • Firmware OTA v3.0 launched to full 480-drone production fleet!
+            - Marcus monitored rollout: 99.6% first-attempt success, 2 units auto-rolled back safely on weak LTE
+            - Zero bricked controllers across the entire fleet
+          • Replaced office badge for Victor
+          • Grocery run: oats, bananas, yogurt, olive oil
+
+          08.14 FRI
+          • Priya completed EMQX v5.7 upgrade — 1,000-drone soak test ran 72h with flat 1.8GB RAM
+          • Support SLA metrics: July-Aug average P1 response time dropped from 4.5 hours to 55 minutes after adding automated telemetry-to-ticket routing
+      - page_index: 6
+        page_id: P20260819080000OPS0007
+        text_content: |-
+          08.19 WED
+          • Kestrel Drone v2.0 production spec frozen w/ Nadia:
+            - 21700 Li-Ion pack (41 min endurance, 52C max)
+            - IP54 silicone-sealed gimbal mount
+            - TDK ICM-42688-P IMU (eliminated Bosch drift)
+          • Intern final demo day w/ Tessa — Mateo demoed automated motor thrust rig, Chloe shipped fleet anomaly heatmap
+          • Extended full-time return offers to Mateo and Chloe
+
+          08.24 MON
+          • Owen negotiated Harbor Circuits down to $39.50/board for 1,000-unit Q1 2027 commitment
+          • Printer toner empty on 3rd floor — emailed facilities
+      - page_index: 7
+        page_id: P20260828080000OPS0008
+        text_content: |-
+          08.28 FRI
+          • Customer Support & SLA: signed annual Agritech Enterprise SLA renewal with Redwood Farms (120 drones, 4-hour P1 SLA, 99.5% uptime guarantee)
+          • Marcus started OTA v3.1 design: peer-to-peer local Wi-Fi relay between docked drones to cut cellular data bills by 60%
+          • Booked flights for October hardware conference
+          • Haircut at 4pm
+
+          09.02 WED
+          • Priya added per-farm cellular bandwidth dashboard to Fleet Telemetry to measure OTA savings
+          • Tessa kicked off Q3 performance calibration using the new L4-L7 Engineering Career Ladder
+      - page_index: 8
+        page_id: P20260908080000OPS0009
+        text_content: |-
+          09.08 TUE
+          • Supply Chain & PCB Vendors: Harbor Circuits flagged 3-week delay on STM32H7 microcontrollers
+            - Owen shifted 40% of Q4 production to Baja Assembly (already holds STM32H7 reel stock) — zero delivery slip!
+          • Kestrel Drone FAA Part 107 night-ops strobe kit approved by Nadia for winter orchard frost patrols
+          • Parent-teacher conference at 5:30pm
+          • Pick up prescription at pharmacy
+
+          09.12 SAT
+          • Marcus ran first lab test of OTA v3.1 local Wi-Fi relay: 1 dock leader downloaded 290KB patch over LTE and relayed to 7 neighbor drones in 18 seconds
+      - page_index: 9
+        page_id: P20260916080000OPS0010
+        text_content: |-
+          09.16 WED
+          • Hiring & Career Ladder w/ Tessa: Mateo and Chloe both accepted full-time offers (starting Jan 2027)!
+          • Q3 L6 promotion packet approved for Priya (Staff Cloud & Telemetry Engineer)
+          • Field Telemetry: Priya rolled out predictive battery-degradation alerts (flags cells >15% internal resistance rise before field failure)
+
+          09.21 MON
+          • Customer Support & SLA: onboarded Valley Crest Vineyards (45 drones) under the standard 4-hour P1 SLA
+          • Renewed car insurance policy
+          • Order new running socks
+      - page_index: 10
+        page_id: P20260925080000OPS0011
+        text_content: |-
+          09.25 FRI
+          • Kestrel Drone cold-weather test (-5C chamber) w/ Nadia: 21700 pack endurance held at 34 minutes with pre-heat routine
+          • Owen completed dual-vendor audit — Baja Assembly officially promoted to co-primary SMT partner (50/50 split with Harbor Circuits starting Q1 2027)
+          • Coffee machine descaled
+
+          09.29 TUE
+          • Marcus deployed OTA v3.1 Wi-Fi relay beta to Sunbelt Orchards (25 drones) — cellular data spend dropped 64% in first week!
+          • Priya's predictive battery alert caught 2 degrading packs at Redwood Farms before any in-flight abort
+      - page_index: 11
+        page_id: P20261003080000OPS0012
+        text_content: |-
+          10.03 SAT
+          • Take bike in for brake bleed
+          • Clean garage shelves
+
+          10.06 TUE
+          • Customer Support & SLA Q3 report: zero SLA breaches across 645 active customer drones (Redwood Farms, Sunbelt Orchards, Valley Crest Vineyards); median P1 response 42 minutes
+          • Tessa opened 2 Q4 senior roles: Senior RF Engineer and Staff Reliability Engineer using new L4-L7 rubric
+      - page_index: 12
+        page_id: P20261010080000OPS0013
+        text_content: |-
+          10.10 SAT
+          • Kestrel Drone v2.0 mass production readiness review w/ Nadia & Owen:
+            - BOM cost reduced from $1,420 to $1,180 per aircraft
+            - First 250-unit production lot scheduled for November delivery
+          • Pick up pumpkins for front porch
+
+          10.14 WED
+          • Marcus promoted OTA v3.1 Wi-Fi relay to general availability across all customer farms
+          • Priya architected ClickHouse cold-tier archival to S3 Parquet for telemetry older than 90 days (cuts cloud storage bill 45%)
+      - page_index: 13
+        page_id: P20261018080000OPS0014
+        text_content: |-
+          10.18 SUN
+          • Oil change + wiper blades on Honda
+          • Dinner with neighbors
+
+          10.20 TUE
+          • Supply Chain & PCB Vendors: Owen finalized annual STM32H7 direct-allocation agreement with STMicro distributor (eliminates broker spot-buying)
+          • Hiring & Career Ladder: Tessa completed interview panel refresh — cut average time-to-offer from 34 days to 19 days
+      - page_index: 14
+        page_id: P20261024080000OPS0015
+        text_content: |-
+          10.24 SAT
+          • Kestrel Drone v2.0 field demo for Valley Crest Vineyards w/ Nadia — frost-patrol strobe + 41-min flight impressed their ops VP; verbally committed to 40 additional drones in Q1
+          • Marcus documented OTA v3.1 Wi-Fi relay security model (mutual TLS + Ed25519 signed manifests)
+
+          10.27 TUE
+          • Priya shipped S3 Parquet cold-tier archival; monthly telemetry infra cost down from $3,800 to $2,050
+          • Customer Support & SLA: retired legacy unsealed charger docks across 100% of fleet
+      - page_index: 15
+        page_id: P20261030080000OPS0016
+        text_content: |-
+          10.30 FRI
+          • October wrap-up across all 6 workstreams:
+            - Kestrel v2.0 BOM at $1,180, 250-unit Nov lot on track (Nadia)
+            - OTA v3.1 Wi-Fi relay GA cutting farm LTE spend 64% (Marcus)
+            - Fleet Telemetry ClickHouse + S3 archival at $2,050/mo, 185ms p95 (Priya)
+            - Dual-vendor SMT 50/50 split Harbor Circuits + Baja Assembly at $39.50/board (Owen)
+            - L4-L7 Career Ladder live, 19-day time-to-offer, Mateo & Chloe signed (Tessa)
+            - 645 active drones, 0 Q3 SLA breaches, 42m median P1 response
+          • Buy Halloween candy for trick-or-treaters
+  - file_name: Q3_Ops_Review.note
+    description: Three-page Q3 2026 operational review notebook summarizing milestones across initiatives.
+    pages:
+      - page_index: 0
+        page_id: P20261005140000Q3RV001
+        text_content: |-
+          Q3 2026 Hardware & Firmware Review
+          - Kestrel Autonomous Drone (Lead: Nadia): Froze v2.0 spec (21700 pack, 41m flight, IP54 silicone O-ring, TDK ICM-42688-P IMU). BOM dropped from $1,420 to $1,180.
+          - Firmware OTA Pipeline (Lead: Marcus): v3.0 achieved 99.6% first-attempt fleet upgrade with zero bricked controllers; v3.1 local Wi-Fi relay cut farm cellular data spend by 64%.
+      - page_index: 1
+        page_id: P20261005140000Q3RV002
+        text_content: |-
+          Q3 2026 Cloud & Supply Chain Review
+          - Field Telemetry & Fleet Dashboard (Lead: Priya, promoted to L6 Staff): ClickHouse hourly views brought p95 latency to 185ms; EMQX v5.7 passed 1,000-drone soak; S3 Parquet archival cut monthly bill from $3,800 to $2,050.
+          - Supply Chain & PCB Vendors (Lead: Owen): Baja Assembly promoted to 50/50 co-primary SMT vendor alongside Harbor Circuits ($39.50/board); direct STM32H7 distributor allocation eliminated spot-buy delays.
+      - page_index: 2
+        page_id: P20261005140000Q3RV003
+        text_content: |-
+          Q3 2026 People & Customer Operations Review
+          - Hiring & Engineering Career Ladder (Lead: Tessa): Published L4-L7 rubric with Staff Hardware Architect track, cut time-to-offer from 34 to 19 days, secured full-time acceptances from interns Mateo and Chloe.
+          - Customer Support & SLA: 645 active drones across Redwood Farms, Sunbelt Orchards, and Valley Crest Vineyards; zero SLA breaches, 42-minute median P1 response, 100% fleet upgraded to gold-plated sealed charger docks.
+tasks:
+  - task_id: task_kestrel_lot1
+    title: Sign off Kestrel v2.0 250-unit November production lot with Nadia
+    detail: Verify BOM locked at $1,180 and frost-patrol strobe kit included
+    status: needsAction
+    importance: high
+  - task_id: task_ota_security_review
+    title: Review Marcus's OTA v3.1 Wi-Fi relay mutual TLS security doc
+    detail: Confirm Ed25519 manifest checks for peer-to-peer dock relay
+    status: needsAction
+    importance: normal
+  - task_id: task_telemetry_archival
+    title: Verify Priya's S3 Parquet 90-day ClickHouse archival cost report
+    detail: Confirm monthly telemetry infra remains near $2,050/mo
+    status: completed
+    importance: normal
+  - task_id: task_baja_contract
+    title: Countersign Q1 2027 50/50 SMT split addendum with Owen and Baja Assembly
+    detail: Pair with Harbor Circuits $39.50/board volume tier
+    status: needsAction
+    importance: high
+  - task_id: task_q4_hiring_loop
+    title: Calibrate Senior RF Engineer interview rubric with Tessa
+    detail: Align panel scoring to published L4-L7 Engineering Career Ladder
+    status: needsAction
+    importance: normal
+expectations:
+  concepts:
+    - name: Kestrel Autonomous Drone
+      kind: project
+      keywords:
+        - kestrel
+        - drone
+    - name: Firmware OTA Pipeline
+      kind: project
+      keywords:
+        - ota
+        - firmware-ota
+        - firmware ota
+    - name: Field Telemetry & Fleet Dashboard
+      kind: project
+      keywords:
+        - telemetry
+        - fleet-dashboard
+        - clickhouse
+    - name: Supply Chain & PCB Vendors
+      kind: topic
+      keywords:
+        - supply-chain
+        - supply chain
+        - pcb
+        - vendors
+    - name: Hiring & Engineering Career Ladder
+      kind: topic
+      keywords:
+        - hiring
+        - career-ladder
+        - career ladder
+        - recruiting
+    - name: Customer Support & SLA
+      kind: topic
+      keywords:
+        - customer-support
+        - customer support
+        - sla
+        - escalations
+    - name: Nadia
+      kind: entity
+      keywords:
+        - nadia
+    - name: Marcus
+      kind: entity
+      keywords:
+        - marcus
+    - name: Priya
+      kind: entity
+      keywords:
+        - priya
+    - name: Owen
+      kind: entity
+      keywords:
+        - owen
+  facts:
+    - name: Kestrel v2.0 endurance 41 min and BOM $1,180
+      keywords:
+        - "41 min"
+        - "41-min"
+        - "1,180"
+        - "1180"
+    - name: Kestrel switched to TDK ICM-42688-P IMU and silicone O-ring IP54
+      keywords:
+        - icm-42688
+        - silicone o-ring
+    - name: OTA v3.1 Wi-Fi relay cut cellular spend 64%
+      keywords:
+        - "64%"
+        - wi-fi relay
+        - wifi relay
+    - name: Telemetry ClickHouse p95 185ms and S3 archival $2,050/mo
+      keywords:
+        - 185ms
+        - "2,050"
+        - "2050"
+    - name: Dual-vendor SMT 50/50 split with Baja Assembly and Harbor Circuits $39.50
+      keywords:
+        - baja assembly
+        - "39.50"
+    - name: Career ladder L4-L7 live and 19-day time-to-offer
+      keywords:
+        - 19 days
+        - 19-day
+        - staff hardware architect
+    - name: Support 645 active drones and 42-minute median P1 response
+      keywords:
+        - "645"
+        - 42 min
+        - 42-minute
+    - name: Gold-plated sealed charger docks resolved corrosion
+      keywords:
+        - gold-plated
+        - sealed charger

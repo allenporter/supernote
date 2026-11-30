@@ -6,17 +6,26 @@ import json
 from pathlib import Path
 
 from evals.wiki import (
+    OVERSIZED_PAGE_CHARS,
     DeterministicFakeWikiModel,
+    WikiEvalConceptExpectation,
+    WikiEvalDataset,
+    WikiEvalInitialPage,
     format_markdown_report,
     load_wiki_eval_dataset,
     run_wiki_eval,
 )
+from evals.wiki.harness import _compute_metrics
+from supernote.models.wiki import WikiPageDTO
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DATASET_PATH = REPO_ROOT / "evals/wiki/dataset.yaml"
 DAILY_LOG_DATASET_PATH = REPO_ROOT / "evals/wiki/daily_log_dataset.yaml"
 CHRONOLOGICAL_DRIFT_DATASET_PATH = (
     REPO_ROOT / "evals/wiki/chronological_drift_dataset.yaml"
+)
+BROAD_CATEGORY_SPLIT_DATASET_PATH = (
+    REPO_ROOT / "evals/wiki/broad_category_split_dataset.yaml"
 )
 
 
@@ -122,3 +131,171 @@ def test_chronological_drift_eval_dataset_manifest_is_well_formed() -> None:
     assert sum(len(nb.pages) for nb in dataset.notebooks) >= 70
     assert len(dataset.expected_concepts) >= 14
     assert len(dataset.expected_facts) >= 12
+
+
+def test_broad_category_split_eval_dataset_manifest_is_well_formed() -> None:
+    dataset = load_wiki_eval_dataset(BROAD_CATEGORY_SPLIT_DATASET_PATH)
+    assert dataset.name == "supernote-wiki-broad-category-split-v1"
+    assert len(dataset.initial_pages) == 1
+    umbrella = dataset.initial_pages[0]
+    assert umbrella.is_umbrella is True
+    assert umbrella.linked_notebook == "Daily_Log_2026.note"
+    assert len(umbrella.body_md) > OVERSIZED_PAGE_CHARS
+    assert sum(len(nb.pages) for nb in dataset.notebooks) >= 19
+    assert len(dataset.tasks) >= 5
+    assert len(dataset.expected_concepts) >= 10
+    assert len(dataset.expected_facts) >= 8
+
+
+async def test_run_broad_category_split_eval_seeds_initial_umbrella_and_reports_metrics(
+    tmp_path: Path,
+) -> None:
+    dataset = load_wiki_eval_dataset(BROAD_CATEGORY_SPLIT_DATASET_PATH)
+    export_dir = tmp_path / "broad_split_out"
+    report = await run_wiki_eval(
+        dataset,
+        DeterministicFakeWikiModel(),
+        max_files_per_batch=1,
+        max_pages_per_batch=5,
+        run_semantic_lint=False,
+        export_dir=export_dir,
+    )
+
+    umbrella_summary = next(
+        p for p in report.pages if p.slug == "topics/company-operations-and-engineering"
+    )
+    assert umbrella_summary.source_ref_count == 1
+    assert umbrella_summary.body_chars > OVERSIZED_PAGE_CHARS
+
+    m = report.metrics
+    assert m.oversized_pages == 1
+    assert m.max_body_chars == umbrella_summary.body_chars
+    assert m.top_page_char_share > 0.8
+    assert m.dedicated_concept_recall == 0.0
+    assert m.max_concepts_on_single_page == len(dataset.expected_concepts)
+    assert m.seeded_umbrella_initial_chars == umbrella_summary.body_chars
+    assert m.seeded_umbrella_final_chars == umbrella_summary.body_chars
+    assert m.seeded_umbrella_delta_chars == 0
+
+    md = format_markdown_report(report)
+    assert "Dedicated-page concept recall" in md
+    assert "Max expected concepts on single page" in md
+    assert "Seeded umbrella size (chars)" in md
+
+
+def test_compute_metrics_distinguishes_bloated_umbrella_from_split_wiki() -> None:
+    bloated_body = "Kestrel drone, Firmware OTA, ClickHouse telemetry, " + (
+        "details " * 600
+    )
+    dataset = WikiEvalDataset(
+        name="synthetic-split-check",
+        description="Unit check contrasting bloated umbrella vs split wiki.",
+        notebooks=(),
+        initial_pages=(
+            WikiEvalInitialPage(
+                slug="topics/company-ops",
+                title="Company Ops",
+                body_md=bloated_body,
+                is_umbrella=True,
+            ),
+        ),
+        expected_concepts=(
+            WikiEvalConceptExpectation("Kestrel", "project", ("kestrel",)),
+            WikiEvalConceptExpectation("OTA", "project", ("ota",)),
+            WikiEvalConceptExpectation("Telemetry", "project", ("telemetry",)),
+        ),
+    )
+
+    def _make_page(
+        page_id: int,
+        *,
+        slug: str,
+        title: str,
+        page_kind: str,
+        summary: str,
+        body_md: str,
+    ) -> WikiPageDTO:
+        return WikiPageDTO(
+            page_id=page_id,
+            slug=slug,
+            title=title,
+            page_kind=page_kind,
+            summary=summary,
+            body_md=body_md,
+            claims=[],
+            edit_policy="auto",
+            last_author_kind="compiler",
+            version=1,
+            create_time=1,
+            update_time=1,
+        )
+
+    bloated_pages = [
+        _make_page(
+            1,
+            slug="topics/company-ops",
+            title="Company Ops",
+            page_kind="topic",
+            summary="Kestrel, OTA, and Telemetry updates",
+            body_md=bloated_body + " extra monthly update",
+        )
+    ]
+    bloated_metrics = _compute_metrics(
+        dataset=dataset,
+        pages=bloated_pages,
+        lint_issues=[],
+        batches=[],
+        elapsed_seconds=1.0,
+    )
+    assert bloated_metrics.concept_recall_synthesized == 1.0
+    assert bloated_metrics.dedicated_concept_recall == 0.0
+    assert bloated_metrics.max_concepts_on_single_page == 3
+    assert bloated_metrics.oversized_pages == 1
+    assert bloated_metrics.seeded_umbrella_delta_chars is not None
+    assert bloated_metrics.seeded_umbrella_delta_chars > 0
+
+    split_pages = [
+        _make_page(
+            1,
+            slug="topics/company-ops",
+            title="Company Ops",
+            page_kind="topic",
+            summary="Hub linking engineering workstreams",
+            body_md="See [[projects/kestrel]], [[projects/ota]], and [[projects/telemetry]].",
+        ),
+        _make_page(
+            2,
+            slug="projects/kestrel",
+            title="Kestrel Drone",
+            page_kind="project",
+            summary="Kestrel hardware",
+            body_md="Kestrel Rev C enclosure passed IP54.",
+        ),
+        _make_page(
+            3,
+            slug="projects/ota",
+            title="Firmware OTA Pipeline",
+            page_kind="project",
+            summary="OTA delta updates",
+            body_md="OTA v3.1 Wi-Fi relay cut cellular spend 64%.",
+        ),
+        _make_page(
+            4,
+            slug="projects/telemetry",
+            title="Field Telemetry",
+            page_kind="project",
+            summary="Fleet telemetry",
+            body_md="ClickHouse p95 latency at 185ms.",
+        ),
+    ]
+    split_metrics = _compute_metrics(
+        dataset=dataset,
+        pages=split_pages,
+        lint_issues=[],
+        batches=[],
+        elapsed_seconds=1.0,
+    )
+    assert split_metrics.dedicated_concept_recall == 1.0
+    assert split_metrics.oversized_pages == 0
+    assert split_metrics.seeded_umbrella_delta_chars is not None
+    assert split_metrics.seeded_umbrella_delta_chars < -4000
