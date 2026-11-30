@@ -9,20 +9,12 @@ onto `supernote.server.events.LocalEventBus` so background processing and Socket
 clients stay synchronized. See `supernote.guides.architecture`.
 """
 
-import logging
-import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from supernote.models.base import BooleanEnum
-from supernote.server.constants import (
-    CATEGORY_CONTAINERS,
-    RECYCLE_RETENTION_MS,
-    USER_DATA_BUCKET,
-)
+from supernote.server.constants import CATEGORY_CONTAINERS
 from supernote.server.exceptions import (
     AccessDenied,
     FileAlreadyExists,
@@ -31,7 +23,7 @@ from supernote.server.exceptions import (
     InvalidPath,
 )
 
-from ..db.models.file import RecycleFileDO, UserFileDO
+from ..db.models.file import UserFileDO
 from ..db.models.user import UNLIMITED_QUOTA
 from ..db.session import DatabaseSessionManager
 from ..events import (
@@ -42,16 +34,13 @@ from ..events import (
     VfsItemCreatedEvent,
     VfsItemDeletedEvent,
     VfsItemMovedEvent,
-    VfsItemPurgedEvent,
 )
 from ..metrics import init_oss_and_upload_metrics
 from .blob import BlobStorage
+from .file_recycle import BlobReferenceProvider, FileRecycleManager, RecycleEntity
 from .file_uploads import FileUploadCoordinator
 from .user import UserService
 from .vfs import VirtualFileSystem
-
-logger = logging.getLogger(__name__)
-
 
 __all__ = [
     "FileEntity",
@@ -198,33 +187,6 @@ def _build_copied_event(
 
 
 @dataclass
-class RecycleEntity:
-    """Domain object representing a file in the system."""
-
-    id: int
-    name: str
-    is_folder: bool
-    size: int
-    delete_time: int
-
-    @property
-    def sort_time(self) -> int:
-        """Return the sort time of the file."""
-        return self.delete_time
-
-
-def _to_recycle_entity(node: RecycleFileDO) -> RecycleEntity:
-    """Convert a RecycleFileVO to a FileEntity."""
-    return RecycleEntity(
-        id=node.id,
-        name=node.file_name,
-        is_folder=bool(node.is_folder == "Y"),
-        size=node.size,
-        delete_time=int(node.delete_time),
-    )
-
-
-@dataclass
 class PathInfo:
     """Domain object for path information."""
 
@@ -238,17 +200,6 @@ class FolderDetail:
 
     entity: FileEntity
     has_subfolders: bool
-
-
-BlobReferenceProvider = Callable[[AsyncSession, set[str]], Awaitable[set[str]]]
-"""Async callback returning the subset of candidate `USER_DATA_BUCKET` keys still referenced outside `UserFileDO`.
-
-Exists so core `FileService` blob garbage collection (`cleanup_unreferenced_blobs`)
-stays decoupled from component ORM tables (such as `SummaryDO.handwrite_inner_name`)
-while still preventing deletion of physical blobs referenced by another component.
-New components should prefer their own `BlobStorage` bucket rather than sharing
-`USER_DATA_BUCKET`.
-"""
 
 
 class FileService:
@@ -269,6 +220,11 @@ class FileService:
         self.user_service = user_service
         self.session_manager = session_manager
         self.event_bus = event_bus
+        self._recycle = FileRecycleManager(
+            blob_storage=blob_storage,
+            user_service=user_service,
+            session_manager=session_manager,
+        )
         self._uploads = FileUploadCoordinator(
             blob_storage=blob_storage,
             user_service=user_service,
@@ -277,7 +233,6 @@ class FileService:
             cleanup_blobs=self.cleanup_unreferenced_blobs,
         )
         self._blob_cleanup_subscribed = False
-        self._blob_reference_providers: list[BlobReferenceProvider] = []
         init_oss_and_upload_metrics()
 
     @property
@@ -292,22 +247,8 @@ class FileService:
     def register_blob_reference_provider(
         self, provider: BlobReferenceProvider
     ) -> Callable[[], None]:
-        """Register a provider that protects component-referenced `USER_DATA_BUCKET` blobs during GC.
-
-        Components that store pointers to blobs in the shared `USER_DATA_BUCKET`
-        outside `UserFileDO` register a `BlobReferenceProvider` during `async_setup`
-        so `cleanup_unreferenced_blobs` checks their tables before deleting a
-        physical blob—without forcing core `FileService` to import component models.
-        Returns an idempotent unregister callback to invoke during `async_stop`.
-        """
-        if provider not in self._blob_reference_providers:
-            self._blob_reference_providers.append(provider)
-
-        def _unregister() -> None:
-            if provider in self._blob_reference_providers:
-                self._blob_reference_providers.remove(provider)
-
-        return _unregister
+        """Register a provider that protects component-referenced `USER_DATA_BUCKET` blobs during GC."""
+        return self._recycle.register_blob_reference_provider(provider)
 
     async def start(self) -> None:
         """Subscribe to asynchronous blob cleanup events."""
@@ -941,45 +882,17 @@ class FileService:
 
     async def list_recycle(self, user: str) -> list[RecycleEntity]:
         """List files in recycle bin for a specific user using VFS."""
-        user_id = await self.user_service.get_user_id(user)
-        await self.prune_expired_recycle(user_id)
-
-        recycle_files: list[RecycleEntity] = []
-
-        async with self.session_manager.session() as session:
-            vfs = VirtualFileSystem(session)
-            items = await vfs.list_recycle(user_id)
-
-            for item in items:
-                recycle_files.append(_to_recycle_entity(item))
-
-        return recycle_files
+        items, events = await self._recycle.list_recycle(user)
+        await self._publish_events(events)
+        return items
 
     async def prune_expired_recycle(self, user_id: int) -> None:
         """Opportunistically purge recycle bin entries older than the retention window."""
-        cutoff_ms = int(time.time() * 1000) - RECYCLE_RETENTION_MS
-        await self.purge_recycle(user_id=user_id, older_than_ms=cutoff_ms)
+        await self._publish_events(await self._recycle.prune_expired_recycle(user_id))
 
     async def cleanup_unreferenced_blobs(self, candidate_keys: set[str]) -> None:
         """Delete candidate keys from USER_DATA_BUCKET not referenced by VFS or registered providers."""
-        clean_keys = {k for k in candidate_keys if k}
-        if not clean_keys:
-            return
-
-        async with self.session_manager.session() as session:
-            vfs = VirtualFileSystem(session)
-            blobs_to_delete = await vfs.get_unreferenced_storage_keys(clean_keys)
-            for provider in list(self._blob_reference_providers):
-                if not blobs_to_delete:
-                    break
-                referenced = await provider(session, blobs_to_delete)
-                blobs_to_delete -= referenced
-
-        for blob_key in blobs_to_delete:
-            try:
-                await self.blob_storage.delete(USER_DATA_BUCKET, blob_key)
-            except (FileNotFoundError, OSError) as e:
-                logger.warning(f"Failed to delete blob {blob_key}: {e}")
+        await self._recycle.cleanup_unreferenced_blobs(candidate_keys)
 
     async def purge_recycle(
         self,
@@ -988,36 +901,12 @@ class FileService:
         older_than_ms: int | None = None,
     ) -> None:
         """Permanently purge items from recycle bin with reference-counted blob cleanup and event publishing."""
-        async with self.session_manager.session() as session:
-            vfs = VirtualFileSystem(session)
-            purged_nodes = await vfs.purge_recycle(
-                user_id=user_id,
-                recycle_ids=recycle_ids,
-                older_than_ms=older_than_ms,
-            )
-            if not purged_nodes:
-                return
-
-            candidate_keys = {
-                n.storage_key
-                for n in purged_nodes
-                if n.is_folder == "N" and n.storage_key
-            }
-
-        await self.cleanup_unreferenced_blobs(candidate_keys)
-
-        await self._publish_events(
-            [
-                VfsItemPurgedEvent(
-                    item_id=node.id,
-                    user_id=node.user_id,
-                    name=node.file_name,
-                    is_folder=node.is_folder == "Y",
-                    md5=node.md5,
-                )
-                for node in purged_nodes
-            ]
+        events = await self._recycle.purge_recycle(
+            user_id=user_id,
+            recycle_ids=recycle_ids,
+            older_than_ms=older_than_ms,
         )
+        await self._publish_events(events)
 
     async def delete_from_recycle(self, user: str, id_list: list[int]) -> None:
         """Permanently delete items from recycle bin for a specific user using VFS."""
@@ -1026,22 +915,9 @@ class FileService:
 
     async def revert_from_recycle(self, user: str, id_list: list[int]) -> None:
         """Restore items from recycle bin for a specific user using VFS."""
-        user_id = await self.user_service.get_user_id(user)
-        restored_events: list[VfsItemCreatedEvent] = []
-        async with self.session_manager.session() as session:
-            vfs = VirtualFileSystem(session)
-            recycle_map = {r.id: r.file_id for r in await vfs.list_recycle(user_id)}
-            for recycle_id in id_list:
-                restored = await vfs.restore_node(user_id, recycle_id)
-                file_id = recycle_map.get(recycle_id)
-                if restored and file_id is not None:
-                    node = await vfs.get_node_by_id(user_id, file_id)
-                    if node is not None:
-                        entity = _to_file_entity(
-                            node, await vfs.get_full_path(user_id, node.id)
-                        )
-                        restored_events.append(_build_created_event(user_id, entity))
-        await self._publish_events(restored_events)
+        await self._publish_events(
+            await self._recycle.revert_from_recycle(user, id_list)
+        )
 
     async def clear_recycle(self, user: str) -> None:
         """Empty the recycle bin for a specific user using VFS."""
