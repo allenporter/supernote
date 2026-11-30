@@ -12,7 +12,7 @@ When `supernote.server.config.ServerConfig.load` and `supernote.server.component
    - Any `SUPERNOTE_*` environment variable overrides `config.yaml`, database overrides, and built-in defaults, and pins the affected component as read-only (`readOnly: true`).
 2. **YAML Configuration File (`yaml`)**:
    - Checks `--config-dir` CLI flag, or `SUPERNOTE_CONFIG_DIR` environment variable (defaults to `config` locally, `/data/config` in Docker), and reads `<config_dir>/config.yaml` if present.
-   - Root-level `<domain>:` sections in `config.yaml` (such as `mcp:`, `metrics:`, `events:`, `http:`, `conversion:`, `processor:`, `summary:`, `web_ui:`, `ai:`, `gemini:`, `openai:`, `webhooks:`, `wiki:`) configure the corresponding vertical component domain (`supernote.server.components.<domain>.config`) and take precedence over database overrides. Legacy top-level flat aliases (such as `mcp_enabled`, `mcp_port`, `metrics_enabled`, `web_enabled`, `web_notebook_preview`, `event_log_retention_days`, `proxy_mode`, `prompts_dir`) remain supported and resolve identically. The server never auto-writes a default `config.yaml` on first boot, so unconfigured components remain editable via the database tier.
+   - Root-level `<domain>:` sections in `config.yaml` (such as `mcp:`, `metrics:`, `events:`, `http:`, `conversion:`, `processor:`, `rapid_log:`, `summary:`, `web_ui:`, `ai:`, `gemini:`, `openai:`, `webhooks:`, `wiki:`) configure the corresponding vertical component domain (`supernote.server.components.<domain>.config`) and take precedence over database overrides. Legacy top-level flat aliases (such as `mcp_enabled`, `mcp_port`, `metrics_enabled`, `web_enabled`, `web_notebook_preview`, `event_log_retention_days`, `proxy_mode`, `prompts_dir`) remain supported and resolve identically. The server never auto-writes a default `config.yaml` on first boot, so unconfigured components remain editable via the database tier.
 3. **Database Overrides (`database`) & Generated Secrets**:
    - Components not pinned by `env` or `yaml` can be configured dynamically via `PUT /api/extended/system/components/{domain}` (persisted under `component_config:<domain>` in `CoordinationService`).
    - If `auth.secret_key` (`SUPERNOTE_JWT_SECRET`) is not provided via environment variable or `config.yaml`, `supernote.server.services.user.UserService` automatically generates and persists a random secret key inside the SQLite coordination store (`storage/system/supernote.db`) so tokens survive restarts without manual secret management.
@@ -287,7 +287,7 @@ Configured under the `webhooks:` block in `config.yaml`, consumed by `supernote.
 | `webhooks.endpoints[].url` | — | `str` | *(required)* | Target `http://` or `https://` URL to receive `POST` requests. Validated at startup. |
 | `webhooks.endpoints[].user` | — | `str` | *(required)* | Email address of the Supernote user whose events trigger this endpoint. |
 | `webhooks.endpoints[].secret` | — | `str` | `""` | Shared secret used to compute the `X-Supernote-Signature: sha256=<hex>` HMAC-SHA256 header. Never logged. |
-| `webhooks.endpoints[].events` | — | `list[str]` | `[]` *(all events)* | Event filter list accepting exact `DomainEventType` names (e.g. `"file.created"`, `"note.processing_completed"`), namespace prefix wildcards (`"note.*"`, `"file.*"`, `"schedule.*"`, `"summary.*"`), or `"*"`. When empty, the endpoint receives all domain events for `user`. |
+| `webhooks.endpoints[].events` | — | `list[str]` | `[]` *(all events)* | Event filter list accepting exact event names (e.g. `"file.created"`, `"note.processing_completed"`, `"rapid_log.diffs_recorded"`), namespace prefix wildcards (`"note.*"`, `"file.*"`, `"rapid_log.*"`, `"schedule.*"`, `"summary.*"`), or `"*"`. When empty, the endpoint receives all domain events for `user`. |
 
 ---
 
@@ -315,6 +315,21 @@ wiki:
 | `wiki.daily_token_budget` | — | `int` | `200000` | Per-user UTC daily LLM token cap across compile and lint passes (`>= 0`). |
 | `wiki.lint_event_threshold` | — | `int` | `10` | Minimum compiled events before triggering a thresholded LLM semantic lint pass (`>= 1`). |
 | `wiki.lint_interval_days` | — | `int` | `7` | Maximum days between thresholded LLM semantic lint passes when dirty (`>= 1`). |
+
+---
+
+## Rapid Logging Settings (`supernote.server.components.rapid_log`)
+
+Configured under the `rapid_log:` block in `config.yaml`. When enabled, `RapidLogService` parses OCR transcripts for Bullet Journal Rapid Logging signifiers, persists item-level structural diffs to `f_rapid_log_diff`, and emits `rapid_log.diffs_recorded` domain events onto the shared event feed (`/api/extended/events`).
+
+```yaml
+rapid_log:
+  enabled: true
+```
+
+| YAML Key | Environment Variable | Type | Default | Description |
+| :--- | :--- | :--- | :--- | :--- |
+| `rapid_log.enabled` | `SUPERNOTE_RAPID_LOG_ENABLED` | `bool` | `false` | Enables Rapid Logging diff indexing and `rapid_log.diffs_recorded` domain events. |
 
 ---
 

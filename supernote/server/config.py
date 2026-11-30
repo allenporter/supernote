@@ -914,6 +914,14 @@ class ServerConfig(DataClassYAMLMixin):
             config._component_sources["wiki"] = ComponentConfigSource.ENV
             logger.info(f"Wiki Enabled: {config.wiki['enabled']}")
 
+        if os.getenv("SUPERNOTE_RAPID_LOG_ENABLED"):
+            config.rapid_log["enabled"] = _get_bool_env(
+                "SUPERNOTE_RAPID_LOG_ENABLED",
+                bool(config.rapid_log.get("enabled", False)),
+            )
+            config._component_sources["rapid_log"] = ComponentConfigSource.ENV
+            logger.info(f"Rapid Log Enabled: {config.rapid_log['enabled']}")
+
         if os.getenv("SUPERNOTE_WEB_ENABLED"):
             config.web_enabled = _get_bool_env(
                 "SUPERNOTE_WEB_ENABLED", config.web_enabled

@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import ClassVar
 
+from mashumaro import field_options
+
 from supernote.models.events import DomainEntityType
 from supernote.models.rapid_log import RapidLogDiffPayloadDTO
 from supernote.server.events import DomainEvent
@@ -26,8 +28,11 @@ class RapidLogDiffsRecordedEvent(DomainEvent):
     ENTITY_TYPE: ClassVar[str] = DomainEntityType.NOTE_PAGE
     DEFAULT_ACTOR: ClassVar[str] = "system:rapid_log"
 
-    file_id: int
-    """VFS file ID of the source notebook."""
+    file_id: int = field(metadata=field_options(serialize=str))
+    """VFS file ID of the source notebook (serialized as a string for JS safety)."""
+
+    file_path: str = ""
+    """Virtual file path of the source notebook (e.g. `NOTE/Note/Daily.note`)."""
 
     page_id: str
     """Stable device `<PAGEID>` of the source page."""
