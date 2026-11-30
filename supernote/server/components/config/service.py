@@ -172,6 +172,9 @@ async def async_resolve_component_configs(
     """
     static_configs = build_static_component_configs(server_config)
     static_sources = resolve_static_component_sources(server_config)
+    persisted_configs = await coordination.get_values_by_prefix(
+        _COMPONENT_CONFIG_KEY_PREFIX
+    )
     resolved: dict[str, ResolvedComponentConfig] = {}
 
     for spec in specs:
@@ -190,9 +193,7 @@ async def async_resolve_component_configs(
             )
             continue
 
-        raw_db_json = await coordination.get_value(
-            f"{_COMPONENT_CONFIG_KEY_PREFIX}{domain}"
-        )
+        raw_db_json = persisted_configs.get(f"{_COMPONENT_CONFIG_KEY_PREFIX}{domain}")
         if raw_db_json:
             schema_cls = load_component_config_schema(spec)
             try:
