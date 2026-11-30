@@ -2,6 +2,7 @@
 
 from supernote.models.base import ProcessingStatus
 from supernote.models.extended import (
+    AiRole,
     ApiKeyListResponseVO,
     ApiKeyVO,
     CreateApiKeyDTO,
@@ -565,15 +566,15 @@ def test_web_ai_models_response_vo() -> None:
             WebAiProviderModelsVO(
                 name="local",
                 provider_type="openai",
-                capabilities=["ocr", "summary", "embedding", "text"],
+                capabilities=list(AiRole),
                 models=["llama3", "qwen2.5-vl"],
             ),
             WebAiProviderModelsVO(
                 name="gemini",
                 provider_type="gemini",
-                capabilities=["ocr", "summary", "embedding", "text"],
+                capabilities=list(AiRole),
                 models=[],
-                default_models={"ocr": "gemini-3.5-flash-lite"},
+                default_models={AiRole.OCR: "gemini-3.5-flash-lite"},
                 error="Timed out after 10s listing models",
             ),
         ]

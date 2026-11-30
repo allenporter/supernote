@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 from google.genai import types
 
+from supernote.models.extended import AiRole
 from supernote.server.ai.models.ocr import OcrModel
 from supernote.server.keys import COMPONENT_LOADER_KEY
 
@@ -78,9 +79,9 @@ async def async_setup_ocr(core: ServerCore, registrar: AiRegistrar) -> None:
         _list_models,
         provider_names=_provider_names,
         default_models={
-            "ocr": DEFAULT_GEMINI_MODEL,
-            "summary": DEFAULT_GEMINI_MODEL,
-            "embedding": DEFAULT_GEMINI_EMBEDDING_MODEL,
-            "text": DEFAULT_GEMINI_MODEL,
+            AiRole.OCR: DEFAULT_GEMINI_MODEL,
+            AiRole.SUMMARY: DEFAULT_GEMINI_MODEL,
+            AiRole.EMBEDDING: DEFAULT_GEMINI_EMBEDDING_MODEL,
+            AiRole.TEXT: DEFAULT_GEMINI_MODEL,
         },
     )

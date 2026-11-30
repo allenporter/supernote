@@ -16,6 +16,7 @@ from pytest_aiohttp import AiohttpServer
 
 from supernote.models.base import TaskType
 from supernote.models.config import ComponentConfigSource
+from supernote.models.extended import AiRole
 from supernote.server.components import BUILTIN_COMPONENTS, BuiltinComponentSpec
 from supernote.server.components.ai import (
     EMBEDDING_MODEL_KEY,
@@ -1133,14 +1134,15 @@ async def test_gemini_live_api_key_rotation_and_clearing(
         discovered = await ai_comp.discover_models()
     assert len(discovered) == 1
     assert discovered[0].default_models == {
-        "ocr": "gemini-3.5-flash-lite",
-        "summary": "gemini-3.5-flash-lite",
-        "embedding": "gemini-embedding-2",
-        "text": "gemini-3.5-flash-lite",
+        AiRole.OCR: "gemini-3.5-flash-lite",
+        AiRole.SUMMARY: "gemini-3.5-flash-lite",
+        AiRole.EMBEDDING: "gemini-embedding-2",
+        AiRole.TEXT: "gemini-3.5-flash-lite",
     }
-    assert discovered[0].default_models["ocr"] == ServerConfig.gemini_ocr_model
+    assert discovered[0].default_models[AiRole.OCR] == ServerConfig.gemini_ocr_model
     assert (
-        discovered[0].default_models["embedding"] == ServerConfig.gemini_embedding_model
+        discovered[0].default_models[AiRole.EMBEDDING]
+        == ServerConfig.gemini_embedding_model
     )
 
     # Rotating `api_key` updates `providers.gemini.api_key` cleanly.
