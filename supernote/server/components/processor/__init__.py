@@ -28,13 +28,14 @@ from .base import (
     DuplicateTaskError,
     MissingTaskDependencyError,
     ProcessorModule,
+    ProcessorWorkItem,
     TaskDependencyCycleError,
     TaskGraph,
     TaskGraphError,
     TaskScope,
 )
 from .config import ProcessorConfig
-from .service import ProcessingFile, ProcessorService, ProcessorWorkItem
+from .service import ProcessingFile, ProcessorService
 
 __all__ = [
     "PROCESSOR_SERVICE_KEY",
