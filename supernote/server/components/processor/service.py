@@ -65,7 +65,6 @@ from supernote.server.metrics import (
 from supernote.server.services.file import FileService
 from supernote.server.utils.image import (
     DEFAULT_IMAGE_EXCLUDE_PATTERNS,
-    is_indexable_image_path,
     is_processable_filename,
 )
 
@@ -75,6 +74,8 @@ from .recovery import (
     find_missing_file_work_items,
     find_missing_summary_work_items,
     find_stalled_work_items,
+    processable_name_filter,
+    should_process_file_path,
 )
 
 logger = logging.getLogger(__name__)
@@ -89,16 +90,6 @@ class ProcessingFile:
 
     file_id: int
     """VFS file ID."""
-
-
-_IMAGE_NAME_SUFFIX_PATTERNS: tuple[str, ...] = (
-    "%.png",
-    "%.jpg",
-    "%.jpeg",
-    "%.gif",
-    "%.webp",
-    "%.bmp",
-)
 
 
 class ProcessorService:
@@ -326,23 +317,15 @@ class ProcessorService:
 
     def _processable_name_filter(self) -> Any:
         """Return a SQLAlchemy predicate matching `.note` and (when enabled) standalone image filenames."""
-        filters = [UserFileDO.file_name.ilike("%.note")]
-        if self.enable_image_processing:
-            filters.extend(
-                UserFileDO.file_name.ilike(pattern)
-                for pattern in _IMAGE_NAME_SUFFIX_PATTERNS
-            )
-        return or_(*filters)
+        return processable_name_filter(self.enable_image_processing)
 
     def _should_process_file_path(self, file_path: str) -> bool:
         """Return True when `file_path` is a `.note` file or an allowed standalone image."""
-        if file_path.lower().endswith(".note"):
-            return True
-        return is_indexable_image_path(
+        return should_process_file_path(
             file_path,
-            enabled=self.enable_image_processing,
-            include_patterns=self.image_include_patterns,
-            exclude_patterns=self.image_exclude_patterns,
+            enable_image_processing=self.enable_image_processing,
+            image_include_patterns=self.image_include_patterns,
+            image_exclude_patterns=self.image_exclude_patterns,
         )
 
     async def handle_note_updated(self, event: Event) -> None:
@@ -471,7 +454,6 @@ class ProcessorService:
                 f"Recovering incomplete pipeline for user {item.user_id} {item.entity_type.value} {item.entity_id}"
             )
             await self.enqueue_entity(item.entity_type, item.user_id, item.entity_id)
-        self._update_queue_metrics()
 
     async def poll_loop(self) -> None:
         """Background loop to poll for stalled tasks."""
@@ -503,7 +485,6 @@ class ProcessorService:
                 f"Enqueuing stalled user {item.user_id} {item.entity_type.value} {item.entity_id} for retry."
             )
             await self.enqueue_entity(item.entity_type, item.user_id, item.entity_id)
-        self._update_queue_metrics()
 
     async def recover_missing_tasks(self, user_id: int | None = None) -> None:
         """Find .note files that have missing or outdated tasks and enqueue them."""
@@ -512,8 +493,9 @@ class ProcessorService:
             self.session_manager,
             self.file_service,
             self.task_graph,
-            name_filter=self._processable_name_filter(),
-            should_process_path=self._should_process_file_path,
+            enable_image_processing=self.enable_image_processing,
+            image_include_patterns=self.image_include_patterns,
+            image_exclude_patterns=self.image_exclude_patterns,
             user_id=user_id,
         )
         if missing_files:
@@ -528,7 +510,6 @@ class ProcessorService:
                 await self.enqueue_entity(
                     item.entity_type, item.user_id, item.entity_id
                 )
-            self._update_queue_metrics()
 
         missing_summaries = await find_missing_summary_work_items(
             self.session_manager,
@@ -545,7 +526,6 @@ class ProcessorService:
                 await self.enqueue_entity(
                     item.entity_type, item.user_id, item.entity_id
                 )
-            self._update_queue_metrics()
 
     async def worker_loop(self, worker_id: int) -> None:
         """Background worker to process items from the queue."""

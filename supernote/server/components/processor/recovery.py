@@ -13,10 +13,10 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Callable
-from typing import Any
+from collections.abc import Sequence
 
 from sqlalchemy import and_, or_, select
+from sqlalchemy.sql import ColumnElement
 
 from supernote.models.base import ProcessingStatus, TaskEntityType
 from supernote.server.db.models.file import UserFileDO
@@ -27,6 +27,10 @@ from supernote.server.db.models.note_processing import (
 from supernote.server.db.models.summary import SummaryDO
 from supernote.server.db.session import DatabaseSessionManager
 from supernote.server.services.file import FileService
+from supernote.server.utils.image import (
+    DEFAULT_IMAGE_EXCLUDE_PATTERNS,
+    is_indexable_image_path,
+)
 
 from .base import ProcessorWorkItem, TaskGraph, TaskScope
 
@@ -34,23 +38,76 @@ logger = logging.getLogger(__name__)
 
 STALLED_TASK_THRESHOLD_SECONDS = 300
 
+_IMAGE_NAME_SUFFIX_PATTERNS: tuple[str, ...] = (
+    "%.png",
+    "%.jpg",
+    "%.jpeg",
+    "%.gif",
+    "%.webp",
+    "%.bmp",
+)
 
-def _parse_work_items(
-    rows: list[tuple[str, int, int]], *, warn_unknown: bool = False
+
+def processable_name_filter(enable_image_processing: bool) -> ColumnElement[bool]:
+    """Return a SQLAlchemy predicate matching `.note` and (when enabled) standalone image filenames."""
+    filters: list[ColumnElement[bool]] = [UserFileDO.file_name.ilike("%.note")]
+    if enable_image_processing:
+        filters.extend(
+            UserFileDO.file_name.ilike(pattern)
+            for pattern in _IMAGE_NAME_SUFFIX_PATTERNS
+        )
+    return or_(*filters)
+
+
+def should_process_file_path(
+    file_path: str,
+    *,
+    enable_image_processing: bool = True,
+    image_include_patterns: Sequence[str] = (),
+    image_exclude_patterns: Sequence[str] = DEFAULT_IMAGE_EXCLUDE_PATTERNS,
+) -> bool:
+    """Return True when `file_path` is a `.note` file or an allowed standalone image."""
+    if file_path.lower().endswith(".note"):
+        return True
+    return is_indexable_image_path(
+        file_path,
+        enabled=enable_image_processing,
+        include_patterns=image_include_patterns,
+        exclude_patterns=image_exclude_patterns,
+    )
+
+
+async def _query_incomplete_work_items(
+    session_manager: DatabaseSessionManager,
+    *,
+    updated_before_ms: int | None = None,
 ) -> list[ProcessorWorkItem]:
-    """Convert raw `(entity_type, user_id, entity_id)` rows into `ProcessorWorkItem`s."""
+    """Query distinct entities with incomplete `SystemTaskDO` rows."""
+    async with session_manager.session() as session:
+        stmt = (
+            select(
+                SystemTaskDO.entity_type,
+                SystemTaskDO.user_id,
+                SystemTaskDO.entity_id,
+            )
+            .where(SystemTaskDO.status != ProcessingStatus.COMPLETED)
+            .distinct()
+        )
+        if updated_before_ms is not None:
+            stmt = stmt.where(SystemTaskDO.update_time < updated_before_ms)
+        rows = (await session.execute(stmt)).all()
+
     items: list[ProcessorWorkItem] = []
     for raw_entity_type, uid, entity_id in rows:
         try:
             entity_type = TaskEntityType(raw_entity_type)
         except ValueError:
-            if warn_unknown:
-                logger.warning(
-                    "Skipping recovery for unknown entity_type=%r (user %s, entity %s)",
-                    raw_entity_type,
-                    uid,
-                    entity_id,
-                )
+            logger.warning(
+                "Skipping recovery for unknown entity_type=%r (user %s, entity %s)",
+                raw_entity_type,
+                uid,
+                entity_id,
+            )
             continue
         items.append(
             ProcessorWorkItem(
@@ -66,18 +123,7 @@ async def find_incomplete_work_items(
     session_manager: DatabaseSessionManager,
 ) -> list[ProcessorWorkItem]:
     """Find distinct entities with incomplete `SystemTaskDO` checkpoints."""
-    async with session_manager.session() as session:
-        stmt = (
-            select(
-                SystemTaskDO.entity_type,
-                SystemTaskDO.user_id,
-                SystemTaskDO.entity_id,
-            )
-            .where(SystemTaskDO.status != ProcessingStatus.COMPLETED)
-            .distinct()
-        )
-        rows = [(r[0], r[1], r[2]) for r in (await session.execute(stmt)).all()]
-    return _parse_work_items(rows, warn_unknown=True)
+    return await _query_incomplete_work_items(session_manager)
 
 
 async def find_stalled_work_items(
@@ -87,22 +133,14 @@ async def find_stalled_work_items(
 ) -> list[ProcessorWorkItem]:
     """Find distinct entities with incomplete tasks older than `stale_after_seconds`."""
     stale_threshold_ms = int((time.time() - stale_after_seconds) * 1000)
-    async with session_manager.session() as session:
-        stmt = (
-            select(
-                SystemTaskDO.entity_type,
-                SystemTaskDO.user_id,
-                SystemTaskDO.entity_id,
-            )
-            .where(SystemTaskDO.status != ProcessingStatus.COMPLETED)
-            .where(SystemTaskDO.update_time < stale_threshold_ms)
-            .distinct()
-        )
-        rows = [(r[0], r[1], r[2]) for r in (await session.execute(stmt)).all()]
-    return _parse_work_items(rows, warn_unknown=False)
+    return await _query_incomplete_work_items(
+        session_manager, updated_before_ms=stale_threshold_ms
+    )
 
 
-def _build_missing_file_conditions(task_graph: TaskGraph) -> list[Any]:
+def _build_missing_file_conditions(
+    task_graph: TaskGraph,
+) -> list[ColumnElement[bool]]:
     """Build SQLAlchemy predicates matching files with missing or outdated tasks."""
     any_task_exists = (
         select(SystemTaskDO.id)
@@ -114,7 +152,7 @@ def _build_missing_file_conditions(task_graph: TaskGraph) -> list[Any]:
         .correlate(UserFileDO)
         .exists()
     )
-    conditions: list[Any] = [~any_task_exists]
+    conditions: list[ColumnElement[bool]] = [~any_task_exists]
 
     for module in task_graph.for_entity_type(TaskEntityType.FILE).modules:
         if not task_graph.is_effectively_enabled(module.task_type):
@@ -129,7 +167,9 @@ def _build_missing_file_conditions(task_graph: TaskGraph) -> list[Any]:
             )
             if module.version is not None:
                 task_exists = task_exists.where(SystemTaskDO.data == module.version)
-            missing_cond: Any = ~task_exists.correlate(UserFileDO).exists()
+            missing_cond: ColumnElement[bool] = ~task_exists.correlate(
+                UserFileDO
+            ).exists()
             if not module.supports_standalone_images:
                 missing_cond = and_(
                     UserFileDO.file_name.ilike("%.note"),
@@ -148,7 +188,7 @@ def _build_missing_file_conditions(task_graph: TaskGraph) -> list[Any]:
                 page_task_exists = page_task_exists.where(
                     SystemTaskDO.data == module.version
                 )
-            page_missing_exists: Any = (
+            page_missing_exists: ColumnElement[bool] = (
                 select(NotePageContentDO.id)
                 .where(
                     NotePageContentDO.file_id == UserFileDO.id,
@@ -173,8 +213,9 @@ async def find_missing_file_work_items(
     file_service: FileService,
     task_graph: TaskGraph,
     *,
-    name_filter: Any,
-    should_process_path: Callable[[str], bool],
+    enable_image_processing: bool = True,
+    image_include_patterns: Sequence[str] = (),
+    image_exclude_patterns: Sequence[str] = DEFAULT_IMAGE_EXCLUDE_PATTERNS,
     user_id: int | None = None,
 ) -> list[ProcessorWorkItem]:
     """Find active `.note` or allowed image files with missing or outdated tasks."""
@@ -183,7 +224,7 @@ async def find_missing_file_work_items(
         stmt = (
             select(UserFileDO.id, UserFileDO.user_id, UserFileDO.file_name)
             .where(
-                name_filter,
+                processable_name_filter(enable_image_processing),
                 UserFileDO.is_active == "Y",
                 UserFileDO.is_folder == "N",
             )
@@ -197,7 +238,12 @@ async def find_missing_file_work_items(
     for file_id, uid, file_name in candidates:
         if not file_name.lower().endswith(".note"):
             full_path = await file_service.get_full_path_by_node(uid, file_id)
-            if not should_process_path(full_path):
+            if not should_process_file_path(
+                full_path,
+                enable_image_processing=enable_image_processing,
+                image_include_patterns=image_include_patterns,
+                image_exclude_patterns=image_exclude_patterns,
+            ):
                 continue
         items.append(
             ProcessorWorkItem(
@@ -224,7 +270,7 @@ async def find_missing_summary_work_items(
     if not enabled_modules:
         return []
 
-    conditions = []
+    conditions: list[ColumnElement[bool]] = []
     for module in enabled_modules:
         task_exists = select(SystemTaskDO.id).where(
             SystemTaskDO.user_id == SummaryDO.user_id,
