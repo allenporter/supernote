@@ -104,12 +104,15 @@ async def test_wiki_mcp_crud_index_list_search_and_lint_resolution(
         assert len(lint_list["issues"]) >= 1
 
         issue_id = lint_list["issues"][0]["issue_id"]
+        assert isinstance(issue_id, str)
+        assert int(issue_id) > 2**53
         resolved = await call_mcp_tool(
             session,
             "resolve_wiki_lint_issue",
             {"issue_id": issue_id, "status": "dismissed"},
         )
         assert resolved["success"] is True
+        assert resolved["issue"]["issue_id"] == issue_id
         assert resolved["issue"]["status"] == "dismissed"
 
         status = await call_mcp_tool(session, "get_wiki_status")
@@ -203,16 +206,23 @@ async def test_wiki_mcp_error_paths_and_policy_enforcement(
         bad_slug = await call_mcp_tool(session, "read_wiki_page", {"slug": "../escape"})
         assert bad_slug["errorCode"] == ErrorCode.BAD_REQUEST.value
 
+        bad_issue_id = await call_mcp_tool(
+            session,
+            "resolve_wiki_lint_issue",
+            {"issue_id": "not-a-number", "status": "resolved"},
+        )
+        assert bad_issue_id["errorCode"] == ErrorCode.BAD_REQUEST.value
+
         bad_resolve_status = await call_mcp_tool(
             session,
             "resolve_wiki_lint_issue",
-            {"issue_id": 1, "status": "bogus"},
+            {"issue_id": "1", "status": "bogus"},
         )
         assert bad_resolve_status["errorCode"] == ErrorCode.BAD_REQUEST.value
 
         missing_issue = await call_mcp_tool(
             session,
             "resolve_wiki_lint_issue",
-            {"issue_id": 999999, "status": "resolved"},
+            {"issue_id": "999999", "status": "resolved"},
         )
         assert missing_issue["errorCode"] == ErrorCode.NOT_FOUND.value

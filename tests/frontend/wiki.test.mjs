@@ -94,11 +94,15 @@ test('wiki API client saves, searches, compiles, resolves lint, and deletes', as
             if (String(url).includes('/api/extended/wiki/compile')) {
                 return jsonResponse({ mode: 'lint', issues: [] });
             }
-            if (String(url).includes('/api/extended/wiki/lint/7/resolve')) {
-                return jsonResponse({ issue: { issue_id: 7, status: 'resolved' } });
+            if (String(url).includes('/api/extended/wiki/lint/782333922527674381/resolve')) {
+                return jsonResponse({
+                    issue: { issue_id: '782333922527674381', status: 'resolved' },
+                });
             }
             if (String(url).includes('/api/extended/wiki/lint')) {
-                return jsonResponse({ issues: [{ issue_id: 7, status: 'open' }] });
+                return jsonResponse({
+                    issues: [{ issue_id: '782333922527674381', status: 'open' }],
+                });
             }
             return jsonResponse({ error: 'Unexpected' }, 500);
         };
@@ -113,9 +117,9 @@ test('wiki API client saves, searches, compiles, resolves lint, and deletes', as
         assert.equal(compiled.mode, 'lint');
 
         const issues = await fetchWikiLintIssues('open');
-        assert.equal(issues[0].issue_id, 7);
+        assert.equal(issues[0].issue_id, '782333922527674381');
 
-        const resolved = await resolveWikiLintIssue(7, 'resolved');
+        const resolved = await resolveWikiLintIssue(issues[0].issue_id, 'resolved');
         assert.equal(resolved.status, 'resolved');
 
         await deleteWikiPage('projects/a');
@@ -236,7 +240,7 @@ for (const { name, mode, result, expected } of [
     {
         name: 'lint pass result',
         mode: 'lint',
-        result: { mode: 'lint', issues: [{ issue_id: 1 }] },
+        result: { mode: 'lint', issues: [{ issue_id: '782333922527674381' }] },
         expected: {
             message: 'Wiki lint finished (1 open issue).',
             type: 'success',

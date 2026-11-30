@@ -387,3 +387,41 @@ async def test_wiki_http_diagnostics_and_dry_run_validation(
         assert res.candidate_slugs == ["projects/demo"]
         assert res.lint_proposals_count == 1
         assert res.elapsed_ms == 12
+
+
+async def test_wiki_http_lint_64bit_issue_id_wire_roundtrip(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    wiki_client: WikiClient,
+) -> None:
+    """Lint issue IDs above 2^53 serialize as JSON strings and resolve via the API."""
+    await wiki_client.upsert_page(
+        "projects/precision",
+        title="Precision",
+        body_md="See [[entities/missing-target]].",
+    )
+    await wiki_client.compile(mode="lint")
+
+    list_resp = await client.get(
+        "/api/extended/wiki/lint?status=open", headers=auth_headers
+    )
+    assert list_resp.status == 200
+    list_payload = await list_resp.json()
+    assert len(list_payload["issues"]) >= 1
+
+    raw_issue = list_payload["issues"][0]
+    raw_issue_id = raw_issue["issue_id"]
+    assert isinstance(raw_issue_id, str)
+    assert int(raw_issue_id) > 2**53
+    assert isinstance(raw_issue["page_id"], str)
+    assert int(raw_issue["page_id"]) > 2**53
+
+    resolve_resp = await client.post(
+        f"/api/extended/wiki/lint/{raw_issue_id}/resolve",
+        headers=auth_headers,
+        json={"status": "resolved"},
+    )
+    assert resolve_resp.status == 200
+    resolve_payload = await resolve_resp.json()
+    assert resolve_payload["issue"]["issue_id"] == raw_issue_id
+    assert resolve_payload["issue"]["status"] == "resolved"

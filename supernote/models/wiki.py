@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
+from mashumaro import field_options
 from mashumaro.mixins.json import DataClassJSONMixin
 
 from .base import BaseResponse
@@ -53,7 +54,7 @@ class WikiSourceRefDTO(DataClassJSONMixin):
     """Source kind (`note_page` or `schedule_task`)."""
     source_key: str
     """Stable identifier (`{file_id}:{page_id}` or `{task_id}`)."""
-    file_id: int | None = None
+    file_id: int | None = field(default=None, metadata=field_options(serialize=str))
     """Associated VFS `file_id`, when applicable."""
     last_event_seq: int | None = None
     """Latest incorporated `f_user_event.seq`."""
@@ -77,7 +78,7 @@ class WikiSourceRefDTO(DataClassJSONMixin):
 class WikiPageDTO(DataClassJSONMixin):
     """Domain representation of a compiled or user-authored wiki page."""
 
-    page_id: int
+    page_id: int = field(metadata=field_options(serialize=str))
     slug: str
     title: str
     page_kind: str
@@ -99,8 +100,8 @@ class WikiPageDTO(DataClassJSONMixin):
 class WikiRevisionDTO(DataClassJSONMixin):
     """Immutable snapshot of one wiki page revision."""
 
-    revision_id: int
-    page_id: int
+    revision_id: int = field(metadata=field_options(serialize=str))
+    page_id: int = field(metadata=field_options(serialize=str))
     revision_no: int
     title: str
     body_md: str
@@ -116,12 +117,12 @@ class WikiRevisionDTO(DataClassJSONMixin):
 class WikiLintIssueDTO(DataClassJSONMixin):
     """Actionable structural or semantic wiki lint finding."""
 
-    issue_id: int
+    issue_id: int = field(metadata=field_options(serialize=str))
     dedup_key: str
     issue_type: str
     severity: str
-    page_id: int | None
-    target_page_id: int | None
+    page_id: int | None = field(metadata=field_options(serialize=str))
+    target_page_id: int | None = field(metadata=field_options(serialize=str))
     description: str
     proposal: dict[str, Any] | None
     status: str
