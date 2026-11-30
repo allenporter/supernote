@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from enum import Enum
+
+from supernote.models.rapid_log import RapidLogKind, RapidLogTaskState
 
 __all__ = [
     "RapidLogItem",
@@ -18,24 +19,6 @@ __all__ = [
     "RapidLogTaskState",
     "parse_rapid_log",
 ]
-
-
-class RapidLogKind(str, Enum):
-    """Bullet Journal Rapid Logging entry kind (per OCR legend)."""
-
-    TASK = "TASK"
-    EVENT = "EVENT"
-    NOTE = "NOTE"
-
-
-class RapidLogTaskState(str, Enum):
-    """Lifecycle state of a Rapid Logging task bullet or checkbox."""
-
-    INCOMPLETE = "INCOMPLETE"
-    COMPLETED = "COMPLETED"
-    MIGRATED_FORWARD = "MIGRATED_FORWARD"
-    MIGRATED_SCHEDULED = "MIGRATED_SCHEDULED"
-    CANCELLED = "CANCELLED"
 
 
 @dataclass(slots=True)

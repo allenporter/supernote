@@ -18,6 +18,10 @@ from .diff import (
     diff_rapid_log,
     diff_rapid_log_text,
 )
+from .events import (
+    RAPID_LOG_DIFFS_RECORDED_EVENT_TYPE,
+    RapidLogDiffsRecordedEvent,
+)
 from .parser import (
     RapidLogItem,
     RapidLogKind,
@@ -27,10 +31,12 @@ from .parser import (
 from .service import RAPID_LOG_SERVICE_KEY, RapidLogService
 
 __all__ = [
+    "RAPID_LOG_DIFFS_RECORDED_EVENT_TYPE",
     "RAPID_LOG_SERVICE_KEY",
     "RapidLogChangeType",
     "RapidLogComponent",
     "RapidLogDiff",
+    "RapidLogDiffsRecordedEvent",
     "RapidLogItem",
     "RapidLogKind",
     "RapidLogService",

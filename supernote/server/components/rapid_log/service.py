@@ -9,6 +9,12 @@ from typing import Any, cast
 from aiohttp import web
 from sqlalchemy import CursorResult, delete, select
 
+from supernote.models.rapid_log import (
+    RapidLogChangeType,
+    RapidLogDiffPayloadDTO,
+    RapidLogKind,
+    RapidLogTaskState,
+)
 from supernote.server.db.models.rapid_log import RapidLogDiffDO
 from supernote.server.db.session import DatabaseSessionManager
 from supernote.server.events import (
@@ -19,8 +25,8 @@ from supernote.server.events import (
 )
 from supernote.server.exceptions import InvalidInputError
 
-from .diff import RapidLogChangeType, RapidLogDiff, diff_rapid_log_text
-from .parser import RapidLogKind
+from .diff import RapidLogDiff, diff_rapid_log_text
+from .events import RapidLogDiffsRecordedEvent
 
 __all__ = [
     "RAPID_LOG_SERVICE_KEY",
@@ -75,6 +81,28 @@ def _diff_to_row(
     )
 
 
+def _row_to_payload(row: RapidLogDiffDO) -> RapidLogDiffPayloadDTO:
+    """Convert a persisted `RapidLogDiffDO` row into its domain event payload DTO."""
+    return RapidLogDiffPayloadDTO(
+        change_type=RapidLogChangeType(row.change_type),
+        kind=RapidLogKind(row.kind),
+        text=row.text,
+        previous_text=row.previous_text,
+        parent_text=row.parent_text,
+        before_state=RapidLogTaskState(row.before_state)
+        if row.before_state is not None
+        else None,
+        after_state=RapidLogTaskState(row.after_state)
+        if row.after_state is not None
+        else None,
+        before_starred=row.before_starred,
+        after_starred=row.after_starred,
+        before_cancelled=row.before_cancelled,
+        after_cancelled=row.after_cancelled,
+        line_number=row.line_number,
+    )
+
+
 class RapidLogService:
     """Records and queries per-user Rapid Logging diffs across notebook page revisions."""
 
@@ -117,23 +145,35 @@ class RapidLogService:
             return
         timestamp_ms = int(time.time() * 1000)
         rows: list[RapidLogDiffDO] = []
+        rows_by_page: dict[str, list[RapidLogDiffDO]] = {}
         for page_id, last_text in event.deleted_page_texts.items():
             for diff in diff_rapid_log_text(last_text, ""):
-                rows.append(
-                    _diff_to_row(
-                        user_id=event.user_id,
-                        file_id=event.file_id,
-                        page_id=page_id,
-                        page_index=None,
-                        timestamp_ms=timestamp_ms,
-                        diff=diff,
-                    )
+                row = _diff_to_row(
+                    user_id=event.user_id,
+                    file_id=event.file_id,
+                    page_id=page_id,
+                    page_index=None,
+                    timestamp_ms=timestamp_ms,
+                    diff=diff,
                 )
+                rows.append(row)
+                rows_by_page.setdefault(page_id, []).append(row)
         if not rows:
             return
         async with self._session_manager.session() as session:
             session.add_all(rows)
             await session.commit()
+        if self._event_bus is not None:
+            for page_id, page_rows in rows_by_page.items():
+                await self._event_bus.publish(
+                    RapidLogDiffsRecordedEvent(
+                        user_id=event.user_id,
+                        file_id=event.file_id,
+                        page_id=page_id,
+                        page_index=None,
+                        diffs=[_row_to_payload(r) for r in page_rows],
+                    )
+                )
 
     async def _on_vfs_purged(self, event: VfsItemPurgedEvent) -> None:
         if event.is_folder:
@@ -171,6 +211,16 @@ class RapidLogService:
         async with self._session_manager.session() as session:
             session.add_all(rows)
             await session.commit()
+        if self._event_bus is not None:
+            await self._event_bus.publish(
+                RapidLogDiffsRecordedEvent(
+                    user_id=user_id,
+                    file_id=file_id,
+                    page_id=page_id,
+                    page_index=page_index,
+                    diffs=[_row_to_payload(r) for r in rows],
+                )
+            )
         return rows
 
     async def list_diffs(

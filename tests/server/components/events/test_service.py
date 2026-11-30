@@ -3,7 +3,9 @@
 import asyncio
 import hashlib
 import time
+from dataclasses import dataclass
 from pathlib import Path
+from typing import ClassVar
 from unittest.mock import patch
 
 import pytest
@@ -20,10 +22,7 @@ from supernote.models.summary import (
 from supernote.models.user import UserRegisterDTO
 from supernote.server.ai.models.ocr import OcrModel
 from supernote.server.components.events.models import encode_sync_token
-from supernote.server.components.events.service import (
-    SUBSCRIBED_DOMAIN_EVENTS,
-    EventLogService,
-)
+from supernote.server.components.events.service import EventLogService
 from supernote.server.components.schedule.service import ScheduleService
 from supernote.server.components.summary import SummaryService
 from supernote.server.components.summary.processor import SummaryModule
@@ -33,6 +32,7 @@ from supernote.server.db.models.file import UserFileDO
 from supernote.server.db.models.note_processing import NotePageContentDO
 from supernote.server.db.session import DatabaseSessionManager
 from supernote.server.events import (
+    DomainEvent,
     DomainEventRecorded,
     LocalEventBus,
     NotePagesDeltaEvent,
@@ -697,10 +697,38 @@ async def test_note_processing_domain_events_recorded(
     assert page.events[3].payload["module_name"] == "OcrModule"
 
 
-def test_all_domain_event_types_are_subscribed() -> None:
-    """Verify every DomainEventType is backed by a subscribed DomainEvent class."""
-    subscribed_types = {cls.EVENT_TYPE for cls in SUBSCRIBED_DOMAIN_EVENTS}
-    assert subscribed_types == set(DomainEventType)
+async def test_custom_domain_event_subclass_is_persisted_automatically(
+    session_manager: DatabaseSessionManager,
+    coordination_service: CoordinationService,
+) -> None:
+    """Verify any DomainEvent subclass published on LocalEventBus is persisted to f_user_event."""
+
+    @dataclass
+    class _CustomComponentEvent(DomainEvent):
+        EVENT_TYPE: ClassVar[str] = "custom.item_changed"
+        ENTITY_TYPE: ClassVar[str] = "custom_item"
+        DEFAULT_ACTOR: ClassVar[str] = "system:custom"
+
+        item_id: str = ""
+
+        @property
+        def entity_id(self) -> str:
+            return self.item_id
+
+    bus = LocalEventBus()
+    service = EventLogService(
+        session_manager=session_manager,
+        coordination_service=coordination_service,
+        event_bus=bus,
+    )
+
+    await bus.publish(_CustomComponentEvent(user_id=77, item_id="abc"))
+
+    page = await service.list_events(user_id=77, event_types=["custom.*"])
+    assert len(page.events) == 1
+    assert page.events[0].event_type == "custom.item_changed"
+    assert page.events[0].entity_id == "abc"
+    assert page.events[0].actor == "system:custom"
 
 
 def test_event_log_service_rejects_non_positive_prune_interval(

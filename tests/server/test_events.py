@@ -372,3 +372,42 @@ def test_bind_event_actor_applies_to_user_events_only() -> None:
         assert device_ev.actor == "device:SN999"
         assert proc_ev.actor == "system:processor"
     assert task_ev.actor == "user:web"
+
+
+async def test_local_event_bus_include_subclasses_opt_in() -> None:
+    """Verify include_subclasses=True dispatches subclasses in registration order while exact subscriptions stay isolated."""
+    bus = LocalEventBus()
+    order: list[str] = []
+    exact_completed: list[NoteProcessingCompletedEvent] = []
+    all_completed_hierarchy: list[NoteProcessingCompletedEvent] = []
+
+    async def on_subclasses(event: NoteProcessingCompletedEvent) -> None:
+        order.append(f"subclass:{type(event).__name__}")
+        all_completed_hierarchy.append(event)
+
+    async def on_exact(event: NoteProcessingCompletedEvent) -> None:
+        order.append(f"exact:{type(event).__name__}")
+        exact_completed.append(event)
+
+    bus.subscribe(
+        NoteProcessingCompletedEvent,
+        on_subclasses,
+        inline=True,
+        include_subclasses=True,
+    )
+    bus.subscribe(NoteProcessingCompletedEvent, on_exact, inline=True)
+
+    ev_done = NoteProcessingCompletedEvent(user_id=1, file_id=10, file_path="a.note")
+    ev_transcribed = NotePageTranscribedEvent(
+        user_id=1, file_id=10, file_path="a.note", page_id="P1", text_content="hi"
+    )
+    await bus.publish(ev_done)
+    await bus.publish(ev_transcribed)
+
+    assert exact_completed == [ev_done]
+    assert all_completed_hierarchy == [ev_done, ev_transcribed]
+    assert order == [
+        "subclass:NoteProcessingCompletedEvent",
+        "exact:NoteProcessingCompletedEvent",
+        "subclass:NotePageTranscribedEvent",
+    ]
