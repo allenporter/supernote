@@ -8,6 +8,7 @@ import pytest
 
 from supernote.models.wiki import WikiPageDTO, WikiSourceRefDTO, WikiSourceType
 from supernote.server.components.wiki.prompts import (
+    OVERSIZED_PAGE_CHARS,
     build_compile_prompt,
     get_compile_json_schema,
     get_lint_json_schema,
@@ -314,3 +315,47 @@ def test_build_compile_prompt_assigns_short_handles_and_hides_raw_ids() -> None:
     assert '"source_id": "page01"' in built.prompt
     assert '"source_id": "task01"' in built.prompt
     assert '"source_id": "task02"' in built.prompt
+
+
+def test_build_compile_prompt_exposes_body_chars_and_oversized_flag() -> None:
+    pages = [
+        WikiPageDTO(
+            page_id=1,
+            slug="topics/company-ops",
+            title="Company Ops",
+            page_kind="topic",
+            summary="Broad umbrella page",
+            body_md="x" * (OVERSIZED_PAGE_CHARS + 250),
+            claims=[],
+            edit_policy="auto",
+            last_author_kind="compiler",
+            version=1,
+            create_time=1,
+            update_time=2,
+        ),
+        WikiPageDTO(
+            page_id=2,
+            slug="projects/kestrel",
+            title="Kestrel",
+            page_kind="project",
+            summary="Focused project page",
+            body_md="Concise project page.",
+            claims=[],
+            edit_policy="auto",
+            last_author_kind="compiler",
+            version=1,
+            create_time=1,
+            update_time=1,
+        ),
+    ]
+
+    built = build_compile_prompt(pages, [], {})
+    raw_candidates = built.prompt.rsplit("<candidate_pages>", maxsplit=1)[-1].split(
+        "</candidate_pages>", maxsplit=1
+    )[0]
+    candidates = {c["slug"]: c for c in json.loads(raw_candidates.strip())}
+
+    assert candidates["topics/company-ops"]["body_chars"] == OVERSIZED_PAGE_CHARS + 250
+    assert candidates["topics/company-ops"]["oversized"] is True
+    assert candidates["projects/kestrel"]["body_chars"] == len("Concise project page.")
+    assert candidates["projects/kestrel"]["oversized"] is False
