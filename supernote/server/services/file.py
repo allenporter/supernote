@@ -13,7 +13,7 @@ import asyncio
 import logging
 import time
 import weakref
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -41,6 +41,7 @@ from ..db.models.user import FALLBACK_QUOTA, UNLIMITED_QUOTA
 from ..db.session import DatabaseSessionManager
 from ..events import (
     BlobCleanupEvent,
+    Event,
     LocalEventBus,
     NoteUpdatedEvent,
     VfsContentUpdatedEvent,
@@ -105,6 +106,12 @@ class FileEntity:
         return self.update_time
 
 
+def _join_path(base_path: str, name: str) -> str:
+    """Join a normalized parent path with a relative path or filename."""
+    clean_base = base_path.strip("/")
+    return f"{clean_base}/{name}" if clean_base else name
+
+
 def _to_file_entity(node: UserFileDO, full_path: str) -> FileEntity:
     """Convert a UserFileDO to a FileEntity."""
     return FileEntity(
@@ -118,6 +125,86 @@ def _to_file_entity(node: UserFileDO, full_path: str) -> FileEntity:
         update_time=int(node.update_time),
         full_path=full_path,
         storage_key=node.storage_key,
+    )
+
+
+def _build_created_event(
+    user_id: int, entity: FileEntity, *, full_path: str | None = None
+) -> VfsItemCreatedEvent:
+    """Build a VfsItemCreatedEvent from a FileEntity."""
+    return VfsItemCreatedEvent(
+        user_id=user_id,
+        item_id=entity.id,
+        parent_id=entity.parent_id,
+        name=entity.name,
+        is_folder=entity.is_folder,
+        full_path=entity.full_path if full_path is None else full_path,
+        size=entity.size,
+        md5=entity.md5,
+    )
+
+
+def _build_deleted_event(user_id: int, entity: FileEntity) -> VfsItemDeletedEvent:
+    """Build a VfsItemDeletedEvent from a FileEntity."""
+    return VfsItemDeletedEvent(
+        user_id=user_id,
+        item_id=entity.id,
+        parent_id=entity.parent_id,
+        name=entity.name,
+        full_path=entity.full_path,
+        is_folder=entity.is_folder,
+        size=entity.size,
+        md5=entity.md5,
+    )
+
+
+def _build_moved_event(
+    user_id: int,
+    entity: FileEntity,
+    *,
+    original_parent_id: int,
+    original_name: str,
+    original_full_path: str,
+) -> VfsItemMovedEvent:
+    """Build a VfsItemMovedEvent from a moved or renamed FileEntity."""
+    return VfsItemMovedEvent(
+        user_id=user_id,
+        item_id=entity.id,
+        original_parent_id=original_parent_id,
+        new_parent_id=entity.parent_id,
+        original_name=original_name,
+        new_name=entity.name,
+        original_full_path=original_full_path,
+        new_full_path=entity.full_path,
+        is_folder=entity.is_folder,
+        size=entity.size,
+        md5=entity.md5,
+    )
+
+
+def _build_copied_event(
+    user_id: int,
+    entity: FileEntity,
+    *,
+    source_id: int,
+    source_parent_id: int,
+    original_name: str,
+    original_full_path: str,
+) -> VfsItemCopiedEvent:
+    """Build a VfsItemCopiedEvent from a newly copied FileEntity."""
+    return VfsItemCopiedEvent(
+        user_id=user_id,
+        source_id=source_id,
+        new_id=entity.id,
+        source_parent_id=source_parent_id,
+        new_parent_id=entity.parent_id,
+        original_name=original_name,
+        new_name=entity.name,
+        original_full_path=original_full_path,
+        new_full_path=entity.full_path,
+        is_folder=entity.is_folder,
+        size=entity.size,
+        md5=entity.md5,
     )
 
 
@@ -241,17 +328,59 @@ class FileService:
         """Clean up unreferenced user data blobs asynchronously."""
         await self.cleanup_unreferenced_blobs(event.storage_keys)
 
+    async def _publish_events(self, events: Sequence[Event]) -> None:
+        """Publish domain events when an event bus is configured."""
+        if not self.event_bus:
+            return
+        for event in events:
+            await self.event_bus.publish(event)
+
+    @staticmethod
+    async def _list_entries(
+        vfs: VirtualFileSystem,
+        user_id: int,
+        parent_id: int,
+        base_path: str,
+        *,
+        recursive: bool,
+    ) -> list[FileEntity]:
+        """List flat or recursive VFS entries under `parent_id` with paths joined to `base_path`."""
+        if recursive:
+            recursive_list = await vfs.list_recursive(user_id, parent_id)
+            return [
+                _to_file_entity(item, _join_path(base_path, rel_path))
+                for item, rel_path in recursive_list
+            ]
+        do_list = await vfs.list_directory(user_id, parent_id)
+        return [
+            _to_file_entity(item, _join_path(base_path, item.file_name))
+            for item in do_list
+        ]
+
+    @staticmethod
+    async def _get_mutable_node(
+        vfs: VirtualFileSystem,
+        user_id: int,
+        item_id: int,
+        *,
+        action: str,
+        not_found_message: str,
+    ) -> UserFileDO:
+        """Fetch a user's VFS node and reject mutations against immutable system directories."""
+        node = await vfs.get_node_by_id(user_id, item_id)
+        if not node:
+            raise FileNotFound(not_found_message)
+        if await vfs.is_system_directory(user_id, node):
+            raise AccessDenied(f"Cannot {action} system directory: {node.file_name}")
+        return node
+
     async def list_folder(
         self, user: str, path_str: str, recursive: bool = False
     ) -> list[FileEntity]:
         """List files in a folder for a specific user using VFS."""
         user_id = await self.user_service.get_user_id(user)
-        entities: list[FileEntity] = []
-
         async with self.session_manager.session() as session:
             vfs = VirtualFileSystem(session)
-
-            # Resolve parent ID
             clean_path = path_str.strip("/")
             parent_id = 0
             if clean_path:
@@ -260,72 +389,27 @@ class FileService:
                 if node.is_folder != "Y":
                     raise InvalidPath(f"Not a folder: {clean_path}")
                 parent_id = node.id
-
-            if recursive:
-                recursive_list = await vfs.list_recursive(user_id, parent_id)
-                for item, rel_path in recursive_list:
-                    full_path = f"{clean_path}/{rel_path}" if clean_path else rel_path
-                    entities.append(_to_file_entity(item, full_path))
-            else:
-                # Flat listing
-                do_list = await vfs.list_directory(user_id, parent_id)
-
-                for item in do_list:
-                    full_path = (
-                        f"{clean_path}/{item.file_name}"
-                        if clean_path
-                        else item.file_name
-                    )
-                    entities.append(_to_file_entity(item, full_path))
-        return entities
+            return await self._list_entries(
+                vfs, user_id, parent_id, clean_path, recursive=recursive
+            )
 
     async def list_folder_by_id(
         self, user: str, folder_id: int, recursive: bool = False
     ) -> list[FileEntity]:
         """List files in a folder by ID for a specific user using VFS."""
         user_id = await self.user_service.get_user_id(user)
-        entities: list[FileEntity] = []
-
         async with self.session_manager.session() as session:
             vfs = VirtualFileSystem(session)
-
-            # Check if folder exists and verify ownership
             if folder_id != 0:
                 node = await vfs.get_node_by_id(user_id, folder_id)
                 if not node:
                     raise FileNotFound(f"Folder ID {folder_id} not found")
                 if node.is_folder != "Y":
                     raise InvalidPath(f"ID {folder_id} is not a folder")
-                # TODO: Retrieve path string for display if needed?
-                # For V3 (device), path_display might not be critical or we can construct relative to root?
-                # We can't easily rebuild full path without walking up.
-                # Assuming devices rely on IDs and relative paths.
-
-            # Resolve base path for the folder
-            base_path_display = await vfs.get_full_path(user_id, folder_id)
-
-            if recursive:
-                recursive_list = await vfs.list_recursive(user_id, folder_id)
-                for item, rel_path in recursive_list:
-                    # rel_path is relative to folder_id
-                    # if base_path is empty (root), full path is /rel_path
-                    # if base_path is /foo, full path is /foo/rel_path
-                    base_path_clean = base_path_display.strip("/")
-                    full_path = (
-                        f"{base_path_clean}/{rel_path}" if base_path_clean else rel_path
-                    )
-                    entities.append(_to_file_entity(item, full_path))
-            else:
-                do_list = await vfs.list_directory(user_id, folder_id)
-                for item in do_list:
-                    base_path_clean = base_path_display.strip("/")
-                    full_path = (
-                        f"{base_path_clean}/{item.file_name}"
-                        if base_path_clean
-                        else item.file_name
-                    )
-                    entities.append(_to_file_entity(item, full_path))
-        return entities
+            base_path = await vfs.get_full_path(user_id, folder_id)
+            return await self._list_entries(
+                vfs, user_id, folder_id, base_path, recursive=recursive
+            )
 
     async def get_file_info(self, user: str, path_str: str) -> FileEntity | None:
         """Get file info by path or ID for a specific user using VFS."""
@@ -567,19 +651,16 @@ class FileService:
             )
 
         # Construct response
-        clean_path = path_str.strip("/")
-        full_path = f"{clean_path}/{filename}" if clean_path else filename
+        full_path = _join_path(path_str, filename)
         entity = _to_file_entity(new_file, full_path)
 
-        # Emit domain events (fire and forget)
-        if self.event_bus:
-            await self._publish_file_upsert_events(
-                user_id=user_id,
-                upsert_result=upsert_result,
-                vfs_full_path=canonical_full_path,
-                note_file_path=full_path,
-                defer_note_processing=True,
-            )
+        await self._publish_file_upsert_events(
+            user_id=user_id,
+            upsert_result=upsert_result,
+            vfs_full_path=canonical_full_path,
+            note_file_path=full_path,
+            defer_note_processing=True,
+        )
 
         return entity
 
@@ -663,15 +744,13 @@ class FileService:
 
         full_path = await self.get_full_path_by_node(user_id, new_file.id)
 
-        # Emit domain events (fire and forget)
-        if self.event_bus:
-            await self._publish_file_upsert_events(
-                user_id=user_id,
-                upsert_result=upsert_result,
-                vfs_full_path=full_path,
-                note_file_path=full_path,
-                defer_note_processing=False,
-            )
+        await self._publish_file_upsert_events(
+            user_id=user_id,
+            upsert_result=upsert_result,
+            vfs_full_path=full_path,
+            note_file_path=full_path,
+            defer_note_processing=False,
+        )
 
         return _to_file_entity(new_file, full_path)
 
@@ -736,9 +815,10 @@ class FileService:
         if not self.event_bus:
             return
         node = upsert_result.node
+        events: list[Event] = []
         if upsert_result.was_existing:
             if upsert_result.previous_md5 != node.md5:
-                await self.event_bus.publish(
+                events.append(
                     VfsContentUpdatedEvent(
                         user_id=user_id,
                         item_id=node.id,
@@ -751,20 +831,15 @@ class FileService:
                     )
                 )
         else:
-            await self.event_bus.publish(
-                VfsItemCreatedEvent(
-                    user_id=user_id,
-                    item_id=node.id,
-                    parent_id=node.directory_id,
-                    name=node.file_name,
-                    is_folder=False,
+            events.append(
+                _build_created_event(
+                    user_id,
+                    _to_file_entity(node, vfs_full_path),
                     full_path=vfs_full_path,
-                    size=node.size,
-                    md5=node.md5,
                 )
             )
         if is_processable_filename(node.file_name):
-            await self.event_bus.publish(
+            events.append(
                 NoteUpdatedEvent(
                     file_id=node.id,
                     user_id=user_id,
@@ -772,6 +847,7 @@ class FileService:
                     defer_processing=defer_note_processing,
                 )
             )
+        await self._publish_events(events)
 
     async def _upsert_vfs_file(
         self,
@@ -820,7 +896,7 @@ class FileService:
 
         async with self.session_manager.session() as session:
             vfs = VirtualFileSystem(session)
-            existing = await vfs.resolve_path(user_id, rel_path)
+            existed = await vfs.resolve_path(user_id, rel_path) is not None
             node_id = await vfs.ensure_directory_path(user_id, rel_path)
             node = await vfs.get_node_by_id(user_id, node_id)
             if not node:
@@ -828,21 +904,12 @@ class FileService:
             canonical_full_path = await vfs.get_full_path(user_id, node.id)
             entity = _to_file_entity(node, rel_path)
 
-        if self.event_bus and existing is None:
-            await self.event_bus.publish(
-                VfsItemCreatedEvent(
-                    user_id=user_id,
-                    item_id=entity.id,
-                    parent_id=entity.parent_id,
-                    name=entity.name,
-                    is_folder=True,
-                    full_path=canonical_full_path,
-                )
+        if not existed:
+            await self._publish_events(
+                [_build_created_event(user_id, entity, full_path=canonical_full_path)]
             )
         return entity
 
-    # TODO: We should be able to share code between the version that creates by path
-    # and the version that creates by ID.
     async def create_directory_by_id(
         self, user: str, parent_id: int, name: str
     ) -> FileEntity:
@@ -850,22 +917,13 @@ class FileService:
         user_id = await self.user_service.get_user_id(user)
         async with self.session_manager.session() as session:
             vfs = VirtualFileSystem(session)
-            already_existed = await vfs._check_exists(user_id, parent_id, name, "Y")
+            existed = await vfs._check_exists(user_id, parent_id, name, "Y")
             new_dir = await vfs.create_directory(user_id, parent_id, name)
             full_path = await vfs.get_full_path(user_id, new_dir.id)
             entity = _to_file_entity(new_dir, full_path)
 
-        if self.event_bus and not already_existed:
-            await self.event_bus.publish(
-                VfsItemCreatedEvent(
-                    user_id=user_id,
-                    item_id=entity.id,
-                    parent_id=entity.parent_id,
-                    name=entity.name,
-                    is_folder=True,
-                    full_path=entity.full_path,
-                )
-            )
+        if not existed:
+            await self._publish_events([_build_created_event(user_id, entity)])
         return entity
 
     async def delete_item(self, email: str, id: int) -> FileEntity:
@@ -873,91 +931,61 @@ class FileService:
         user_id = await self.user_service.get_user_id(email)
         async with self.session_manager.session() as session:
             vfs = VirtualFileSystem(session)
-
-            # Immutability check
-            node = await vfs.get_node_by_id(user_id, id)
-            if not node:
-                # Preferring this instead of idempotency for now
-                raise FileNotFound(f"Node {id} not found for user {email}")
-            if await vfs.is_system_directory(user_id, node):
-                raise AccessDenied(f"Cannot delete system directory: {node.file_name}")
-
-            path_display = await vfs.get_full_path(user_id, node.id)
-            entity = _to_file_entity(node, path_display)
-
-            success = await vfs.delete_node(user_id, id)
-            if not success:
-                raise FileNotFound(f"Node {id} not found for user {email}")
-        await self.prune_expired_recycle(user_id)
-        if self.event_bus:
-            await self.event_bus.publish(
-                VfsItemDeletedEvent(
-                    user_id=user_id,
-                    item_id=entity.id,
-                    parent_id=entity.parent_id,
-                    name=entity.name,
-                    full_path=entity.full_path,
-                    is_folder=entity.is_folder,
-                    size=entity.size,
-                    md5=entity.md5,
-                )
+            node = await self._get_mutable_node(
+                vfs,
+                user_id,
+                id,
+                action="delete",
+                not_found_message=f"Node {id} not found for user {email}",
             )
+            entity = _to_file_entity(node, await vfs.get_full_path(user_id, node.id))
+            if not await vfs.delete_node(user_id, id):
+                raise FileNotFound(f"Node {id} not found for user {email}")
+
+        await self.prune_expired_recycle(user_id)
+        await self._publish_events([_build_deleted_event(user_id, entity)])
         return entity
 
     async def delete_items(self, user: str, id_list: list[int], parent_id: int) -> None:
         """Delete files or directories for a specific user using VFS (Web API)."""
         user_id = await self.user_service.get_user_id(user)
-        deleted_entities: list[FileEntity] = []
+        deleted_events: list[VfsItemDeletedEvent] = []
         async with self.session_manager.session() as session:
             vfs = VirtualFileSystem(session)
             for file_id in id_list:
-                # Validate parent ownership/location
                 node = await vfs.get_node_by_id(user_id, file_id)
                 if not node:
-                    continue  # Already gone?
+                    continue
 
                 if node.directory_id != parent_id:
-                    # Special case for flattened Web API: allow parent_id=0 if it's a categorized folder
-                    is_categorized = False
-                    # We need to know if it's a child of a category container
-                    async with self.session_manager.session() as sess:
-                        vfs_i = VirtualFileSystem(sess)
-                        parent_node = await vfs_i.get_node_by_id(
-                            user_id, node.directory_id
-                        )
-                        if parent_node and parent_node.file_name in CATEGORY_CONTAINERS:
-                            is_categorized = True
-
-                    if not (parent_id == 0 and is_categorized):
+                    # Special case for flattened Web API: allow parent_id=0 for children of top-level category containers.
+                    parent_node = (
+                        await vfs.get_node_by_id(user_id, node.directory_id)
+                        if parent_id == 0
+                        else None
+                    )
+                    if not (
+                        parent_node
+                        and parent_node.directory_id == 0
+                        and parent_node.file_name in CATEGORY_CONTAINERS
+                    ):
                         raise InvalidPath(
                             f"File {file_id} is not in directory {parent_id}"
                         )
 
-                # Immutability check
                 if await vfs.is_system_directory(user_id, node):
                     raise AccessDenied(
                         f"Cannot delete system directory: {node.file_name}"
                     )
 
-                full_path = await vfs.get_full_path(user_id, node.id)
-                entity = _to_file_entity(node, full_path)
-                if await vfs.delete_node(user_id, file_id):
-                    deleted_entities.append(entity)
-        await self.prune_expired_recycle(user_id)
-        if self.event_bus:
-            for entity in deleted_entities:
-                await self.event_bus.publish(
-                    VfsItemDeletedEvent(
-                        user_id=user_id,
-                        item_id=entity.id,
-                        parent_id=entity.parent_id,
-                        name=entity.name,
-                        full_path=entity.full_path,
-                        is_folder=entity.is_folder,
-                        size=entity.size,
-                        md5=entity.md5,
-                    )
+                entity = _to_file_entity(
+                    node, await vfs.get_full_path(user_id, node.id)
                 )
+                if await vfs.delete_node(user_id, file_id):
+                    deleted_events.append(_build_deleted_event(user_id, entity))
+
+        await self.prune_expired_recycle(user_id)
+        await self._publish_events(deleted_events)
 
     async def get_storage_usage(self, user: str) -> int:
         """Get total storage usage for a specific user using VFS."""
@@ -1019,16 +1047,13 @@ class FileService:
         async with self.session_manager.session() as session:
             vfs = VirtualFileSystem(session)
             for item_id in id_list:
-                node = await vfs.get_node_by_id(user_id, item_id)
-                if not node:
-                    raise FileNotFound(f"Source item {item_id} not found")
-
-                # Immutability check
-                if await vfs.is_system_directory(user_id, node):
-                    raise AccessDenied(
-                        f"Cannot move system directory: {node.file_name}"
-                    )
-
+                node = await self._get_mutable_node(
+                    vfs,
+                    user_id,
+                    item_id,
+                    action="move",
+                    not_found_message=f"Source item {item_id} not found",
+                )
                 original_parent_id = node.directory_id
                 original_name = node.file_name
                 original_full_path = await vfs.get_full_path(user_id, node.id)
@@ -1044,26 +1069,20 @@ class FileService:
                     original_parent_id != moved_node.directory_id
                     or original_name != moved_node.file_name
                 ):
-                    new_full_path = await vfs.get_full_path(user_id, moved_node.id)
+                    entity = _to_file_entity(
+                        moved_node, await vfs.get_full_path(user_id, moved_node.id)
+                    )
                     moved_events.append(
-                        VfsItemMovedEvent(
-                            user_id=user_id,
-                            item_id=moved_node.id,
+                        _build_moved_event(
+                            user_id,
+                            entity,
                             original_parent_id=original_parent_id,
-                            new_parent_id=moved_node.directory_id,
                             original_name=original_name,
-                            new_name=moved_node.file_name,
                             original_full_path=original_full_path,
-                            new_full_path=new_full_path,
-                            is_folder=moved_node.is_folder == "Y",
-                            size=moved_node.size,
-                            md5=moved_node.md5,
                         )
                     )
 
-        if self.event_bus:
-            for ev in moved_events:
-                await self.event_bus.publish(ev)
+        await self._publish_events(moved_events)
 
     async def move_item(
         self, user: str, item_id: int, to_path: str, autorename: bool = False
@@ -1073,14 +1092,13 @@ class FileService:
 
         async with self.session_manager.session() as session:
             vfs = VirtualFileSystem(session)
-            node = await vfs.get_node_by_id(user_id, item_id)
-            if not node:
-                raise FileNotFound(f"Source item {item_id} not found")
-
-            # Immutability check
-            if await vfs.is_system_directory(user_id, node):
-                raise AccessDenied(f"Cannot move system directory: {node.file_name}")
-
+            node = await self._get_mutable_node(
+                vfs,
+                user_id,
+                item_id,
+                action="move",
+                not_found_message=f"Source item {item_id} not found",
+            )
             original_parent_id = node.directory_id
             original_name = node.file_name
             original_full_path = await vfs.get_full_path(user_id, node.id)
@@ -1088,31 +1106,23 @@ class FileService:
             new_node = await vfs.move_node_to_path(
                 user_id, item_id, to_path, autorename
             )
-
             if not new_node:
                 raise FileError(f"Moving item {item_id} to {to_path} failed")
-            # Re-fetch the new full path for simplicity rather than trying to
-            # rebuild it.
-            full_path = await vfs.get_full_path(user_id, new_node.id)
-            entity = _to_file_entity(new_node, full_path)
+            entity = _to_file_entity(
+                new_node, await vfs.get_full_path(user_id, new_node.id)
+            )
 
-        if self.event_bus and (
-            original_parent_id != entity.parent_id or original_name != entity.name
-        ):
-            await self.event_bus.publish(
-                VfsItemMovedEvent(
-                    user_id=user_id,
-                    item_id=entity.id,
-                    original_parent_id=original_parent_id,
-                    new_parent_id=entity.parent_id,
-                    original_name=original_name,
-                    new_name=entity.name,
-                    original_full_path=original_full_path,
-                    new_full_path=entity.full_path,
-                    is_folder=entity.is_folder,
-                    size=entity.size,
-                    md5=entity.md5,
-                )
+        if original_parent_id != entity.parent_id or original_name != entity.name:
+            await self._publish_events(
+                [
+                    _build_moved_event(
+                        user_id,
+                        entity,
+                        original_parent_id=original_parent_id,
+                        original_name=original_name,
+                        original_full_path=original_full_path,
+                    )
+                ]
             )
         return entity
 
@@ -1129,22 +1139,17 @@ class FileService:
         async with self.session_manager.session() as session:
             vfs = VirtualFileSystem(session)
             for item_id in id_list:
-                node = await vfs.get_node_by_id(user_id, item_id)
-                if not node:
-                    raise FileNotFound(f"Source item {item_id} not found")
-
-                # Check immutability? Usually copy is allowed, but let's be safe.
-                # Actually device API copy_item blocks it too.
-                if await vfs.is_system_directory(user_id, node):
-                    raise AccessDenied(
-                        f"Cannot copy system directory: {node.file_name}"
-                    )
-
+                node = await self._get_mutable_node(
+                    vfs,
+                    user_id,
+                    item_id,
+                    action="copy",
+                    not_found_message=f"Source item {item_id} not found",
+                )
                 source_parent_id = node.directory_id
                 original_name = node.file_name
                 original_full_path = await vfs.get_full_path(user_id, node.id)
 
-                # Copy logic (no source parent check usually required for copy but we can add it for completeness)
                 new_node = await vfs.copy_node(
                     user_id,
                     item_id,
@@ -1153,27 +1158,21 @@ class FileService:
                     new_name=node.file_name,
                 )
                 if new_node:
-                    new_full_path = await vfs.get_full_path(user_id, new_node.id)
+                    entity = _to_file_entity(
+                        new_node, await vfs.get_full_path(user_id, new_node.id)
+                    )
                     copied_events.append(
-                        VfsItemCopiedEvent(
-                            user_id=user_id,
+                        _build_copied_event(
+                            user_id,
+                            entity,
                             source_id=item_id,
-                            new_id=new_node.id,
                             source_parent_id=source_parent_id,
-                            new_parent_id=new_node.directory_id,
                             original_name=original_name,
-                            new_name=new_node.file_name,
                             original_full_path=original_full_path,
-                            new_full_path=new_full_path,
-                            is_folder=new_node.is_folder == "Y",
-                            size=new_node.size,
-                            md5=new_node.md5,
                         )
                     )
 
-        if self.event_bus:
-            for ev in copied_events:
-                await self.event_bus.publish(ev)
+        await self._publish_events(copied_events)
 
     async def copy_item(
         self, email: str, id: int, to_path: str, autorename: bool
@@ -1183,19 +1182,17 @@ class FileService:
 
         async with self.session_manager.session() as session:
             vfs = VirtualFileSystem(session)
-            node = await vfs.get_node_by_id(user_id, id)
-            if not node:
-                raise FileNotFound(f"Source {id} not found")
-
-            # Immutability check
-            if await vfs.is_system_directory(user_id, node):
-                raise AccessDenied(f"Cannot copy system directory: {node.file_name}")
-
+            node = await self._get_mutable_node(
+                vfs,
+                user_id,
+                id,
+                action="copy",
+                not_found_message=f"Source {id} not found",
+            )
             source_parent_id = node.directory_id
             original_name = node.file_name
             original_full_path = await vfs.get_full_path(user_id, node.id)
 
-            # Resolve destination parent
             clean_to_path = to_path.strip("/")
             parent_id = 0
             new_name = node.file_name
@@ -1203,10 +1200,8 @@ class FileService:
             if clean_to_path:
                 dest_node = await vfs.resolve_path(user_id, clean_to_path)
                 if dest_node and dest_node.is_folder == "Y":
-                    # Destination is an existing folder, copy INTO it
                     parent_id = dest_node.id
                 else:
-                    # Destination is a new path (rename)
                     parts = clean_to_path.rsplit("/", 1)
                     if len(parts) == 2:
                         parent_path, new_name = parts
@@ -1220,32 +1215,24 @@ class FileService:
             new_node = await vfs.copy_node(
                 user_id, id, parent_id, autorename=autorename, new_name=new_name
             )
-
             if not new_node:
                 raise FileError(f"Copying item {id} to {parent_id} failed")
-
-            # Re-fetch the new full path for simplicity rather than trying to
-            # rebuild it.
-            full_path = await vfs.get_full_path(user_id, new_node.id)
-            entity = _to_file_entity(new_node, full_path)
-
-        if self.event_bus:
-            await self.event_bus.publish(
-                VfsItemCopiedEvent(
-                    user_id=user_id,
-                    source_id=id,
-                    new_id=entity.id,
-                    source_parent_id=source_parent_id,
-                    new_parent_id=entity.parent_id,
-                    original_name=original_name,
-                    new_name=entity.name,
-                    original_full_path=original_full_path,
-                    new_full_path=entity.full_path,
-                    is_folder=entity.is_folder,
-                    size=entity.size,
-                    md5=entity.md5,
-                )
+            entity = _to_file_entity(
+                new_node, await vfs.get_full_path(user_id, new_node.id)
             )
+
+        await self._publish_events(
+            [
+                _build_copied_event(
+                    user_id,
+                    entity,
+                    source_id=id,
+                    source_parent_id=source_parent_id,
+                    original_name=original_name,
+                    original_full_path=original_full_path,
+                )
+            ]
+        )
         return entity
 
     async def rename_item(self, user: str, id: int, new_name: str) -> None:
@@ -1254,48 +1241,38 @@ class FileService:
 
         async with self.session_manager.session() as session:
             vfs = VirtualFileSystem(session)
-            node = await vfs.get_node_by_id(user_id, id)
-            if not node:
-                raise FileNotFound("Source not found")
-
-            # Immutability check
-            if await vfs.is_system_directory(user_id, node):
-                raise AccessDenied(f"Cannot rename system directory: {node.file_name}")
-
-            # Check if name already exists in same directory
-            exists = await vfs._check_exists(
-                user_id, node.directory_id, new_name, node.is_folder
+            node = await self._get_mutable_node(
+                vfs,
+                user_id,
+                id,
+                action="rename",
+                not_found_message="Source not found",
             )
-            if exists:
+            if await vfs._check_exists(
+                user_id, node.directory_id, new_name, node.is_folder
+            ):
                 raise FileAlreadyExists("File already exists")
 
             original_parent_id = node.directory_id
             original_name = node.file_name
             original_full_path = await vfs.get_full_path(user_id, node.id)
 
-            # Perform rename by updating name in same directory
-            # TODO: Verify auto rename behavior here.
             await vfs.move_node(
                 user_id, id, node.directory_id, new_name, autorename=False
             )
-            new_full_path = await vfs.get_full_path(user_id, node.id)
-            entity = _to_file_entity(node, new_full_path)
+            entity = _to_file_entity(node, await vfs.get_full_path(user_id, node.id))
 
-        if self.event_bus and original_name != entity.name:
-            await self.event_bus.publish(
-                VfsItemMovedEvent(
-                    user_id=user_id,
-                    item_id=entity.id,
-                    original_parent_id=original_parent_id,
-                    new_parent_id=entity.parent_id,
-                    original_name=original_name,
-                    new_name=entity.name,
-                    original_full_path=original_full_path,
-                    new_full_path=entity.full_path,
-                    is_folder=entity.is_folder,
-                    size=entity.size,
-                    md5=entity.md5,
-                )
+        if original_name != entity.name:
+            await self._publish_events(
+                [
+                    _build_moved_event(
+                        user_id,
+                        entity,
+                        original_parent_id=original_parent_id,
+                        original_name=original_name,
+                        original_full_path=original_full_path,
+                    )
+                ]
             )
 
     async def get_folders_by_ids(
@@ -1312,43 +1289,21 @@ class FileService:
 
         async with self.session_manager.session() as session:
             vfs = VirtualFileSystem(session)
-
-            # 1. Fetch all folders in the parent directory
             raw_nodes = await vfs.list_directory(user_id, parent_id)
-            nodes = [n for n in raw_nodes if n.is_folder == BooleanEnum.YES]
-
-            # 2. Filter exclusions from id_list
-            nodes = [n for n in nodes if n.id not in id_list]
+            excluded_ids = set(id_list)
+            nodes = [
+                n
+                for n in raw_nodes
+                if n.is_folder == BooleanEnum.YES and n.id not in excluded_ids
+            ]
             if not nodes:
                 return results
 
-            base_path_clean = (await vfs.get_full_path(user_id, parent_id)).strip("/")
-
-            # 3. Build FolderDetail with lookahead
+            base_path = await vfs.get_full_path(user_id, parent_id)
             for node in nodes:
-                # Check for sub-folders (lookahead)
                 children = await vfs.list_directory(user_id, node.id)
                 has_subfolders = any(c.is_folder == BooleanEnum.YES for c in children)
-
-                # Construct FileEntity
-                full_path = (
-                    f"{base_path_clean}/{node.file_name}"
-                    if base_path_clean
-                    else node.file_name
-                )
-
-                entity = FileEntity(
-                    id=node.id,
-                    parent_id=node.directory_id,
-                    name=node.file_name,
-                    is_folder=True,
-                    size=node.size,
-                    md5=node.md5,
-                    create_time=int(node.create_time),
-                    update_time=int(node.update_time),
-                    full_path=full_path,
-                )
-
+                entity = _to_file_entity(node, _join_path(base_path, node.file_name))
                 results.append(
                     FolderDetail(entity=entity, has_subfolders=has_subfolders)
                 )
@@ -1428,17 +1383,18 @@ class FileService:
 
         await self.cleanup_unreferenced_blobs(candidate_keys)
 
-        if self.event_bus:
-            for node in purged_nodes:
-                await self.event_bus.publish(
-                    VfsItemPurgedEvent(
-                        item_id=node.id,
-                        user_id=node.user_id,
-                        name=node.file_name,
-                        is_folder=node.is_folder == "Y",
-                        md5=node.md5,
-                    )
+        await self._publish_events(
+            [
+                VfsItemPurgedEvent(
+                    item_id=node.id,
+                    user_id=node.user_id,
+                    name=node.file_name,
+                    is_folder=node.is_folder == "Y",
+                    md5=node.md5,
                 )
+                for node in purged_nodes
+            ]
+        )
 
     async def delete_from_recycle(self, user: str, id_list: list[int]) -> None:
         """Permanently delete items from recycle bin for a specific user using VFS."""
@@ -1458,22 +1414,11 @@ class FileService:
                 if restored and file_id is not None:
                     node = await vfs.get_node_by_id(user_id, file_id)
                     if node is not None:
-                        full_path = await vfs.get_full_path(user_id, node.id)
-                        restored_events.append(
-                            VfsItemCreatedEvent(
-                                user_id=user_id,
-                                item_id=node.id,
-                                parent_id=node.directory_id,
-                                name=node.file_name,
-                                is_folder=node.is_folder == "Y",
-                                full_path=full_path,
-                                size=node.size,
-                                md5=node.md5,
-                            )
+                        entity = _to_file_entity(
+                            node, await vfs.get_full_path(user_id, node.id)
                         )
-        if self.event_bus:
-            for ev in restored_events:
-                await self.event_bus.publish(ev)
+                        restored_events.append(_build_created_event(user_id, entity))
+        await self._publish_events(restored_events)
 
     async def clear_recycle(self, user: str) -> None:
         """Empty the recycle bin for a specific user using VFS."""
@@ -1498,14 +1443,12 @@ class FileService:
             for item in do_list:
                 dir_id = item.directory_id
                 if dir_id not in parent_paths:
-                    parent_paths[dir_id] = (
-                        await vfs.get_full_path(user_id, dir_id)
-                    ).strip("/")
-                base_path = parent_paths[dir_id]
-                full_path = (
-                    f"{base_path}/{item.file_name}" if base_path else item.file_name
+                    parent_paths[dir_id] = await vfs.get_full_path(user_id, dir_id)
+                results.append(
+                    _to_file_entity(
+                        item, _join_path(parent_paths[dir_id], item.file_name)
+                    )
                 )
-                results.append(_to_file_entity(item, full_path))
 
         return results
 
@@ -1527,20 +1470,11 @@ class FileService:
             folder_sizes = (
                 await vfs.get_folder_sizes(user_id, folder_ids) if folder_ids else {}
             )
+            base_path = await vfs.get_full_path(user_id, directory_id)
 
-            base_path_clean = (await vfs.get_full_path(user_id, directory_id)).strip(
-                "/"
-            )
-
-            # Mapping to FileEntity
             file_entities: list[FileEntity] = []
             for item in items:
-                full_path = (
-                    f"{base_path_clean}/{item.file_name}"
-                    if base_path_clean
-                    else item.file_name
-                )
-                entity = _to_file_entity(item, full_path)
+                entity = _to_file_entity(item, _join_path(base_path, item.file_name))
                 if entity.is_folder:
                     entity.size = folder_sizes.get(entity.id, 0)
                 file_entities.append(entity)
