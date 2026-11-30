@@ -4,6 +4,7 @@ import { normalizeTitleTranscripts } from '../../supernote/server/static/js/api/
 import { logout, setToken } from '../../supernote/server/static/js/api/http.js';
 import ActivityPanel from '../../supernote/server/static/js/components/ActivityPanel.js';
 import AiModelConfigCard from '../../supernote/server/static/js/components/AiModelConfigCard.js';
+import AiProvidersConfigSection from '../../supernote/server/static/js/components/AiProvidersConfigSection.js';
 import DigestCard from '../../supernote/server/static/js/components/digests/DigestCard.js';
 import FileBrowserPanel, {
     compareItems,
@@ -1002,6 +1003,7 @@ test('AiModelConfigCard: preserves prompt_override, clears stale model on provid
         );
         try {
             assert.equal(scope.result.textStatusLabel.value, 'gemini-2.5-flash (Summary)');
+            assert.equal(scope.result.pipelineStatusBadge.value?.label, 'Configured');
             assert.equal(scope.result.embeddingChanged.value, false);
 
             await scope.result.toggleEditor();
@@ -1034,8 +1036,308 @@ test('AiModelConfigCard: preserves prompt_override, clears stale model on provid
             failModels = true;
             await scope.result.loadModels();
             assert.match(String(scope.result.loadModelsError.value), /discovery down/);
+
+            // Provider updates forward 'updated' and immediately refresh discovered models while editing
+            failModels = false;
+            emitted.length = 0;
+            scope.result.editing.value = true;
+            const fakeProviderComp = {
+                domain: 'openai',
+                enabled: true,
+                running: true,
+                source: 'database',
+                readOnly: false,
+                runtimeConfigurable: true,
+                restartRequired: false,
+                config: {
+                    enabled: true,
+                    providers: { local: { base_url: 'http://localhost:11434/v1' } },
+                },
+            };
+            await scope.result.handleProviderUpdated(fakeProviderComp);
+            assert.equal(emitted.length, 1);
+            assert.equal(emitted[0][0], 'updated');
+            assert.equal(emitted[0][1][0].domain, 'openai');
+            assert.equal(scope.result.loadModelsError.value, null);
+            assert.equal(scope.result.discoveredProviders.value.length, 2);
         } finally {
             scope.unmount();
+        }
+
+        // Verify pipelineStatusBadge for Not configured and Partial (e.g. missing Vector Search)
+        const emptyScope = await mountComposable(() =>
+            AiModelConfigCard.setup(
+                {
+                    aiStatus: {
+                        hasApiKey: false,
+                        ocrEnabled: false,
+                        ocrModel: null,
+                        summaryEnabled: false,
+                        summaryModel: null,
+                        vectorSearchEnabled: false,
+                        embeddingModel: null,
+                        textEnabled: false,
+                        textModel: null,
+                        model: null,
+                    },
+                    aiComponent: props.aiComponent,
+                },
+                { emit() {} },
+            ),
+        );
+        try {
+            assert.equal(emptyScope.result.pipelineStatusBadge.value?.label, 'Not configured');
+        } finally {
+            emptyScope.unmount();
+        }
+
+        const partialScope = await mountComposable(() =>
+            AiModelConfigCard.setup(
+                {
+                    aiStatus: {
+                        ...props.aiStatus,
+                        vectorSearchEnabled: false,
+                        embeddingModel: null,
+                    },
+                    aiComponent: props.aiComponent,
+                },
+                { emit() {} },
+            ),
+        );
+        try {
+            assert.equal(partialScope.result.pipelineStatusBadge.value?.label, 'Partial (3/4)');
+            assert.equal(
+                partialScope.result.pipelineStatusBadge.value?.title,
+                'Not configured: Vector Search',
+            );
+        } finally {
+            partialScope.unmount();
+        }
+    } finally {
+        await logout({ reload: false });
+        globalThis.fetch = origFetch;
+    }
+});
+
+test('AiProvidersConfigSection: lists configured providers, adds/edits/removes Gemini & OpenAI-compatible entries, preserves omitted keys, and respects readOnly', async () => {
+    const origFetch = globalThis.fetch;
+    /** @type {Array<{ url: string, body: any }>} */
+    const putCalls = [];
+    /** @type {Array<[string, any[]]>} */
+    const emitted = [];
+    let failPut = false;
+
+    const props = {
+        geminiComponent: {
+            domain: 'gemini',
+            enabled: false,
+            running: false,
+            source: 'default',
+            readOnly: false,
+            runtimeConfigurable: true,
+            restartRequired: false,
+            config: { enabled: false, providers: {} },
+        },
+        openaiComponent: {
+            domain: 'openai',
+            enabled: true,
+            running: true,
+            source: 'database',
+            readOnly: false,
+            runtimeConfigurable: true,
+            restartRequired: false,
+            config: {
+                enabled: true,
+                providers: {
+                    ollama: { base_url: 'http://localhost:11434/v1' },
+                },
+            },
+        },
+    };
+
+    try {
+        setToken('admin-tok');
+        globalThis.fetch = async (url, init) => {
+            if (init?.method === 'PUT') {
+                const body = JSON.parse(String(init.body));
+                if (failPut) {
+                    return new Response(JSON.stringify({ errorMsg: 'save rejected' }), {
+                        status: 400,
+                    });
+                }
+                putCalls.push({ url: String(url), body });
+                const domain = String(url).endsWith('/gemini') ? 'gemini' : 'openai';
+                return new Response(
+                    JSON.stringify({
+                        success: true,
+                        component: {
+                            domain,
+                            enabled: Boolean(body.config.enabled),
+                            running: Boolean(body.config.enabled),
+                            source: 'database',
+                            readOnly: false,
+                            runtimeConfigurable: true,
+                            restartRequired: false,
+                            config: body.config,
+                        },
+                    }),
+                    { status: 200 },
+                );
+            }
+            throw new Error(`Unexpected fetch: ${url}`);
+        };
+
+        const scope = await mountComposable(() =>
+            AiProvidersConfigSection.setup(props, {
+                emit: (event, ...args) => emitted.push([event, args]),
+            }),
+        );
+        try {
+            // Only configured providers appear in the list (ollama, not unconfigured gemini)
+            assert.equal(scope.result.configuredProviders.value.length, 1);
+            assert.equal(scope.result.configuredProviders.value[0].name, 'ollama');
+            assert.equal(scope.result.canAddGemini.value, true);
+            assert.equal(scope.result.canAddOpenai.value, true);
+
+            // Add Google Gemini: requires API key
+            scope.result.openAddForm();
+            assert.equal(scope.result.formMode.value, 'add');
+            assert.equal(scope.result.draftDomain.value, 'gemini');
+            await scope.result.submitForm();
+            assert.match(String(scope.result.formError.value), /API key/);
+            assert.equal(putCalls.length, 0);
+
+            // Save Google Gemini with API key and base URL
+            scope.result.draftApiKey.value = 'AIzaSy-secret-key';
+            scope.result.draftBaseUrl.value = 'https://proxy.example/gemini';
+            await scope.result.submitForm();
+            assert.equal(scope.result.formMode.value, null);
+            assert.equal(scope.result.formError.value, null);
+            assert.equal(putCalls.length, 1);
+            assert.equal(putCalls[0].url, '/api/extended/system/components/gemini');
+            assert.deepEqual(putCalls[0].body.config, {
+                enabled: true,
+                providers: {
+                    gemini: {
+                        api_key: 'AIzaSy-secret-key',
+                        base_url: 'https://proxy.example/gemini',
+                    },
+                },
+            });
+            assert.equal(emitted.length, 1);
+
+            // Simulate parent updating geminiComponent (api_key stripped by backend)
+            props.geminiComponent = {
+                ...props.geminiComponent,
+                enabled: true,
+                running: true,
+                source: 'database',
+                config: {
+                    enabled: true,
+                    providers: { gemini: { base_url: 'https://proxy.example/gemini' } },
+                },
+            };
+
+            // Edit Gemini base_url with blank apiKey omits api_key to preserve stored key
+            const geminiRow = {
+                key: 'gemini:gemini',
+                domain: /** @type {'gemini'} */ ('gemini'),
+                name: 'gemini',
+                typeLabel: 'Google Gemini',
+                baseUrl: 'https://proxy.example/gemini',
+                source: 'database',
+                readOnly: false,
+                active: true,
+            };
+            scope.result.openEditForm(geminiRow);
+            scope.result.draftBaseUrl.value = 'https://proxy2.example/gemini';
+            scope.result.draftApiKey.value = '';
+            await scope.result.submitForm();
+            assert.equal(putCalls.length, 2);
+            assert.deepEqual(putCalls[1].body.config, {
+                enabled: true,
+                providers: {
+                    gemini: { base_url: 'https://proxy2.example/gemini' },
+                },
+            });
+            assert.equal(Object.hasOwn(putCalls[1].body.config.providers.gemini, 'api_key'), false);
+
+            // Remove Gemini disables component and clears providers.gemini
+            await scope.result.removeProvider(geminiRow);
+            assert.equal(putCalls.length, 3);
+            assert.deepEqual(putCalls[2].body.config, { enabled: false, providers: {} });
+
+            // Add OpenAI-compatible provider: validation catches duplicate, invalid, and reserved names
+            scope.result.openAddForm();
+            scope.result.draftDomain.value = 'openai';
+            scope.result.onDomainChange();
+            scope.result.draftName.value = 'ollama';
+            scope.result.draftBaseUrl.value = 'http://other:11434/v1';
+            await scope.result.submitForm();
+            assert.match(String(scope.result.formError.value), /already configured/);
+
+            scope.result.draftName.value = '__proto__';
+            await scope.result.submitForm();
+            assert.match(String(scope.result.formError.value), /Invalid endpoint name/);
+
+            // Valid OpenAI endpoint without API key explicitly sends api_key: null
+            scope.result.draftName.value = 'vllm';
+            scope.result.draftBaseUrl.value = 'http://localhost:8000/v1';
+            scope.result.draftApiKey.value = '';
+            await scope.result.submitForm();
+            assert.equal(scope.result.formMode.value, null);
+            assert.equal(putCalls.length, 4);
+            assert.equal(putCalls[3].url, '/api/extended/system/components/openai');
+            assert.deepEqual(putCalls[3].body.config, {
+                enabled: true,
+                providers: {
+                    ollama: { base_url: 'http://localhost:11434/v1' },
+                    vllm: { base_url: 'http://localhost:8000/v1', api_key: null },
+                },
+            });
+
+            // Error handling keeps form open with error message
+            scope.result.openEditForm(scope.result.configuredProviders.value[0]);
+            failPut = true;
+            await scope.result.submitForm();
+            assert.match(String(scope.result.formError.value), /save rejected/);
+            assert.equal(scope.result.formMode.value, 'edit');
+            failPut = false;
+
+            // Removing the last OpenAI provider disables the component
+            await scope.result.removeProvider(scope.result.configuredProviders.value[0]);
+            assert.equal(putCalls.length, 5);
+            assert.deepEqual(putCalls[4].body.config, { enabled: false, providers: {} });
+        } finally {
+            scope.unmount();
+        }
+
+        // Read-only components cannot add/edit/remove
+        const roScope = await mountComposable(() =>
+            AiProvidersConfigSection.setup(
+                {
+                    geminiComponent: {
+                        ...props.geminiComponent,
+                        source: 'env',
+                        readOnly: true,
+                    },
+                    openaiComponent: {
+                        ...props.openaiComponent,
+                        source: 'yaml',
+                        readOnly: true,
+                    },
+                },
+                { emit() {} },
+            ),
+        );
+        try {
+            assert.equal(roScope.result.canAddAny.value, false);
+            assert.equal(roScope.result.configuredProviders.value.length, 2);
+            const before = putCalls.length;
+            await roScope.result.removeProvider(roScope.result.configuredProviders.value[0]);
+            assert.equal(putCalls.length, before);
+        } finally {
+            roScope.unmount();
         }
     } finally {
         await logout({ reload: false });

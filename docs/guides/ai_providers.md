@@ -193,14 +193,14 @@ ai:
 
 See the [Configuration Reference](../reference/configuration.md) for all `ai` settings and environment variables.
 
-## Runtime model role configuration (Admin Web UI)
+## Runtime provider & model configuration (Admin Web UI)
 
-Once one or more providers are connected (for example via `SUPERNOTE_GEMINI_API_KEY`, `gemini_api_key`, or `ai.providers` in `config/config.yaml`), administrators can assign or change models for all four pipeline roles (**OCR**, **Summaries**, **Vector Search**, and **Text / Wiki**) live in **System → AI Processing Pipeline → Configure**:
+Administrators can connect AI providers and assign models for all four pipeline roles (**OCR**, **Summaries**, **Vector Search**, and **Text / Wiki**) live in **System → AI Processing Pipeline → Configure**:
 
-- **Live updates**: Role changes take effect immediately without restarting the server and persist in SQLite.
-- **Model discovery**: The editor queries configured providers via `GET /api/extended/ai/models` (also available via `supernote cloud ai models`) to populate model suggestions, with free-text entry as a fallback.
-- **Static overrides**: Configuring providers or API keys never locks role editing in the UI. However, if you explicitly set AI roles (`ai.ocr`, `ai.summary`, `ai.embedding`, `ai.text`) in `config/config.yaml` or via legacy `SUPERNOTE_GEMINI_*_MODEL` environment variables, the `ai` section becomes read-only (`YAML`/`ENV`) until those static role overrides are removed.
-- **Providers & API keys**: Adding new providers or rotating API keys is currently managed in `config/config.yaml` or environment variables (runtime provider and API key management in the Web UI is planned as a future enhancement).
+- **Live provider setup**: Connect Google Gemini (API key and optional custom base URL) or one or more OpenAI-compatible endpoints (such as Ollama, OpenAI, vLLM, or llama.cpp) directly in the **Providers** section. Changes take effect immediately without restarting the server and persist in SQLite.
+- **Secret handling**: Saved API keys are never returned by the API. Leaving the API key field blank when updating an existing provider preserves the stored key; removing a provider deletes its stored credentials.
+- **Model discovery & role assignment**: Saving a provider immediately refreshes `GET /api/extended/ai/models` (also available via `supernote cloud ai models`) so newly available models populate the four role selectors right away, with free-text entry as a fallback.
+- **Static overrides**: Provider components (`gemini`, `openai`) and role assignments (`ai`) track provenance independently. If a provider is configured via `config/config.yaml` or environment variables (such as `SUPERNOTE_GEMINI_API_KEY`), that provider section displays as read-only (`YAML`/`ENV`) while role editing remains editable unless AI roles are also statically set in `config/config.yaml` or legacy `SUPERNOTE_GEMINI_*_MODEL` environment variables.
 
 ## Next steps
 

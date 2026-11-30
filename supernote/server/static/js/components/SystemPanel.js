@@ -53,6 +53,8 @@ export default {
                 v-if="aiEnabled"
                 :ai-status="aiStatus"
                 :ai-component="aiComponent"
+                :gemini-component="geminiComponent"
+                :openai-component="openaiComponent"
                 @updated="handleAiConfigUpdated"
             />
 
@@ -187,6 +189,12 @@ export default {
         const aiComponent = computed(
             () => systemComponents.value.find((c) => c.domain === 'ai') || null,
         );
+        const geminiComponent = computed(
+            () => systemComponents.value.find((c) => c.domain === 'gemini') || null,
+        );
+        const openaiComponent = computed(
+            () => systemComponents.value.find((c) => c.domain === 'openai') || null,
+        );
 
         /**
          * Refresh AI status and component list after saving AI role configuration.
@@ -288,6 +296,8 @@ export default {
             capacity,
             aiStatus,
             aiComponent,
+            geminiComponent,
+            openaiComponent,
             systemComponents,
             showComponents,
             savingComponentDomain,

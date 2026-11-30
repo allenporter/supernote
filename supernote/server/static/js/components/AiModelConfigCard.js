@@ -2,6 +2,7 @@ import { computed, ref, watch } from 'vue';
 import { fetchAiModels, updateSystemComponent } from '../api/client.js';
 import { showToast } from '../composables/useToast.js';
 import { getErrorMessage } from '../utils/format.js';
+import AiProvidersConfigSection from './AiProvidersConfigSection.js';
 
 /**
  * @typedef {'ocr' | 'summary' | 'embedding' | 'text'} AiRoleKey
@@ -74,12 +75,21 @@ function buildRoleDraft(roleCfg) {
 
 export default {
     name: 'AiModelConfigCard',
+    components: { AiProvidersConfigSection },
     props: {
         aiStatus: {
             type: Object,
             default: null,
         },
         aiComponent: {
+            type: Object,
+            default: null,
+        },
+        geminiComponent: {
+            type: Object,
+            default: null,
+        },
+        openaiComponent: {
             type: Object,
             default: null,
         },
@@ -90,9 +100,11 @@ export default {
             <div class="flex items-center justify-between gap-2 flex-wrap">
                 <div class="flex items-center gap-2 flex-wrap">
                     <span class="text-xs font-bold uppercase tracking-wider text-stone-500">AI Processing Pipeline</span>
-                    <span v-if="aiStatus && isAnyRoleActive"
-                        class="text-emerald-700 bg-emerald-50 border-emerald-200 px-2 py-0.5 text-[10px] font-mono font-semibold rounded-md border">
-                        Active
+                    <span v-if="pipelineStatusBadge"
+                        :class="pipelineStatusBadge.badgeClass"
+                        :title="pipelineStatusBadge.title"
+                        class="px-2 py-0.5 text-[10px] font-mono font-semibold rounded-md border">
+                        {{ pipelineStatusBadge.label }}
                     </span>
                     <span v-if="aiComponent && aiComponent.source !== 'default'"
                         :class="sourceBadgeClass"
@@ -105,12 +117,12 @@ export default {
                     type="button"
                     :aria-expanded="String(editing)"
                     class="px-2.5 py-1 rounded-lg border border-stone-200/90 bg-white hover:bg-stone-50 text-xs font-semibold text-slate-700 shadow-sm transition-colors">
-                    {{ editing ? 'Hide' : (aiComponent.readOnly ? 'Details' : 'Configure') }}
+                    {{ editing ? 'Hide' : (canEditAny ? 'Configure' : 'Details') }}
                 </button>
             </div>
 
-            <!-- 4-Role Status Summary -->
-            <div v-if="aiStatus" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+            <!-- 4-Role Status Summary (hidden while inline role editor is open to avoid duplication) -->
+            <div v-if="aiStatus && (!editing || aiComponent?.readOnly)" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
                 <div v-for="card in statusCards" :key="card.key"
                     class="bg-white p-2.5 rounded-lg border border-stone-200/80 flex flex-col gap-1 min-w-0">
                     <div class="flex items-center justify-between gap-1">
@@ -123,22 +135,34 @@ export default {
                     </span>
                 </div>
             </div>
-            <div v-else class="animate-pulse bg-stone-200 h-14 rounded-lg"></div>
+            <div v-else-if="!aiStatus" class="animate-pulse bg-stone-200 h-14 rounded-lg"></div>
 
-            <!-- Admin Inline Role Editor -->
-            <div v-if="editing && aiComponent" class="pt-3 border-t border-stone-200/90 space-y-3">
-                <div v-if="aiComponent.readOnly"
-                    class="px-3 py-2.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900">
-                    AI role assignments are managed by <span class="font-mono font-semibold">{{ sourceLabel }}</span> configuration and are read-only here.
-                    Remove <span class="font-mono">ai</span> role settings from <span class="font-mono">config.yaml</span> or environment variables to edit roles at runtime.
-                </div>
+            <!-- Admin Inline Providers & Role Editor -->
+            <div v-if="editing && aiComponent" class="pt-3 border-t border-stone-200/90 space-y-4">
+                <AiProvidersConfigSection
+                    v-if="geminiComponent || openaiComponent"
+                    :gemini-component="geminiComponent"
+                    :openai-component="openaiComponent"
+                    @updated="handleProviderUpdated"
+                />
 
-                <form v-else @submit.prevent="handleSave" class="space-y-3">
+                <div :class="(geminiComponent || openaiComponent) ? 'pt-3 border-t border-stone-200/80 space-y-3' : 'space-y-3'">
+                    <div v-if="geminiComponent || openaiComponent">
+                        <h4 class="text-xs font-bold uppercase tracking-wider text-stone-500">Pipeline Roles</h4>
+                    </div>
+
+                    <div v-if="aiComponent.readOnly"
+                        class="px-3 py-2.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                        AI role assignments are managed by <span class="font-mono font-semibold">{{ sourceLabel }}</span> configuration and are read-only here.
+                        Remove <span class="font-mono">ai</span> role settings from <span class="font-mono">config.yaml</span> or environment variables to edit roles at runtime.
+                    </div>
+
+                    <form v-else @submit.prevent="handleSave" class="space-y-3">
                     <div class="flex items-center justify-between gap-2 flex-wrap">
                         <p class="text-xs text-stone-600">
                             Assign a configured provider and model to each role. Changes apply immediately without restarting.
                         </p>
-                        <button @click="loadModels" :disabled="loadingModels" type="button"
+                        <button v-if="showRoleInputs" @click="loadModels" :disabled="loadingModels" type="button"
                             class="px-2.5 py-1 rounded-lg border border-stone-200 bg-white hover:bg-stone-50 disabled:opacity-50 text-[11px] font-semibold text-slate-700 transition-colors">
                             {{ loadingModels ? 'Refreshing…' : 'Refresh Models' }}
                         </button>
@@ -158,93 +182,95 @@ export default {
                     </div>
 
                     <div v-if="!loadingModels && !loadModelsError && discoveredProviders.length === 0"
-                        class="px-3 py-2.5 rounded-lg bg-stone-100 border border-stone-200 text-xs text-stone-700">
-                        No AI providers are currently configured. Add provider credentials or endpoints in <span class="font-mono">config.yaml</span>
-                        (e.g. <span class="font-mono">ai.providers</span>) or <span class="font-mono">SUPERNOTE_GEMINI_API_KEY</span>, then restart to assign models here.
+                        class="px-3 py-2.5 rounded-lg bg-stone-100 border border-stone-200 text-xs text-stone-600">
+                        Add a provider above to assign models to OCR, Summaries, Vector Search, and Text / Wiki.
                     </div>
 
-                    <div class="space-y-2.5">
-                        <div v-for="role in roles" :key="role.key"
-                            class="bg-white border border-stone-200/90 rounded-lg p-3 space-y-2">
-                            <div class="flex items-center justify-between gap-2">
-                                <div class="min-w-0">
-                                    <div class="text-xs font-bold text-slate-900">{{ role.label }}</div>
-                                    <div class="text-[11px] text-stone-500">{{ role.description }}</div>
+                    <template v-if="showRoleInputs">
+                        <div class="space-y-2.5">
+                            <div v-for="role in roles" :key="role.key"
+                                class="bg-white border border-stone-200/90 rounded-lg p-3 space-y-2">
+                                <div class="flex items-center justify-between gap-2">
+                                    <div class="min-w-0">
+                                        <div class="text-xs font-bold text-slate-900">{{ role.label }}</div>
+                                        <div class="text-[11px] text-stone-500">{{ role.description }}</div>
+                                    </div>
+                                    <button v-if="drafts[role.key].provider || drafts[role.key].model"
+                                        @click="clearRole(role.key)"
+                                        type="button"
+                                        class="shrink-0 px-2 py-0.5 rounded border border-stone-200 bg-stone-50 hover:bg-stone-100 text-[11px] font-medium text-stone-600 transition-colors">
+                                        Clear
+                                    </button>
                                 </div>
-                                <button v-if="drafts[role.key].provider || drafts[role.key].model"
-                                    @click="clearRole(role.key)"
-                                    type="button"
-                                    class="shrink-0 px-2 py-0.5 rounded border border-stone-200 bg-stone-50 hover:bg-stone-100 text-[11px] font-medium text-stone-600 transition-colors">
-                                    Clear
-                                </button>
-                            </div>
-                            <div class="grid grid-cols-1 sm:grid-cols-12 gap-2">
-                                <label class="sm:col-span-4 flex flex-col gap-1 text-[11px] font-medium text-stone-600">
-                                    Provider
-                                    <select v-model="drafts[role.key].provider"
-                                        @change="onProviderChange(role.key)"
-                                        class="w-full px-2.5 py-1.5 rounded-lg border border-stone-200 bg-white text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15">
-                                        <option value="">{{ role.emptyOption }}</option>
-                                        <option v-for="opt in providerOptionsFor(role.key)" :key="opt.name" :value="opt.name">
-                                            {{ opt.label }}
-                                        </option>
-                                    </select>
-                                </label>
-                                <label class="sm:col-span-6 flex flex-col gap-1 text-[11px] font-medium text-stone-600">
-                                    Model
-                                    <input v-model.trim="drafts[role.key].model"
-                                        :list="'ai-models-' + role.key"
-                                        :disabled="!drafts[role.key].provider"
-                                        :placeholder="drafts[role.key].provider ? 'Select or type a model ID' : role.emptyOption"
-                                        type="text"
-                                        class="w-full px-2.5 py-1.5 rounded-lg border border-stone-200 bg-white disabled:bg-stone-50 disabled:text-stone-400 text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15" />
-                                    <datalist :id="'ai-models-' + role.key">
-                                        <option v-for="m in modelOptionsFor(role.key)" :key="m" :value="m"></option>
-                                    </datalist>
-                                </label>
-                                <label class="sm:col-span-2 flex flex-col gap-1 text-[11px] font-medium text-stone-600">
-                                    Concurrency
-                                    <input v-model.number="drafts[role.key].maxConcurrency"
-                                        :disabled="!drafts[role.key].provider"
-                                        type="number"
-                                        min="1"
-                                        class="w-full px-2.5 py-1.5 rounded-lg border border-stone-200 bg-white disabled:bg-stone-50 disabled:text-stone-400 text-xs font-mono text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-slate-900/15" />
-                                </label>
+                                <div class="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                                    <label class="sm:col-span-4 flex flex-col gap-1 text-[11px] font-medium text-stone-600">
+                                        Provider
+                                        <select v-model="drafts[role.key].provider"
+                                            @change="onProviderChange(role.key)"
+                                            class="w-full px-2.5 py-1.5 rounded-lg border border-stone-200 bg-white text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15">
+                                            <option value="">{{ role.emptyOption }}</option>
+                                            <option v-for="opt in providerOptionsFor(role.key)" :key="opt.name" :value="opt.name">
+                                                {{ opt.label }}
+                                            </option>
+                                        </select>
+                                    </label>
+                                    <label class="sm:col-span-6 flex flex-col gap-1 text-[11px] font-medium text-stone-600">
+                                        Model
+                                        <input v-model.trim="drafts[role.key].model"
+                                            :list="'ai-models-' + role.key"
+                                            :disabled="!drafts[role.key].provider"
+                                            :placeholder="drafts[role.key].provider ? 'Select or type a model ID' : role.emptyOption"
+                                            type="text"
+                                            class="w-full px-2.5 py-1.5 rounded-lg border border-stone-200 bg-white disabled:bg-stone-50 disabled:text-stone-400 text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15" />
+                                        <datalist :id="'ai-models-' + role.key">
+                                            <option v-for="m in modelOptionsFor(role.key)" :key="m" :value="m"></option>
+                                        </datalist>
+                                    </label>
+                                    <label class="sm:col-span-2 flex flex-col gap-1 text-[11px] font-medium text-stone-600">
+                                        Concurrency
+                                        <input v-model.number="drafts[role.key].maxConcurrency"
+                                            :disabled="!drafts[role.key].provider"
+                                            type="number"
+                                            min="1"
+                                            class="w-full px-2.5 py-1.5 rounded-lg border border-stone-200 bg-white disabled:bg-stone-50 disabled:text-stone-400 text-xs font-mono text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-slate-900/15" />
+                                    </label>
+                                </div>
                             </div>
                         </div>
-                    </div>
 
-                    <div v-if="embeddingChanged"
-                        class="px-3 py-2 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900">
-                        Changing the embedding model does not automatically re-index existing notebooks. Reprocess notebooks if vector dimensions or embedding spaces differ.
-                    </div>
+                        <div v-if="embeddingChanged"
+                            class="px-3 py-2 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                            Changing the embedding model does not automatically re-index existing notebooks. Reprocess notebooks if vector dimensions or embedding spaces differ.
+                        </div>
 
-                    <div v-if="saveError" role="alert"
-                        class="px-3 py-2 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800 break-words">
-                        {{ saveError }}
-                    </div>
+                        <div v-if="saveError" role="alert"
+                            class="px-3 py-2 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800 break-words">
+                            {{ saveError }}
+                        </div>
 
-                    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
-                        <p class="text-[11px] text-stone-500">
-                            Providers and API keys are managed in <span class="font-mono">config.yaml</span> or environment variables.
-                        </p>
-                        <div class="flex items-center gap-2 shrink-0">
+                        <div class="flex items-center justify-end gap-2 pt-1">
                             <button @click="cancelEditor" :disabled="saving" type="button"
                                 class="px-3 py-1.5 rounded-lg border border-stone-200 bg-white hover:bg-stone-50 disabled:opacity-50 text-xs font-semibold text-slate-700 transition-colors">
                                 Cancel
                             </button>
                             <button type="submit" :disabled="saving"
                                 class="px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-semibold shadow-sm transition-colors">
-                                {{ saving ? 'Saving…' : 'Save Changes' }}
+                                {{ saving ? 'Saving…' : 'Save Roles' }}
                             </button>
                         </div>
-                    </div>
+                    </template>
                 </form>
+                </div>
             </div>
         </div>
     `,
     /**
-     * @param {{ aiStatus: AiStatus | null, aiComponent: SystemComponentStatus | null }} props
+     * @param {{
+     *   aiStatus: AiStatus | null,
+     *   aiComponent: SystemComponentStatus | null,
+     *   geminiComponent?: SystemComponentStatus | null,
+     *   openaiComponent?: SystemComponentStatus | null,
+     * }} props
      * @param {{ emit: (event: string, ...args: any[]) => void }} ctx
      */
     setup(props, { emit }) {
@@ -299,6 +325,38 @@ export default {
             );
         });
 
+        const pipelineStatusBadge = computed(() => {
+            const s = props.aiStatus;
+            if (!s) return null;
+            const roleStates = [
+                { label: 'OCR', active: Boolean(s.ocrEnabled) },
+                { label: 'Summaries', active: Boolean(s.summaryEnabled) },
+                { label: 'Vector Search', active: Boolean(s.vectorSearchEnabled) },
+                { label: 'Text / Wiki', active: Boolean(s.textEnabled) },
+            ];
+            const activeCount = roleStates.filter((r) => r.active).length;
+            const missing = roleStates.filter((r) => !r.active).map((r) => r.label);
+            if (activeCount === 0) {
+                return {
+                    label: 'Not configured',
+                    title: 'No AI pipeline roles are configured yet',
+                    badgeClass: 'text-stone-600 bg-stone-100 border-stone-200',
+                };
+            }
+            if (activeCount < roleStates.length) {
+                return {
+                    label: `Partial (${activeCount}/${roleStates.length})`,
+                    title: `Not configured: ${missing.join(', ')}`,
+                    badgeClass: 'text-amber-800 bg-amber-50 border-amber-200',
+                };
+            }
+            return {
+                label: 'Configured',
+                title: 'All AI pipeline roles are configured',
+                badgeClass: 'text-emerald-700 bg-emerald-50 border-emerald-200',
+            };
+        });
+
         const textStatusLabel = computed(() => {
             const s = props.aiStatus;
             if (!s?.textEnabled) return 'Disabled';
@@ -346,6 +404,14 @@ export default {
             ];
         });
 
+        const canEditAny = computed(() =>
+            Boolean(
+                (props.aiComponent && !props.aiComponent.readOnly) ||
+                    (props.geminiComponent && !props.geminiComponent.readOnly) ||
+                    (props.openaiComponent && !props.openaiComponent.readOnly),
+            ),
+        );
+
         const sourceLabel = computed(() => {
             const src = props.aiComponent?.source || 'default';
             return SOURCE_LABELS[src] || String(src);
@@ -365,6 +431,11 @@ export default {
         const providerErrors = computed(() =>
             discoveredProviders.value.filter((p) => Boolean(p.error)),
         );
+
+        const showRoleInputs = computed(() => {
+            if (discoveredProviders.value.length > 0 || loadModelsError.value) return true;
+            return AI_ROLES.some((r) => Boolean(drafts.value[r.key].provider));
+        });
 
         const embeddingChanged = computed(() => {
             const saved = buildRoleDraft(props.aiComponent?.config?.embedding);
@@ -400,6 +471,17 @@ export default {
                 if (!props.aiComponent?.readOnly) {
                     await loadModels();
                 }
+            }
+        };
+
+        /**
+         * Forward provider component updates to `SystemPanel` and immediately refresh discovered models.
+         * @param {SystemComponentStatus} updated
+         */
+        const handleProviderUpdated = async (updated) => {
+            emit('updated', updated);
+            if (editing.value && !props.aiComponent?.readOnly) {
+                await loadModels();
             }
         };
 
@@ -515,14 +597,18 @@ export default {
             discoveredProviders,
             drafts,
             isAnyRoleActive,
+            pipelineStatusBadge,
             statusCards,
             textStatusLabel,
+            canEditAny,
             sourceLabel,
             sourceBadgeClass,
             providerErrors,
+            showRoleInputs,
             embeddingChanged,
             loadModels,
             toggleEditor,
+            handleProviderUpdated,
             cancelEditor,
             clearRole,
             providerOptionsFor,
