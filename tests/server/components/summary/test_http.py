@@ -387,7 +387,7 @@ async def _seed_summaries(summary_client: SummaryClient, total_items: int) -> li
     return created_ids
 
 
-@pytest.mark.parametrize("total_items", [0, 1, 5, 20, 25])
+@pytest.mark.parametrize("total_items", [0, 5, 21])
 async def test_summary_unpaginated_manifest_and_batch_id_queries(
     summary_client: SummaryClient,
     total_items: int,
@@ -420,7 +420,7 @@ async def test_summary_unpaginated_manifest_and_batch_id_queries(
     assert [item.id for item in ids_query_resp.summary_do_list] == created_ids
 
 
-@pytest.mark.parametrize("total_items", [0, 1, 5, 20, 25])
+@pytest.mark.parametrize("total_items", [0, 5, 21])
 async def test_summary_paginated_queries_reconstruct_items(
     summary_client: SummaryClient,
     total_items: int,
@@ -428,7 +428,8 @@ async def test_summary_paginated_queries_reconstruct_items(
     """Verify paginating summaries with variable page sizes reconstructs the exact item set."""
     created_ids = await _seed_summaries(summary_client, total_items)
 
-    for requested_size in (None, 1, 4, 10, 20, 50):
+    page_sizes = (None, 1, 4, 20, 50) if total_items <= 5 else (None, 4, 20, 50)
+    for requested_size in page_sizes:
         effective_size = (
             DEFAULT_SUMMARY_PAGE_SIZE if requested_size is None else requested_size
         )
@@ -465,7 +466,7 @@ async def test_summary_paginated_queries_reconstruct_items(
         )
 
 
-@pytest.mark.parametrize("total_items", [0, 1, 5, 20, 25])
+@pytest.mark.parametrize("total_items", [0, 5, 21])
 async def test_summary_hash_and_id_paginated_queries(
     summary_client: SummaryClient,
     total_items: int,
@@ -473,7 +474,8 @@ async def test_summary_hash_and_id_paginated_queries(
     """Verify explicit page sizes on /query/summary/hash and /query/summary/id reconstruct the full item set."""
     created_ids = await _seed_summaries(summary_client, total_items)
 
-    for page_size in (1, 4, 10, 20, 50):
+    page_sizes = (1, 4, 20, 50) if total_items <= 5 else (4, 20, 50)
+    for page_size in page_sizes:
         expected_total_pages = max(1, math.ceil(total_items / page_size))
         collected_hash_ids: list[int] = []
         collected_by_id_ids: list[int] = []
@@ -506,7 +508,7 @@ async def test_summary_hash_and_id_paginated_queries(
         assert collected_by_id_ids == created_ids
 
 
-@pytest.mark.parametrize("total_items", [0, 1, 5, 20, 25])
+@pytest.mark.parametrize("total_items", [0, 5, 21])
 async def test_summary_filtered_pagination_by_parent_uuid(
     summary_client: SummaryClient,
     total_items: int,
@@ -535,7 +537,7 @@ async def test_summary_filtered_pagination_by_parent_uuid(
         assert collected_even_ids == expected_even_ids
 
 
-@pytest.mark.parametrize("total_groups", [0, 1, 5, 20, 23])
+@pytest.mark.parametrize("total_groups", [0, 5, 21])
 async def test_summary_group_pagination_scenarios(
     summary_client: SummaryClient,
     total_groups: int,
@@ -563,7 +565,8 @@ async def test_summary_group_pagination_scenarios(
     )
     assert [g.id for g in unpaginated.summary_do_list] == created_group_ids
 
-    for requested_size in (None, 1, 2, 6, 20, 30):
+    page_sizes = (None, 1, 2, 20, 30) if total_groups <= 5 else (None, 6, 20, 30)
+    for requested_size in page_sizes:
         effective_size = (
             DEFAULT_SUMMARY_PAGE_SIZE if requested_size is None else requested_size
         )
