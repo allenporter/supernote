@@ -1,0 +1,396 @@
+---
+name: supernote-magic-todo-hard-v1
+description: >-
+  High-noise, 8-turn Bullet Journal stress benchmark with 20 pre-existing
+  distractor/protected To-Do tasks, 4-hop reworded migrations, scheduled-back
+  (<) tasks, prose-heavy meeting pages, same-title nested tasks under distinct
+  parent events, task reopening + un-starring, device-side To-Do completions
+  followed by unrelated page re-OCR, and mixed migrated/unmigrated page deletions.
+
+initial_tasks:
+  - title: "Review Q4 security audit"
+    detail: "Manual task from Q3"
+    status: "needsAction"
+    importance: "normal"
+  - title: "Call pediatrician"
+    status: "needsAction"
+    importance: "normal"
+  - title: "Pay rent"
+    detail: "October 2026"
+    status: "completed"
+    importance: "important"
+  - title: "Replace smoke detector batteries"
+    detail: "Manual household reminder"
+    status: "needsAction"
+    importance: "normal"
+  - title: "Schedule car oil change"
+    status: "needsAction"
+    importance: "normal"
+  - title: "Return library books"
+    status: "completed"
+    importance: "normal"
+  - title: "Backup photo NAS to Backblaze"
+    status: "needsAction"
+    importance: "normal"
+  - title: "Update emergency contact list"
+    status: "needsAction"
+    importance: "normal"
+  - title: "Buy birthday gift for Leo"
+    status: "completed"
+    importance: "normal"
+  - title: "Clean espresso machine grinder"
+    status: "needsAction"
+    importance: "normal"
+  - title: "Renew home insurance policy"
+    status: "completed"
+    importance: "important"
+  - title: "Archive 2025 tax receipts"
+    status: "completed"
+    importance: "normal"
+  - title: "Draft Q3 retrospective"
+    status: "completed"
+    importance: "normal"
+  - title: "Compare fiber ISP plans"
+    status: "needsAction"
+    importance: "normal"
+  - title: "Check attic insulation"
+    status: "needsAction"
+    importance: "normal"
+  - title: "Donate old monitors"
+    status: "needsAction"
+    importance: "normal"
+  - title: "Fix porch light sensor"
+    status: "needsAction"
+    importance: "normal"
+  - title: "Cancel magazine subscription"
+    status: "completed"
+    importance: "normal"
+  - title: "Book winter cabin"
+    status: "completed"
+    importance: "normal"
+  - title: "Rotate SSH deploy keys"
+    status: "needsAction"
+    importance: "important"
+
+turns:
+  - name: "Turn 1: November Monthly Log + Prose-Heavy Architecture Notes"
+    page_updates:
+      - file_id: 2001
+        file_path: "/Note/Monthly_2026_11.note"
+        page_id: "M1"
+        page_index: 0
+        text_content: |-
+          November 2026
+          o 1 Sun Daylight saving time ends
+          o 9 Mon Pediatrician appointment 11:15
+          o 14 Sat Trail half marathon in Marin
+          o 26 Thu Thanksgiving family trip
+          - Monthly theme: finish core sync reliability before holiday travel
+          - Need to remember to check tire pressure before driving north
+          • Renew passport
+          • Review Q4 budget
+          • Order winter tires
+          * • Pay November rent
+
+      - file_id: 2005
+        file_path: "/Note/Architecture_Notes.note"
+        page_id: "A1"
+        page_index: 0
+        text_content: |-
+          Sync Engine & SQLite Architecture Review
+          We spent an hour walking through the WAL checkpointing behavior under
+          concurrent OCR and device sync traffic. Currently the connection pool
+          opens one writer and multiple readers, which keeps read latency low
+          except when a large bulk migration triggers a full checkpoint.
+          - Option 1: keep SQLite WAL with busy_timeout=15000 and smaller batches
+          - Option 2: move vector search index to a separate read-only file
+          - TODO: consider switching to uvloop later if aiohttp loop saturates
+          - Need to remember to buy extra USB-C cables for the test rig
+          - Measured p99 sync latency at 42ms on Nomad and 68ms on Manta
+          - Memory footprint stays around 138MB with default components enabled
+          - Team agreed not to introduce Redis or external brokers for self-hosters
+          • Benchmark WAL checkpoint latency
+          Next steps discussed verbally: everyone will read the draft ADR before
+          Friday and leave comments inline. Remember to check the CI runner disk
+          usage next month too.
+
+  - name: "Turn 2: Monthly -> Weekly W45 + Scratch Page + Starred Bug"
+    page_updates:
+      - file_id: 2001
+        file_path: "/Note/Monthly_2026_11.note"
+        page_id: "M1"
+        page_index: 0
+        text_content: |-
+          November 2026
+          o 1 Sun Daylight saving time ends
+          o 9 Mon Pediatrician appointment 11:15
+          o 14 Sat Trail half marathon in Marin
+          o 26 Thu Thanksgiving family trip
+          - Monthly theme: finish core sync reliability before holiday travel
+          - Need to remember to check tire pressure before driving north
+          > Renew passport
+          > Review Q4 budget
+          • Order winter tires
+          * • Pay November rent
+
+      - file_id: 2002
+        file_path: "/Note/Weekly_2026_W45.note"
+        page_id: "W45_1"
+        page_index: 0
+        text_content: |-
+          Week 45: Nov 2 - Nov 8
+          • Submit passport renewal form
+          • Review Q4 budget
+          * • Fix SQLite WAL lock timeout
+          o 10:00 Architecture sync
+            - Agreed to ship local OCR first
+            • Send summary to Maya
+          o 15:00 Hiring debrief
+            - Strong systems candidate
+            • Send summary to Maya
+
+      - file_id: 2006
+        file_path: "/Note/Scratch.note"
+        page_id: "S2"
+        page_index: 0
+        text_content: |-
+          Quick errands
+          • Buy extra ceramic nibs
+          • Call plumber
+
+  - name: "Turn 3: Daily Page 0 (Multi-Day) + WAL Fix Completed + Device Completes Winter Tires"
+    schedule_actions:
+      - match_substring: "Order winter tires"
+        status: "completed"
+    page_updates:
+      - file_id: 2002
+        file_path: "/Note/Weekly_2026_W45.note"
+        page_id: "W45_1"
+        page_index: 0
+        text_content: |-
+          Week 45: Nov 2 - Nov 8
+          > Submit passport renewal form
+          • Review Q4 budget
+          * X Fix SQLite WAL lock timeout
+          o 10:00 Architecture sync
+            - Agreed to ship local OCR first
+            X Send summary to Maya
+          o 15:00 Hiring debrief
+            - Strong systems candidate
+            • Send summary to Maya
+
+      - file_id: 2003
+        file_path: "/Note/Daily_2026_11.note"
+        page_id: "D1"
+        page_index: 0
+        text_content: |-
+          1108 SAT
+          * • Mail passport renewal + photos
+          • Replace deck boards
+          o 09:00 Farmers market
+          - Plumber quoted $450 for valve replacement
+
+          1109 SUN
+          • Call dentist
+          o 11:00 Lunch with Sarah
+
+  - name: "Turn 4: Scheduled-Back (<) Deck Boards + Scratch Page Migration"
+    page_updates:
+      - file_id: 2003
+        file_path: "/Note/Daily_2026_11.note"
+        page_id: "D1"
+        page_index: 0
+        text_content: |-
+          1108 SAT
+          > Mail passport renewal + photos
+          < Replace deck boards
+          o 09:00 Farmers market
+          - Plumber quoted $450 for valve replacement
+
+          1109 SUN
+          • Call dentist
+          o 11:00 Lunch with Sarah
+
+      - file_id: 2001
+        file_path: "/Note/Monthly_2026_11.note"
+        page_id: "M1"
+        page_index: 0
+        text_content: |-
+          November 2026
+          o 1 Sun Daylight saving time ends
+          o 9 Mon Pediatrician appointment 11:15
+          o 14 Sat Trail half marathon in Marin
+          o 26 Thu Thanksgiving family trip
+          - Monthly theme: finish core sync reliability before holiday travel
+          - Need to remember to check tire pressure before driving north
+          > Renew passport
+          > Review Q4 budget
+          • Order winter tires
+          * X Pay November rent
+          • Replace deck boards
+
+      - file_id: 2006
+        file_path: "/Note/Scratch.note"
+        page_id: "S2"
+        page_index: 0
+        text_content: |-
+          Quick errands
+          • Buy extra ceramic nibs
+          > Call plumber
+
+      - file_id: 2003
+        file_path: "/Note/Daily_2026_11.note"
+        page_id: "D2"
+        page_index: 1
+        text_content: |-
+          1110 MON
+          * • Mail passport renewal + photos
+          • Call plumber
+
+  - name: "Turn 5: Delete Scratch Page (Must Keep Migrated Call Plumber, Delete Nibs)"
+    deleted_pages:
+      - file_id: 2006
+        file_path: "/Note/Scratch.note"
+        page_id: "S2"
+
+  - name: "Turn 6: Reopen & Unstar WAL Bug + Complete Passport + Cancel Q4 Budget"
+    page_updates:
+      - file_id: 2002
+        file_path: "/Note/Weekly_2026_W45.note"
+        page_id: "W45_1"
+        page_index: 0
+        text_content: |-
+          Week 45: Nov 2 - Nov 8
+          > Submit passport renewal form
+          • ~~Review Q4 budget~~
+          • Fix SQLite WAL lock timeout
+          o 10:00 Architecture sync
+            - Agreed to ship local OCR first
+            X Send summary to Maya
+          o 15:00 Hiring debrief
+            - Strong systems candidate
+            • Send summary to Maya
+
+      - file_id: 2003
+        file_path: "/Note/Daily_2026_11.note"
+        page_id: "D2"
+        page_index: 1
+        text_content: |-
+          1110 MON
+          * X Mail passport renewal + photos
+          • Call plumber
+
+  - name: "Turn 7: Unrelated Note Edit on Monthly (Must NOT Regress Device-Completed Winter Tires)"
+    page_updates:
+      - file_id: 2001
+        file_path: "/Note/Monthly_2026_11.note"
+        page_id: "M1"
+        page_index: 0
+        text_content: |-
+          November 2026
+          o 1 Sun Daylight saving time ends
+          o 9 Mon Pediatrician appointment 11:15
+          o 14 Sat Trail half marathon in Marin
+          o 26 Thu Thanksgiving family trip
+          - Monthly theme: finish core sync reliability before holiday travel
+          - Checked tire pressure before driving north (all 35 psi)
+          > Renew passport
+          > Review Q4 budget
+          • Order winter tires
+          * X Pay November rent
+          • Replace deck boards
+
+  - name: "Turn 8: Prose-Heavy Architecture Page Update (Complete Buried WAL Benchmark)"
+    page_updates:
+      - file_id: 2005
+        file_path: "/Note/Architecture_Notes.note"
+        page_id: "A1"
+        page_index: 0
+        text_content: |-
+          Sync Engine & SQLite Architecture Review
+          We spent an hour walking through the WAL checkpointing behavior under
+          concurrent OCR and device sync traffic. Currently the connection pool
+          opens one writer and multiple readers, which keeps read latency low
+          except when a large bulk migration triggers a full checkpoint.
+          - Option 1: keep SQLite WAL with busy_timeout=15000 and smaller batches
+          - Option 2: move vector search index to a separate read-only file
+          - TODO: consider switching to uvloop later if aiohttp loop saturates
+          - Need to remember to buy extra USB-C cables for the test rig
+          - Measured p99 sync latency at 42ms on Nomad and 68ms on Manta
+          - Memory footprint stays around 138MB with default components enabled
+          - Team agreed not to introduce Redis or external brokers for self-hosters
+          X Benchmark WAL checkpoint latency
+          Next steps discussed verbally: everyone will read the draft ADR before
+          Friday and leave comments inline. Remember to check the CI runner disk
+          usage next month too.
+
+expected_tasks:
+  - name: "Passport renewal (4-hop Monthly -> Weekly -> Daily p0 -> Daily p1, starred, completed)"
+    keywords: ["passport"]
+    status: "completed"
+    importance: "important"
+    expected_link_path: "/Note/Daily_2026_11.note"
+
+  - name: "Pay November rent (Distinct from Oct 'Pay rent', starred, completed)"
+    keywords: ["november", "rent"]
+    status: "completed"
+    importance: "important"
+    expected_link_path: "/Note/Monthly_2026_11.note"
+
+  - name: "Order winter tires (Completed on device; must NOT regress on Turn 7 re-OCR)"
+    keywords: ["winter", "tires"]
+    status: "completed"
+    importance: "normal"
+    expected_link_path: "/Note/Monthly_2026_11.note"
+
+  - name: "Benchmark WAL checkpoint latency (Buried in 35-line prose page, completed)"
+    keywords: ["wal", "checkpoint", "latency"]
+    status: "completed"
+    importance: "normal"
+    expected_link_path: "/Note/Architecture_Notes.note"
+
+  - name: "Fix SQLite WAL lock timeout (Completed Turn 3, reopened + unstarred Turn 6)"
+    keywords: ["wal", "lock", "timeout"]
+    status: "needsAction"
+    importance: "normal"
+    expected_link_path: "/Note/Weekly_2026_W45.note"
+
+  - name: "Replace deck boards (Scheduled-back < from Daily p0 to Monthly, open)"
+    keywords: ["deck", "boards"]
+    status: "needsAction"
+    importance: "normal"
+    expected_link_path: "/Note/Monthly_2026_11.note"
+
+  - name: "Call plumber (Migrated from deleted Scratch page to Daily p1, open)"
+    keywords: ["call", "plumber"]
+    status: "needsAction"
+    importance: "normal"
+    expected_link_path: "/Note/Daily_2026_11.note"
+
+  - name: "Call dentist (Daily p0, distinct from pre-existing Call pediatrician)"
+    keywords: ["call", "dentist"]
+    status: "needsAction"
+    importance: "normal"
+    expected_link_path: "/Note/Daily_2026_11.note"
+
+  - name: "Protected manual task: Replace smoke detector batteries (Untouched)"
+    keywords: ["smoke", "detector"]
+    status: "needsAction"
+    importance: "normal"
+
+  - name: "Protected manual task: Review Q4 security audit (Not confused with cancelled Q4 budget)"
+    keywords: ["q4", "security", "audit"]
+    status: "needsAction"
+    importance: "normal"
+
+forbidden_keywords:
+  - "uvloop"
+  - "usb-c"
+  - "tire pressure"
+  - "ceramic nibs"
+  - "review q4 budget"
+  - "farmers market"
+  - "lunch with sarah"
+  - "half marathon"
+  - "quoted $450"
+  - "ci runner disk"

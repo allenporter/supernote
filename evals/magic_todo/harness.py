@@ -49,8 +49,10 @@ __all__ = [
     "MagicTodoEvalDataset",
     "MagicTodoEvalReport",
     "MagicTodoExpectedTask",
+    "MagicTodoInitialTask",
     "MagicTodoPageDeletion",
     "MagicTodoPageUpdate",
+    "MagicTodoScheduleAction",
     "MagicTodoTaskSnapshot",
     "MagicTodoTurn",
     "format_markdown_report",
@@ -114,12 +116,32 @@ class MagicTodoPageDeletion:
 
 
 @dataclass(frozen=True)
+class MagicTodoInitialTask:
+    """Pre-existing Supernote To-Do task seeded before turn 1 (clutter or protected task)."""
+
+    title: str
+    detail: str = ""
+    status: str = "needsAction"
+    importance: str = "normal"
+
+
+@dataclass(frozen=True)
+class MagicTodoScheduleAction:
+    """User-side To-Do mutation executed directly on the device (`actor='user:device'`)."""
+
+    match_substring: str
+    status: str | None = None
+    importance: str | None = None
+
+
+@dataclass(frozen=True)
 class MagicTodoTurn:
-    """One chronological batch of notebook changes followed by a `MagicTodoAgent.sync_once()` cycle."""
+    """One chronological batch of notebook/task changes followed by a `MagicTodoAgent.sync_once()` cycle."""
 
     name: str
     page_updates: tuple[MagicTodoPageUpdate, ...] = ()
     deleted_pages: tuple[MagicTodoPageDeletion, ...] = ()
+    schedule_actions: tuple[MagicTodoScheduleAction, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -141,6 +163,7 @@ class MagicTodoEvalDataset:
     description: str
     turns: tuple[MagicTodoTurn, ...]
     expected_tasks: tuple[MagicTodoExpectedTask, ...]
+    initial_tasks: tuple[MagicTodoInitialTask, ...] = ()
     forbidden_keywords: tuple[str, ...] = ()
 
 
@@ -219,8 +242,25 @@ def load_magic_todo_dataset(path: Path) -> MagicTodoEvalDataset:
                 )
                 for d in t.get("deleted_pages", [])
             ),
+            schedule_actions=tuple(
+                MagicTodoScheduleAction(
+                    match_substring=str(s["match_substring"]),
+                    status=str(s["status"]) if s.get("status") else None,
+                    importance=str(s["importance"]) if s.get("importance") else None,
+                )
+                for s in t.get("schedule_actions", [])
+            ),
         )
         for t in raw.get("turns", [])
+    )
+    initial = tuple(
+        MagicTodoInitialTask(
+            title=str(it["title"]),
+            detail=str(it.get("detail", "")),
+            status=str(it.get("status", "needsAction")),
+            importance=str(it.get("importance", "normal")),
+        )
+        for it in raw.get("initial_tasks", [])
     )
     expected = tuple(
         MagicTodoExpectedTask(
@@ -240,6 +280,7 @@ def load_magic_todo_dataset(path: Path) -> MagicTodoEvalDataset:
         description=str(raw.get("description", "")),
         turns=turns,
         expected_tasks=expected,
+        initial_tasks=initial,
         forbidden_keywords=forbidden,
     )
 
@@ -469,8 +510,44 @@ async def _run_single_arm(
                 event_types=arm.event_types(),
             )
 
+            # Seed pre-existing tasks without emitting events into the agent's window
+            if dataset.initial_tasks:
+                seed_schedule = ScheduleService(
+                    session_manager=session_manager, event_bus=None
+                )
+                for it in dataset.initial_tasks:
+                    await seed_schedule.create_task(
+                        _EVAL_USER_ID,
+                        title=it.title,
+                        detail=it.detail,
+                        status=it.status,
+                        importance=it.importance,
+                    )
+
             last_text_by_page: dict[tuple[int, str], str] = {}
             for turn in dataset.turns:
+                for sched in turn.schedule_actions:
+                    rows = await schedule_service.list_tasks(_EVAL_USER_ID)
+                    needle = sched.match_substring.lower()
+                    for row in rows:
+                        if row.task_id and needle in (row.title or "").lower():
+                            upd_kwargs: dict[str, Any] = {}
+                            if sched.status is not None:
+                                upd_kwargs["status"] = sched.status
+                                upd_kwargs["completed_time_ms"] = (
+                                    int(time.time() * 1000)
+                                    if sched.status == "completed"
+                                    else 0
+                                )
+                            if sched.importance is not None:
+                                upd_kwargs["importance"] = sched.importance
+                            if upd_kwargs:
+                                with bind_event_actor("user:device"):
+                                    await schedule_service.update_task(
+                                        _EVAL_USER_ID, row.task_id, **upd_kwargs
+                                    )
+                            break
+
                 for upd in turn.page_updates:
                     key = (upd.file_id, upd.page_id)
                     previous_text = last_text_by_page.get(key)
