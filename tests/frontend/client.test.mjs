@@ -473,6 +473,7 @@ test('client.js: fetchAiModels unwraps provider discovery list and returns [] on
                 providerType: 'openai',
                 capabilities: ['ocr', 'summary', 'embedding', 'text'],
                 models: ['qwen2.5-vl:7b'],
+                defaultModels: {},
                 error: null,
             },
         ]);

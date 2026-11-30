@@ -85,5 +85,9 @@ async def async_setup_ocr(core: ServerCore, registrar: AiRegistrar) -> None:
 
     registrar.register_ocr("apple", _create)
     registrar.register_model_lister(
-        "apple", _list_models, singleton=True, provider_names=_provider_names
+        "apple",
+        _list_models,
+        singleton=True,
+        provider_names=_provider_names,
+        default_models={"ocr": "vision-accurate"},
     )

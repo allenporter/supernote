@@ -7,7 +7,7 @@ import os
 from collections.abc import Generator
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 import yaml
@@ -1122,6 +1122,22 @@ async def test_gemini_live_api_key_rotation_and_clearing(
         .api_key
         == "sk-old"
     )
+
+    # Discovery exposes server-side defaultModels for Gemini from ServerConfig.
+    ai_comp = loader.get("ai")
+    assert isinstance(ai_comp, AiComponent)
+    with patch(
+        "supernote.server.components.gemini.backend.GeminiBackend.list_models",
+        AsyncMock(return_value=["gemini-3.5-flash-lite", "gemini-embedding-2"]),
+    ):
+        discovered = await ai_comp.discover_models()
+    assert len(discovered) == 1
+    assert discovered[0].default_models == {
+        "ocr": ServerConfig.gemini_ocr_model,
+        "summary": ServerConfig.gemini_ocr_model,
+        "embedding": ServerConfig.gemini_embedding_model,
+        "text": ServerConfig.gemini_ocr_model,
+    }
 
     # Rotating `api_key` updates `providers.gemini.api_key` cleanly.
     await service.update_component_config(

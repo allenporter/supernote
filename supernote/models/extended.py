@@ -610,6 +610,10 @@ class WebAiProviderModelsVO(DataClassJSONMixin):
     """AI roles this provider backend can serve (e.g. ``['ocr']`` for Apple Vision, or all four for Gemini/OpenAI)."""
     models: list[str] = field(default_factory=list)
     """Sorted model IDs discovered from this provider."""
+    default_models: dict[str, str] = field(
+        default_factory=dict, metadata=field_options(alias="defaultModels")
+    )
+    """Recommended default model IDs keyed by AI role (e.g. ``{'ocr': 'gemini-3.5-flash-lite'}``)."""
     error: str | None = None
     """Non-fatal error message if live model discovery failed."""
 

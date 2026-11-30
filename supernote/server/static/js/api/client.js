@@ -578,13 +578,29 @@ export async function fetchAiModels() {
             errorPrefix: 'Failed to discover AI models',
         });
         if (!Array.isArray(data?.providers)) return [];
-        return data.providers.map((/** @type {any} */ p) => ({
-            name: String(p?.name || ''),
-            providerType: String(p?.providerType || ''),
-            capabilities: Array.isArray(p?.capabilities) ? p.capabilities.map(String) : [],
-            models: Array.isArray(p?.models) ? p.models.map(String) : [],
-            error: typeof p?.error === 'string' && p.error ? p.error : null,
-        }));
+        return data.providers.map((/** @type {any} */ p) => {
+            /** @type {Record<string, string>} */
+            const defaultModels = {};
+            if (
+                p?.defaultModels &&
+                typeof p.defaultModels === 'object' &&
+                !Array.isArray(p.defaultModels)
+            ) {
+                for (const [role, model] of Object.entries(p.defaultModels)) {
+                    if (typeof model === 'string' && model) {
+                        defaultModels[role] = model;
+                    }
+                }
+            }
+            return {
+                name: String(p?.name || ''),
+                providerType: String(p?.providerType || ''),
+                capabilities: Array.isArray(p?.capabilities) ? p.capabilities.map(String) : [],
+                models: Array.isArray(p?.models) ? p.models.map(String) : [],
+                defaultModels,
+                error: typeof p?.error === 'string' && p.error ? p.error : null,
+            };
+        });
     } catch (e) {
         if (e instanceof ApiError && e.status === 403) {
             return [];

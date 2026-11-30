@@ -972,6 +972,12 @@ test('AiModelConfigCard: preserves prompt_override, clears stale model on provid
                                 providerType: 'gemini',
                                 capabilities: ['ocr', 'summary', 'embedding', 'text'],
                                 models: ['gemini-2.5-flash', 'gemini-2.5-pro'],
+                                defaultModels: {
+                                    ocr: 'gemini-3.5-flash-lite',
+                                    summary: 'gemini-3.5-flash-lite',
+                                    embedding: 'gemini-embedding-2',
+                                    text: 'gemini-3.5-flash-lite',
+                                },
                                 error: null,
                             },
                         ],
@@ -1158,13 +1164,19 @@ test('AiModelConfigCard: preserves prompt_override, clears stale model on provid
             assert.equal(freshScope.result.drafts.value.embedding.model, 'gemini-embedding-2');
             assert.equal(freshScope.result.drafts.value.text.provider, '');
 
-            // Selecting gemini on text role auto-fills flash-lite; embedding role sorts embed models first
+            // Selecting gemini on text role auto-fills flash-lite from server defaultModels; embedding role sorts embed models first
             freshScope.result.discoveredProviders.value = [
                 {
                     name: 'gemini',
                     providerType: 'gemini',
                     capabilities: ['ocr', 'summary', 'embedding', 'text'],
                     models: ['gemini-3.5-flash-lite', 'gemini-embedding-2', 'gemini-2.5-pro'],
+                    defaultModels: {
+                        ocr: 'gemini-3.5-flash-lite',
+                        summary: 'gemini-3.5-flash-lite',
+                        embedding: 'gemini-embedding-2',
+                        text: 'gemini-3.5-flash-lite',
+                    },
                     error: null,
                 },
             ];

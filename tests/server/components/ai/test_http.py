@@ -161,6 +161,7 @@ async def test_ai_models_endpoint_discovers_providers_and_degrades_gracefully(
                 "providerType": "broken",
                 "capabilities": ["ocr"],
                 "models": [],
+                "defaultModels": {},
                 "error": "connection refused",
             },
             {
@@ -168,6 +169,7 @@ async def test_ai_models_endpoint_discovers_providers_and_degrades_gracefully(
                 "providerType": "fake_ai",
                 "capabilities": ["ocr", "summary", "embedding", "text"],
                 "models": ["fake-embed", "fake-ocr", "fake-summary", "fake-text"],
+                "defaultModels": {},
                 "error": None,
             },
             {
@@ -175,6 +177,7 @@ async def test_ai_models_endpoint_discovers_providers_and_degrades_gracefully(
                 "providerType": "slow",
                 "capabilities": ["ocr"],
                 "models": [],
+                "defaultModels": {},
                 "error": "Timed out after 10s listing models",
             },
         ],

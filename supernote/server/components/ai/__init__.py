@@ -156,6 +156,7 @@ class AiRegistrar:
         self._embedding_factories: dict[str, EmbeddingModelFactory] = {}
         self._text_factories: dict[str, TextModelFactory] = {}
         self._model_listers: dict[str, ModelLister] = {}
+        self._default_models: dict[str, dict[str, str]] = {}
         self._provider_names: dict[str, Callable[[], Sequence[str]]] = {}
         self._singleton_providers: set[str] = set()
 
@@ -193,12 +194,17 @@ class AiRegistrar:
         *,
         singleton: bool = False,
         provider_names: Callable[[], Sequence[str]] | None = None,
+        default_models: Mapping[str, str] | None = None,
     ) -> None:
         """Register an async model discovery callback for ``provider_type``."""
         key = _normalize_provider_type(provider_type)
         if key in self._model_listers:
             raise ValueError(f"Model lister for provider {key!r} is already registered")
         self._model_listers[key] = lister
+        if default_models:
+            self._default_models[key] = {
+                str(role): str(model) for role, model in default_models.items() if model
+            }
         if provider_names is not None:
             self._provider_names[key] = provider_names
         if singleton:
@@ -252,6 +258,7 @@ class AiRegistrar:
 
         async def _discover_one(name: str, p_type: str) -> WebAiProviderModelsVO | None:
             capabilities = self.capabilities_for(p_type)
+            default_models = dict(self._default_models.get(p_type, {}))
             lister = self._model_listers.get(p_type)
             if lister is None:
                 return WebAiProviderModelsVO(
@@ -259,6 +266,7 @@ class AiRegistrar:
                     provider_type=p_type,
                     capabilities=capabilities,
                     models=[],
+                    default_models=default_models,
                 )
             try:
                 models = await asyncio.wait_for(
@@ -271,6 +279,7 @@ class AiRegistrar:
                     provider_type=p_type,
                     capabilities=capabilities,
                     models=sorted({m for m in models if m}),
+                    default_models=default_models,
                 )
             except TimeoutError:
                 return WebAiProviderModelsVO(
@@ -278,6 +287,7 @@ class AiRegistrar:
                     provider_type=p_type,
                     capabilities=capabilities,
                     models=[],
+                    default_models=default_models,
                     error=f"Timed out after {int(_DISCOVERY_TIMEOUT_SECONDS)}s listing models",
                 )
             except AIError as err:
@@ -286,6 +296,7 @@ class AiRegistrar:
                     provider_type=p_type,
                     capabilities=capabilities,
                     models=[],
+                    default_models=default_models,
                     error=str(err),
                 )
 
