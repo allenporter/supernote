@@ -96,8 +96,8 @@ class Event:
 class DomainEvent(Event, DataClassJSONMixin):
     """Base class for domain events recorded in `f_user_event` and dumped directly to the wire."""
 
-    EVENT_TYPE: ClassVar[DomainEventType]
-    ENTITY_TYPE: ClassVar[DomainEntityType]
+    EVENT_TYPE: ClassVar[str]
+    ENTITY_TYPE: ClassVar[str]
     DEFAULT_ACTOR: ClassVar[str] = "user:web"
 
     user_id: int
@@ -157,8 +157,8 @@ class VfsItemPurgedEvent(Event):
 class NoteProcessingCompletedEvent(DomainEvent):
     """Triggered when the asynchronous processing pipeline for a .note file completes."""
 
-    EVENT_TYPE: ClassVar[DomainEventType] = DomainEventType.NOTE_PROCESSING_COMPLETED
-    ENTITY_TYPE: ClassVar[DomainEntityType] = DomainEntityType.FILE
+    EVENT_TYPE: ClassVar[str] = DomainEventType.NOTE_PROCESSING_COMPLETED
+    ENTITY_TYPE: ClassVar[str] = DomainEntityType.FILE
     DEFAULT_ACTOR: ClassVar[str] = "system:processor"
 
     file_id: int = field(metadata=field_options(serialize=str))
@@ -177,7 +177,7 @@ class NoteProcessingCompletedEvent(DomainEvent):
 class NoteProcessingFailedEvent(NoteProcessingCompletedEvent):
     """Triggered when a processing module fails for a .note file or page."""
 
-    EVENT_TYPE: ClassVar[DomainEventType] = DomainEventType.NOTE_PROCESSING_FAILED
+    EVENT_TYPE: ClassVar[str] = DomainEventType.NOTE_PROCESSING_FAILED
 
     module_name: str = ""
     error: str = ""
@@ -188,7 +188,7 @@ class NoteProcessingFailedEvent(NoteProcessingCompletedEvent):
 class NotePagesDeltaEvent(NoteProcessingCompletedEvent):
     """Triggered when structural page changes (add/modify/move/delete) are detected in a .note file."""
 
-    EVENT_TYPE: ClassVar[DomainEventType] = DomainEventType.NOTE_PAGES_DELTA
+    EVENT_TYPE: ClassVar[str] = DomainEventType.NOTE_PAGES_DELTA
 
     added_pages: list[str] = field(default_factory=list)
     modified_pages: list[str] = field(default_factory=list)
@@ -202,8 +202,8 @@ class NotePagesDeltaEvent(NoteProcessingCompletedEvent):
 class NotePageTranscribedEvent(NoteProcessingCompletedEvent):
     """Triggered when OCR finishes updating a single notebook page's text transcript."""
 
-    EVENT_TYPE: ClassVar[DomainEventType] = DomainEventType.NOTE_PAGE_TRANSCRIBED
-    ENTITY_TYPE: ClassVar[DomainEntityType] = DomainEntityType.NOTE_PAGE
+    EVENT_TYPE: ClassVar[str] = DomainEventType.NOTE_PAGE_TRANSCRIBED
+    ENTITY_TYPE: ClassVar[str] = DomainEntityType.NOTE_PAGE
 
     page_id: str = ""
     page_index: int = 0
@@ -251,8 +251,8 @@ def _link_file_id(links: str | None) -> int | None:
 class ScheduleTaskCreatedEvent(DomainEvent):
     """Triggered when a schedule task is created."""
 
-    EVENT_TYPE: ClassVar[DomainEventType] = DomainEventType.SCHEDULE_TASK_CREATED
-    ENTITY_TYPE: ClassVar[DomainEntityType] = DomainEntityType.SCHEDULE_TASK
+    EVENT_TYPE: ClassVar[str] = DomainEventType.SCHEDULE_TASK_CREATED
+    ENTITY_TYPE: ClassVar[str] = DomainEntityType.SCHEDULE_TASK
 
     task_id: str
     task_list_id: str | None = None
@@ -276,7 +276,7 @@ class ScheduleTaskCreatedEvent(DomainEvent):
 class ScheduleTaskUpdatedEvent(ScheduleTaskCreatedEvent):
     """Triggered when semantic fields on a schedule task are updated."""
 
-    EVENT_TYPE: ClassVar[DomainEventType] = DomainEventType.SCHEDULE_TASK_UPDATED
+    EVENT_TYPE: ClassVar[str] = DomainEventType.SCHEDULE_TASK_UPDATED
 
     changed_fields: dict[str, list[Any]] = field(default_factory=dict)
     """Map of changed semantic field names to `[old_value, new_value]` pairs."""
@@ -297,8 +297,8 @@ class ScheduleTaskUpdatedEvent(ScheduleTaskCreatedEvent):
 class ScheduleTaskDeletedEvent(DomainEvent):
     """Triggered when a schedule task is deleted."""
 
-    EVENT_TYPE: ClassVar[DomainEventType] = DomainEventType.SCHEDULE_TASK_DELETED
-    ENTITY_TYPE: ClassVar[DomainEntityType] = DomainEntityType.SCHEDULE_TASK
+    EVENT_TYPE: ClassVar[str] = DomainEventType.SCHEDULE_TASK_DELETED
+    ENTITY_TYPE: ClassVar[str] = DomainEntityType.SCHEDULE_TASK
 
     task_id: str
     task_list_id: str | None = None
@@ -339,8 +339,8 @@ class SummaryTagDeletedEvent(Event):
 class SummaryCreatedEvent(DomainEvent):
     """Triggered when a summary group or leaf summary item is created."""
 
-    EVENT_TYPE: ClassVar[DomainEventType] = DomainEventType.SUMMARY_CREATED
-    ENTITY_TYPE: ClassVar[DomainEntityType] = DomainEntityType.SUMMARY
+    EVENT_TYPE: ClassVar[str] = DomainEventType.SUMMARY_CREATED
+    ENTITY_TYPE: ClassVar[str] = DomainEntityType.SUMMARY
 
     summary: SummaryItem
     equipment_no: str | None = None
@@ -358,15 +358,15 @@ class SummaryCreatedEvent(DomainEvent):
 class SummaryUpdatedEvent(SummaryCreatedEvent):
     """Triggered when a summary group or leaf summary item is updated."""
 
-    EVENT_TYPE: ClassVar[DomainEventType] = DomainEventType.SUMMARY_UPDATED
+    EVENT_TYPE: ClassVar[str] = DomainEventType.SUMMARY_UPDATED
 
 
 @dataclass
 class SummaryDeletedEvent(DomainEvent):
     """Triggered when a summary group or leaf summary item is deleted."""
 
-    EVENT_TYPE: ClassVar[DomainEventType] = DomainEventType.SUMMARY_DELETED
-    ENTITY_TYPE: ClassVar[DomainEntityType] = DomainEntityType.SUMMARY
+    EVENT_TYPE: ClassVar[str] = DomainEventType.SUMMARY_DELETED
+    ENTITY_TYPE: ClassVar[str] = DomainEntityType.SUMMARY
 
     summary_id: int = field(metadata=field_options(serialize=str))
     is_summary_group: bool = False
@@ -387,8 +387,8 @@ class SummaryDeletedEvent(DomainEvent):
 class SummaryTranscribedEvent(DomainEvent):
     """Triggered when OCR finishes transcribing a handwritten Digest annotation."""
 
-    EVENT_TYPE: ClassVar[DomainEventType] = DomainEventType.SUMMARY_TRANSCRIBED
-    ENTITY_TYPE: ClassVar[DomainEntityType] = DomainEntityType.SUMMARY
+    EVENT_TYPE: ClassVar[str] = DomainEventType.SUMMARY_TRANSCRIBED
+    ENTITY_TYPE: ClassVar[str] = DomainEntityType.SUMMARY
     DEFAULT_ACTOR: ClassVar[str] = "system:processor"
 
     summary_id: int = field(metadata=field_options(serialize=str))
@@ -412,8 +412,8 @@ class SummaryTranscribedEvent(DomainEvent):
 class VfsItemCreatedEvent(DomainEvent):
     """Triggered when a VFS file or directory is created, uploaded, or restored from recycle."""
 
-    EVENT_TYPE: ClassVar[DomainEventType] = DomainEventType.FILE_CREATED
-    ENTITY_TYPE: ClassVar[DomainEntityType] = DomainEntityType.FILE
+    EVENT_TYPE: ClassVar[str] = DomainEventType.FILE_CREATED
+    ENTITY_TYPE: ClassVar[str] = DomainEntityType.FILE
 
     item_id: int = field(metadata=field_options(serialize=str))
     parent_id: int = field(metadata=field_options(serialize=str))
@@ -437,8 +437,8 @@ class VfsItemCreatedEvent(DomainEvent):
 class VfsContentUpdatedEvent(DomainEvent):
     """Triggered when an existing VFS file is overwritten with new content."""
 
-    EVENT_TYPE: ClassVar[DomainEventType] = DomainEventType.FILE_CONTENT_UPDATED
-    ENTITY_TYPE: ClassVar[DomainEntityType] = DomainEntityType.FILE
+    EVENT_TYPE: ClassVar[str] = DomainEventType.FILE_CONTENT_UPDATED
+    ENTITY_TYPE: ClassVar[str] = DomainEntityType.FILE
 
     item_id: int = field(metadata=field_options(serialize=str))
     parent_id: int = field(metadata=field_options(serialize=str))
@@ -462,8 +462,8 @@ class VfsContentUpdatedEvent(DomainEvent):
 class VfsItemMovedEvent(DomainEvent):
     """Triggered when a VFS file or directory is renamed in-place or moved to a new directory."""
 
-    EVENT_TYPE: ClassVar[DomainEventType] = DomainEventType.FILE_MOVED
-    ENTITY_TYPE: ClassVar[DomainEntityType] = DomainEntityType.FILE
+    EVENT_TYPE: ClassVar[str] = DomainEventType.FILE_MOVED
+    ENTITY_TYPE: ClassVar[str] = DomainEntityType.FILE
 
     item_id: int = field(metadata=field_options(serialize=str))
     original_parent_id: int = field(metadata=field_options(serialize=str))
@@ -490,8 +490,8 @@ class VfsItemMovedEvent(DomainEvent):
 class VfsItemCopiedEvent(DomainEvent):
     """Triggered when a VFS file or directory is copied."""
 
-    EVENT_TYPE: ClassVar[DomainEventType] = DomainEventType.FILE_COPIED
-    ENTITY_TYPE: ClassVar[DomainEntityType] = DomainEntityType.FILE
+    EVENT_TYPE: ClassVar[str] = DomainEventType.FILE_COPIED
+    ENTITY_TYPE: ClassVar[str] = DomainEntityType.FILE
 
     source_id: int = field(metadata=field_options(serialize=str))
     new_id: int = field(metadata=field_options(serialize=str))
@@ -519,8 +519,8 @@ class VfsItemCopiedEvent(DomainEvent):
 class VfsItemDeletedEvent(DomainEvent):
     """Triggered when a VFS file or directory is soft-deleted into the recycle bin."""
 
-    EVENT_TYPE: ClassVar[DomainEventType] = DomainEventType.FILE_DELETED
-    ENTITY_TYPE: ClassVar[DomainEntityType] = DomainEntityType.FILE
+    EVENT_TYPE: ClassVar[str] = DomainEventType.FILE_DELETED
+    ENTITY_TYPE: ClassVar[str] = DomainEntityType.FILE
 
     item_id: int = field(metadata=field_options(serialize=str))
     parent_id: int = field(metadata=field_options(serialize=str))
@@ -582,7 +582,7 @@ class LocalEventBus:
     """A simple in-process event bus using asyncio."""
 
     def __init__(self) -> None:
-        self._subscribers: dict[type[Event], list[tuple[EventHandler, bool]]] = {}
+        self._subscriptions: list[tuple[type[Event], EventHandler, bool, bool]] = []
         self._background_tasks: set[asyncio.Task[None]] = set()
 
     def subscribe[E: Event](
@@ -591,30 +591,43 @@ class LocalEventBus:
         handler: Callable[[E], Awaitable[Any]],
         *,
         inline: bool = False,
+        include_subclasses: bool = False,
     ) -> None:
         """Subscribe a handler to an event type.
 
         When `inline=True`, `publish()` awaits the handler directly in subscription
-        order before returning.
+        order before returning. When `include_subclasses=True`, the handler also
+        receives instances of any subclass of `event_type` (e.g. subscribing to
+        `DomainEvent` captures all domain events including component-defined ones).
         """
-        if event_type not in self._subscribers:
-            self._subscribers[event_type] = []
-        self._subscribers[event_type].append((handler, inline))
-        logger.debug(f"Subscribed {handler} to {event_type.__name__} (inline={inline})")
+        self._subscriptions.append((event_type, handler, inline, include_subclasses))
+        logger.debug(
+            f"Subscribed {handler} to {event_type.__name__} "
+            f"(inline={inline}, include_subclasses={include_subclasses})"
+        )
 
     async def publish(self, event: Event) -> None:
-        """Publish an event to all subscribers."""
+        """Publish an event to all matching subscribers in registration order."""
         event_type = type(event)
-        if event_type in self._subscribers:
-            for handler, inline in self._subscribers[event_type]:
-                if inline:
-                    await self._safe_execute(handler, event)
-                else:
-                    # We fire and forget using create_task to ensure background execution
-                    # and not block the caller (e.g., the API response).
-                    task = asyncio.create_task(self._safe_execute(handler, event))
-                    self._background_tasks.add(task)
-                    task.add_done_callback(self._background_tasks.discard)
+        matched = [
+            (handler, inline)
+            for sub_type, handler, inline, include_subclasses in self._subscriptions
+            if (
+                isinstance(event, sub_type)
+                if include_subclasses
+                else event_type is sub_type
+            )
+        ]
+
+        for handler, inline in matched:
+            if inline:
+                await self._safe_execute(handler, event)
+            else:
+                # We fire and forget using create_task to ensure background execution
+                # and not block the caller (e.g., the API response).
+                task = asyncio.create_task(self._safe_execute(handler, event))
+                self._background_tasks.add(task)
+                task.add_done_callback(self._background_tasks.discard)
 
     async def wait_idle(self) -> None:
         """Wait for all scheduled background event handler tasks to complete.

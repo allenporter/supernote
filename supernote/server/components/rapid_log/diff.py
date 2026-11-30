@@ -13,9 +13,10 @@ import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
-from enum import Enum
 
-from .parser import RapidLogItem, RapidLogKind, parse_rapid_log
+from supernote.models.rapid_log import RapidLogChangeType, RapidLogKind
+
+from .parser import RapidLogItem, parse_rapid_log
 
 __all__ = [
     "RapidLogChangeType",
@@ -27,15 +28,6 @@ __all__ = [
 _SIMILARITY_THRESHOLD = 0.82
 _NON_ALNUM_RE = re.compile(r"[^\w\s]", re.UNICODE)
 _WHITESPACE_RE = re.compile(r"\s+")
-
-
-class RapidLogChangeType(str, Enum):
-    """Classification of a structural change between two Rapid Log snapshots."""
-
-    ADDED = "ADDED"
-    REMOVED = "REMOVED"
-    STATE_CHANGED = "STATE_CHANGED"
-    UPDATED = "UPDATED"
 
 
 @dataclass(frozen=True, slots=True)

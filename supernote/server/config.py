@@ -429,6 +429,12 @@ class ServerConfig(DataClassYAMLMixin):
     Env Var: `SUPERNOTE_METRICS_PATH`
     """
 
+    rapid_log: dict[str, Any] = field(
+        default_factory=dict,
+        metadata={"component": "rapid_log"},
+    )
+    """Raw configuration section for the opt-in Bullet Journal Rapid Logging component."""
+
     webhooks: dict[str, Any] = field(
         default_factory=dict,
         metadata={"component": "webhooks"},

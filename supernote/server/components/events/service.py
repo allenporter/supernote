@@ -44,22 +44,6 @@ from supernote.server.events import (
     DomainEvent,
     DomainEventRecorded,
     LocalEventBus,
-    NotePagesDeltaEvent,
-    NotePageTranscribedEvent,
-    NoteProcessingCompletedEvent,
-    NoteProcessingFailedEvent,
-    ScheduleTaskCreatedEvent,
-    ScheduleTaskDeletedEvent,
-    ScheduleTaskUpdatedEvent,
-    SummaryCreatedEvent,
-    SummaryDeletedEvent,
-    SummaryTranscribedEvent,
-    SummaryUpdatedEvent,
-    VfsContentUpdatedEvent,
-    VfsItemCopiedEvent,
-    VfsItemCreatedEvent,
-    VfsItemDeletedEvent,
-    VfsItemMovedEvent,
 )
 from supernote.server.exceptions import CursorExpiredError, InvalidInputError
 from supernote.server.services.coordination import CoordinationService
@@ -86,35 +70,16 @@ DEFAULT_EVENT_LOG_PRUNE_INTERVAL_SECONDS = 300.0
 _PRUNED_SEQ_KEY = "event_log:pruned_seq"
 _PRUNED_SEQ_TTL = 100 * 365 * 86400
 
-SUBSCRIBED_DOMAIN_EVENTS: tuple[type[DomainEvent], ...] = (
-    VfsItemCreatedEvent,
-    VfsContentUpdatedEvent,
-    VfsItemMovedEvent,
-    VfsItemCopiedEvent,
-    VfsItemDeletedEvent,
-    ScheduleTaskCreatedEvent,
-    ScheduleTaskUpdatedEvent,
-    ScheduleTaskDeletedEvent,
-    SummaryCreatedEvent,
-    SummaryUpdatedEvent,
-    SummaryDeletedEvent,
-    SummaryTranscribedEvent,
-    NotePagesDeltaEvent,
-    NotePageTranscribedEvent,
-    NoteProcessingCompletedEvent,
-    NoteProcessingFailedEvent,
-)
-"""Canonical tuple of `DomainEvent` subclasses persisted into `f_user_event`."""
-
 
 class EventLogService:
     """Persists, queries, and prunes per-user domain events (`f_user_event`).
 
     All query operations are strictly scoped by `user_id`. When constructed
-    with a `LocalEventBus`, the service immediately subscribes inline to every
-    event type in `SUBSCRIBED_DOMAIN_EVENTS` so events emitted during startup
-    or tests are never missed. Call `start()` and `stop()` to manage the
-    periodic retention-pruning background task.
+    with a `LocalEventBus`, the service immediately subscribes inline to
+    `DomainEvent` (including subclasses) so domain events emitted by core
+    services or components during startup or tests are never missed. Call
+    `start()` and `stop()` to manage the periodic retention-pruning background
+    task.
     """
 
     def __init__(
@@ -152,8 +117,12 @@ class EventLogService:
         self._shutdown_event = asyncio.Event()
         self._prune_task: asyncio.Task[None] | None = None
         if self._event_bus is not None:
-            for event_cls in SUBSCRIBED_DOMAIN_EVENTS:
-                self._event_bus.subscribe(event_cls, self._on_domain_event, inline=True)
+            self._event_bus.subscribe(
+                DomainEvent,
+                self._on_domain_event,
+                inline=True,
+                include_subclasses=True,
+            )
 
     async def start(self) -> None:
         """Start the periodic background retention-pruning loop.
