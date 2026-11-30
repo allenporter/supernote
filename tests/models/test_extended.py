@@ -573,6 +573,7 @@ def test_web_ai_models_response_vo() -> None:
                 provider_type="gemini",
                 capabilities=["ocr", "summary", "embedding", "text"],
                 models=[],
+                default_models={"ocr": "gemini-3.5-flash-lite"},
                 error="Timed out after 10s listing models",
             ),
         ]
@@ -588,6 +589,7 @@ def test_web_ai_models_response_vo() -> None:
                 "providerType": "openai",
                 "capabilities": ["ocr", "summary", "embedding", "text"],
                 "models": ["llama3", "qwen2.5-vl"],
+                "defaultModels": {},
                 "error": None,
             },
             {
@@ -595,6 +597,7 @@ def test_web_ai_models_response_vo() -> None:
                 "providerType": "gemini",
                 "capabilities": ["ocr", "summary", "embedding", "text"],
                 "models": [],
+                "defaultModels": {"ocr": "gemini-3.5-flash-lite"},
                 "error": "Timed out after 10s listing models",
             },
         ],

@@ -1164,6 +1164,22 @@ test('AiModelConfigCard: preserves prompt_override, clears stale model on provid
             assert.equal(freshScope.result.drafts.value.embedding.model, 'gemini-embedding-2');
             assert.equal(freshScope.result.drafts.value.text.provider, '');
 
+            // Editing an already-discovered provider does NOT re-populate cleared roles
+            freshScope.result.clearRole('ocr');
+            freshScope.result.clearRole('summary');
+            freshScope.result.clearRole('embedding');
+            await freshScope.result.handleProviderUpdated({
+                domain: 'gemini',
+                enabled: true,
+                running: true,
+                source: 'database',
+                readOnly: false,
+                runtimeConfigurable: true,
+                restartRequired: false,
+                config: { enabled: true, providers: { gemini: {} } },
+            });
+            assert.equal(freshScope.result.drafts.value.ocr.provider, '');
+
             // Selecting gemini on text role auto-fills flash-lite from server defaultModels; embedding role sorts embed models first
             freshScope.result.discoveredProviders.value = [
                 {
@@ -1183,6 +1199,8 @@ test('AiModelConfigCard: preserves prompt_override, clears stale model on provid
             freshScope.result.drafts.value.text.provider = 'gemini';
             freshScope.result.onProviderChange('text');
             assert.equal(freshScope.result.drafts.value.text.model, 'gemini-3.5-flash-lite');
+            freshScope.result.drafts.value.embedding.provider = 'gemini';
+            freshScope.result.drafts.value.ocr.provider = 'gemini';
             assert.deepEqual(freshScope.result.modelOptionsFor('embedding'), [
                 'gemini-embedding-2',
                 'gemini-3.5-flash-lite',

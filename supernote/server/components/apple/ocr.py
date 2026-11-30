@@ -89,5 +89,5 @@ async def async_setup_ocr(core: ServerCore, registrar: AiRegistrar) -> None:
         _list_models,
         singleton=True,
         provider_names=_provider_names,
-        default_models={"ocr": "vision-accurate"},
+        default_models={"ocr": RecognitionLevel.VISION_ACCURATE.value},
     )

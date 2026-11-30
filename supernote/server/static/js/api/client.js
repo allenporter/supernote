@@ -587,8 +587,12 @@ export async function fetchAiModels() {
                 !Array.isArray(p.defaultModels)
             ) {
                 for (const [role, model] of Object.entries(p.defaultModels)) {
-                    if (typeof model === 'string' && model) {
-                        defaultModels[role] = model;
+                    if (role === '__proto__' || role === 'constructor' || role === 'prototype') {
+                        continue;
+                    }
+                    const trimmed = typeof model === 'string' ? model.trim() : '';
+                    if (trimmed) {
+                        defaultModels[role] = trimmed;
                     }
                 }
             }

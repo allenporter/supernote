@@ -444,6 +444,7 @@ export default {
             return saved.provider !== cur.provider || saved.model !== cur.model;
         });
 
+        /** @returns {Promise<boolean>} */
         const loadModels = async () => {
             const seq = ++modelsLoadSeq;
             loadingModels.value = true;
@@ -452,11 +453,14 @@ export default {
                 const providers = await fetchAiModels();
                 if (seq === modelsLoadSeq) {
                     discoveredProviders.value = providers;
+                    return true;
                 }
+                return false;
             } catch (e) {
                 if (seq === modelsLoadSeq) {
                     loadModelsError.value = getErrorMessage(e);
                 }
+                return false;
             } finally {
                 if (seq === modelsLoadSeq) {
                     loadingModels.value = false;
@@ -493,32 +497,33 @@ export default {
          */
         const handleProviderUpdated = async (updated) => {
             emit('updated', updated);
-            if (editing.value && !props.aiComponent?.readOnly) {
-                await loadModels();
-                const noRolesConfigured = !AI_ROLES.some((r) =>
-                    Boolean(drafts.value[r.key].provider),
+            if (!editing.value || props.aiComponent?.readOnly) return;
+            const prevNames = new Set(discoveredProviders.value.map((p) => p.name));
+            const loaded = await loadModels();
+            if (!loaded || !editing.value) return;
+            const noRolesConfigured = !AI_ROLES.some((r) => Boolean(drafts.value[r.key].provider));
+            if (updated.enabled && noRolesConfigured) {
+                const match = discoveredProviders.value.find(
+                    (p) =>
+                        p.providerType === updated.domain &&
+                        !prevNames.has(p.name) &&
+                        !p.error &&
+                        p.defaultModels &&
+                        Object.keys(p.defaultModels).length > 0,
                 );
-                if (updated.enabled && noRolesConfigured) {
-                    const match = discoveredProviders.value.find(
-                        (p) =>
-                            p.providerType === updated.domain &&
-                            p.defaultModels &&
-                            Object.keys(p.defaultModels).length > 0,
-                    );
-                    if (match?.defaultModels) {
-                        for (const key of /** @type {AiRoleKey[]} */ ([
-                            'ocr',
-                            'summary',
-                            'embedding',
-                        ])) {
-                            const model = match.defaultModels[key];
-                            if (model && match.capabilities.includes(key)) {
-                                drafts.value[key] = {
-                                    ...drafts.value[key],
-                                    provider: match.name,
-                                    model,
-                                };
-                            }
+                if (match?.defaultModels) {
+                    for (const key of /** @type {AiRoleKey[]} */ ([
+                        'ocr',
+                        'summary',
+                        'embedding',
+                    ])) {
+                        const model = match.defaultModels[key];
+                        if (model && match.capabilities.includes(key)) {
+                            drafts.value[key] = {
+                                ...drafts.value[key],
+                                provider: match.name,
+                                model,
+                            };
                         }
                     }
                 }

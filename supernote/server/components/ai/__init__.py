@@ -200,11 +200,21 @@ class AiRegistrar:
         key = _normalize_provider_type(provider_type)
         if key in self._model_listers:
             raise ValueError(f"Model lister for provider {key!r} is already registered")
-        self._model_listers[key] = lister
+        validated_defaults: dict[str, str] = {}
         if default_models:
-            self._default_models[key] = {
-                str(role): str(model) for role, model in default_models.items() if model
-            }
+            for role, model in default_models.items():
+                if role not in AI_PLATFORMS:
+                    raise ValueError(
+                        f"Unknown AI role {role!r} in default_models for provider {key!r}"
+                    )
+                if not isinstance(model, str) or not model.strip():
+                    raise ValueError(
+                        f"Default model for {key!r}.{role} must be a non-empty string"
+                    )
+                validated_defaults[role] = model.strip()
+        self._model_listers[key] = lister
+        if validated_defaults:
+            self._default_models[key] = validated_defaults
         if provider_names is not None:
             self._provider_names[key] = provider_names
         if singleton:
@@ -258,7 +268,11 @@ class AiRegistrar:
 
         async def _discover_one(name: str, p_type: str) -> WebAiProviderModelsVO | None:
             capabilities = self.capabilities_for(p_type)
-            default_models = dict(self._default_models.get(p_type, {}))
+            default_models = {
+                role: model
+                for role, model in self._default_models.get(p_type, {}).items()
+                if role in capabilities
+            }
             lister = self._model_listers.get(p_type)
             if lister is None:
                 return WebAiProviderModelsVO(

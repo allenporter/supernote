@@ -1123,7 +1123,7 @@ async def test_gemini_live_api_key_rotation_and_clearing(
         == "sk-old"
     )
 
-    # Discovery exposes server-side defaultModels for Gemini from ServerConfig.
+    # Discovery exposes server-side defaultModels for Gemini matching legacy ServerConfig defaults.
     ai_comp = loader.get("ai")
     assert isinstance(ai_comp, AiComponent)
     with patch(
@@ -1138,6 +1138,10 @@ async def test_gemini_live_api_key_rotation_and_clearing(
         "embedding": "gemini-embedding-2",
         "text": "gemini-3.5-flash-lite",
     }
+    assert discovered[0].default_models["ocr"] == ServerConfig.gemini_ocr_model
+    assert (
+        discovered[0].default_models["embedding"] == ServerConfig.gemini_embedding_model
+    )
 
     # Rotating `api_key` updates `providers.gemini.api_key` cleanly.
     await service.update_component_config(
