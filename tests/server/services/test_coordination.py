@@ -1,7 +1,7 @@
 import asyncio
 from collections.abc import AsyncGenerator
+from unittest.mock import patch
 
-import freezegun
 import pytest
 from sqlalchemy import select
 
@@ -29,12 +29,13 @@ async def local_coordination_service() -> AsyncGenerator[CoordinationService]:
 
 async def test_key_expiry(local_coordination_service: CoordinationService) -> None:
     """Test key expiry."""
-    with freezegun.freeze_time("2024-01-01 12:00:00"):
+    base_ts = 1_704_110_400.0
+    with patch("time.time", return_value=base_ts):
         await local_coordination_service.set_value("foo", "bar", ttl=15)
 
         assert await local_coordination_service.get_value("foo") == "bar"
 
-    with freezegun.freeze_time("2024-01-01 12:00:16"):
+    with patch("time.time", return_value=base_ts + 16.0):
         assert await local_coordination_service.get_value("foo") is None
 
 
@@ -109,10 +110,11 @@ async def test_pop_value_atomic_and_expiry(
     assert results.count(None) == 9
     assert await coordination_service.get_value("nonce:1") is None
 
-    with freezegun.freeze_time("2024-01-01 12:00:00"):
+    base_ts = 1_704_110_400.0
+    with patch("time.time", return_value=base_ts):
         await coordination_service.set_value("nonce:expired", "old", ttl=10)
 
-    with freezegun.freeze_time("2024-01-01 12:00:15"):
+    with patch("time.time", return_value=base_ts + 15.0):
         assert await coordination_service.pop_value("nonce:expired") is None
 
 
@@ -120,11 +122,12 @@ async def test_set_value_prunes_expired_keys(
     coordination_service: SqliteCoordinationService,
 ) -> None:
     """Verify set_value removes expired rows from key_values even if never read."""
-    with freezegun.freeze_time("2024-01-01 12:00:00"):
+    base_ts = 1_704_110_400.0
+    with patch("time.time", return_value=base_ts):
         await coordination_service.set_value("abandoned:1", "v1", ttl=10)
         await coordination_service.set_value("active:1", "v2", ttl=100)
 
-    with freezegun.freeze_time("2024-01-01 12:00:20"):
+    with patch("time.time", return_value=base_ts + 20.0):
         await coordination_service.set_value("active:2", "v3", ttl=100)
 
     async with coordination_service._session_manager.session() as session:

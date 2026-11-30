@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+from unittest.mock import patch
 from urllib.parse import parse_qs, unquote, urlparse
 
 import pytest
@@ -20,7 +21,6 @@ from supernote.server.components.oauth.models import (
     OAuthErrorResponseVO,
 )
 from supernote.server.components.oauth.provider import (
-    UNAVAILABLE_MEMO_SIZE,
     IndieAuthClientInformation,
     SupernoteOAuthClientInformationFull,
     SupernoteOAuthProvider,
@@ -564,12 +564,16 @@ async def test_unavailable_memo_is_bounded(
     provider = SupernoteOAuthProvider(
         user_service, coordination_service, "https://notes.example", fetcher
     )
-    for i in range(UNAVAILABLE_MEMO_SIZE + 1):
-        client_id = f"https://down.example/{i}.json"
-        fetcher.errors[client_id] = ClientMetadataUnavailableError("down")
-        with pytest.raises(ClientMetadataUnavailableError):
-            await provider.get_client(client_id)
-    assert len(provider._unavailable_until) <= UNAVAILABLE_MEMO_SIZE
+    memo_limit = 8
+    with patch(
+        "supernote.server.components.oauth.provider.UNAVAILABLE_MEMO_SIZE", memo_limit
+    ):
+        for i in range(memo_limit + 1):
+            client_id = f"https://down.example/{i}.json"
+            fetcher.errors[client_id] = ClientMetadataUnavailableError("down")
+            with pytest.raises(ClientMetadataUnavailableError):
+                await provider.get_client(client_id)
+    assert len(provider._unavailable_until) <= memo_limit
 
 
 async def test_get_client_returns_none_for_an_invalid_document(

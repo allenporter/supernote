@@ -1,5 +1,6 @@
+from unittest.mock import patch
+
 import pytest
-from freezegun import freeze_time
 
 from supernote.server.services.coordination import CoordinationService
 from supernote.server.utils.rate_limit import RateLimiter, RateLimitExceeded
@@ -38,8 +39,8 @@ async def test_rate_limiter_expiry(coordination_service: CoordinationService) ->
     limit = 1
     window = 10
 
-    # Freeze time at specific point
-    with freeze_time("2023-01-01 12:00:00"):
+    base_ts = 1_700_000_000.0
+    with patch("time.time", return_value=base_ts):
         # 1. First attempt (Allowed)
         await limiter.check(key, limit, window)
 
@@ -47,9 +48,6 @@ async def test_rate_limiter_expiry(coordination_service: CoordinationService) ->
         with pytest.raises(RateLimitExceeded):
             await limiter.check(key, limit, window)
 
-        # Move time forward by checking loop logic?
-        # freezegun with context manager works for time.time() calls.
-
-    with freeze_time("2023-01-01 12:00:11"):
+    with patch("time.time", return_value=base_ts + 11.0):
         # 3. Should be allowed again (New bucket)
         await limiter.check(key, limit, window)
