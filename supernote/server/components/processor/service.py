@@ -15,7 +15,6 @@ Includes startup recovery (`recover_tasks`), missing/version-outdated task disco
 
 import asyncio
 import logging
-import time
 from collections.abc import AsyncGenerator, Collection, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -40,7 +39,6 @@ from supernote.server.db.models.note_processing import (
     NotePageContentDO,
     SystemTaskDO,
 )
-from supernote.server.db.models.summary import SummaryDO
 from supernote.server.db.session import DatabaseSessionManager
 from supernote.server.events import (
     Event,
@@ -71,23 +69,15 @@ from supernote.server.utils.image import (
     is_processable_filename,
 )
 
-from .base import ProcessorModule, TaskGraph, TaskScope
+from .base import ProcessorModule, ProcessorWorkItem, TaskGraph, TaskScope
+from .recovery import (
+    find_incomplete_work_items,
+    find_missing_file_work_items,
+    find_missing_summary_work_items,
+    find_stalled_work_items,
+)
 
 logger = logging.getLogger(__name__)
-
-
-@dataclass(frozen=True, slots=True)
-class ProcessorWorkItem:
-    """Queued work item processed by `ProcessorService`."""
-
-    entity_type: TaskEntityType
-    """Entity kind targeted by the work item."""
-
-    user_id: int
-    """Owner user ID."""
-
-    entity_id: int
-    """Numeric ID of the target entity."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -475,34 +465,12 @@ class ProcessorService:
     async def recover_tasks(self) -> None:
         """Check DB for incomplete tasks on startup."""
         logger.info("Recovering pending processing tasks...")
-        async with self.session_manager.session() as session:
-            stmt = (
-                select(
-                    SystemTaskDO.entity_type,
-                    SystemTaskDO.user_id,
-                    SystemTaskDO.entity_id,
-                )
-                .where(SystemTaskDO.status != ProcessingStatus.COMPLETED)
-                .distinct()
-            )
-            result = await session.execute(stmt)
-            targets = result.all()
-
-        for raw_entity_type, uid, entity_id in targets:
-            try:
-                entity_type = TaskEntityType(raw_entity_type)
-            except ValueError:
-                logger.warning(
-                    "Skipping recovery for unknown entity_type=%r (user %s, entity %s)",
-                    raw_entity_type,
-                    uid,
-                    entity_id,
-                )
-                continue
+        items = await find_incomplete_work_items(self.session_manager)
+        for item in items:
             logger.info(
-                f"Recovering incomplete pipeline for user {uid} {entity_type.value} {entity_id}"
+                f"Recovering incomplete pipeline for user {item.user_id} {item.entity_type.value} {item.entity_id}"
             )
-            await self.enqueue_entity(entity_type, uid, entity_id)
+            await self.enqueue_entity(item.entity_type, item.user_id, item.entity_id)
         self._update_queue_metrics()
 
     async def poll_loop(self) -> None:
@@ -524,196 +492,60 @@ class ProcessorService:
     async def recover_stalled_tasks(self) -> None:
         """Find tasks that haven't been updated recently and retry them."""
         logger.info("Checking for stalled tasks...")
-        # Stale threshold: 5 minutes ago
-        stale_threshold_ms = int((time.time() - 300) * 1000)
-
-        async with self.session_manager.session() as session:
-            stmt = (
-                select(
-                    SystemTaskDO.entity_type,
-                    SystemTaskDO.user_id,
-                    SystemTaskDO.entity_id,
-                )
-                .where(SystemTaskDO.status != ProcessingStatus.COMPLETED)
-                .where(SystemTaskDO.update_time < stale_threshold_ms)
-                .distinct()
-            )
-            result = await session.execute(stmt)
-            targets = result.all()
-
-        if not targets:
+        items = await find_stalled_work_items(self.session_manager)
+        if not items:
             return
 
-        logger.info(f"Found {len(targets)} stalled entities. Enqueuing...")
-        PROCESSOR_STALLED_TASKS_RECOVERED_TOTAL.inc(len(targets))
-        for raw_entity_type, uid, entity_id in targets:
-            try:
-                entity_type = TaskEntityType(raw_entity_type)
-            except ValueError:
-                continue
+        logger.info(f"Found {len(items)} stalled entities. Enqueuing...")
+        PROCESSOR_STALLED_TASKS_RECOVERED_TOTAL.inc(len(items))
+        for item in items:
             logger.info(
-                f"Enqueuing stalled user {uid} {entity_type.value} {entity_id} for retry."
+                f"Enqueuing stalled user {item.user_id} {item.entity_type.value} {item.entity_id} for retry."
             )
-            await self.enqueue_entity(entity_type, uid, entity_id)
+            await self.enqueue_entity(item.entity_type, item.user_id, item.entity_id)
         self._update_queue_metrics()
 
     async def recover_missing_tasks(self, user_id: int | None = None) -> None:
         """Find .note files that have missing or outdated tasks and enqueue them."""
         logger.info("Checking for files with missing tasks...")
-        any_task_exists = (
-            select(SystemTaskDO.id)
-            .where(
-                SystemTaskDO.user_id == UserFileDO.user_id,
-                SystemTaskDO.entity_type == TaskEntityType.FILE.value,
-                SystemTaskDO.entity_id == UserFileDO.id,
-            )
-            .correlate(UserFileDO)
-            .exists()
+        missing_files = await find_missing_file_work_items(
+            self.session_manager,
+            self.file_service,
+            self.task_graph,
+            name_filter=self._processable_name_filter(),
+            should_process_path=self._should_process_file_path,
+            user_id=user_id,
         )
-        conditions = [~any_task_exists]
-
-        for module in self.task_graph.for_entity_type(TaskEntityType.FILE).modules:
-            if not self.task_graph.is_effectively_enabled(module.task_type):
-                continue
-            if module.scope == TaskScope.FILE:
-                task_exists = select(SystemTaskDO.id).where(
-                    SystemTaskDO.user_id == UserFileDO.user_id,
-                    SystemTaskDO.entity_type == TaskEntityType.FILE.value,
-                    SystemTaskDO.entity_id == UserFileDO.id,
-                    SystemTaskDO.task_type == module.task_type,
-                    SystemTaskDO.key == "global",
-                )
-                if module.version is not None:
-                    task_exists = task_exists.where(SystemTaskDO.data == module.version)
-                missing_cond = ~task_exists.correlate(UserFileDO).exists()
-                if not module.supports_standalone_images:
-                    missing_cond = and_(
-                        UserFileDO.file_name.ilike("%.note"),
-                        missing_cond,
-                    )
-                conditions.append(missing_cond)
-            else:
-                page_task_exists = select(SystemTaskDO.id).where(
-                    SystemTaskDO.user_id == UserFileDO.user_id,
-                    SystemTaskDO.entity_type == TaskEntityType.FILE.value,
-                    SystemTaskDO.entity_id == NotePageContentDO.file_id,
-                    SystemTaskDO.task_type == module.task_type,
-                    SystemTaskDO.key == "page_" + NotePageContentDO.page_id,
-                )
-                if module.version is not None:
-                    page_task_exists = page_task_exists.where(
-                        SystemTaskDO.data == module.version
-                    )
-                page_missing_exists = (
-                    select(NotePageContentDO.id)
-                    .where(
-                        NotePageContentDO.file_id == UserFileDO.id,
-                        NotePageContentDO.page_id != "",
-                        ~page_task_exists.correlate(
-                            UserFileDO, NotePageContentDO
-                        ).exists(),
-                    )
-                    .correlate(UserFileDO)
-                    .exists()
-                )
-                if not module.supports_standalone_images:
-                    page_missing_exists = and_(
-                        UserFileDO.file_name.ilike("%.note"),
-                        page_missing_exists,
-                    )
-                conditions.append(page_missing_exists)
-
-        async with self.session_manager.session() as session:
-            stmt = (
-                select(UserFileDO.id, UserFileDO.user_id, UserFileDO.file_name)
-                .where(
-                    self._processable_name_filter(),
-                    UserFileDO.is_active == "Y",
-                    UserFileDO.is_folder == "N",
-                )
-                .where(or_(*conditions))
+        if missing_files:
+            logger.info(
+                f"Found {len(missing_files)} files with missing tasks. Enqueuing..."
             )
-            if user_id is not None:
-                stmt = stmt.where(UserFileDO.user_id == user_id)
-            result = await session.execute(stmt)
-            candidates = result.all()
-
-        missing: list[tuple[int, int]] = []
-        for file_id, uid, file_name in candidates:
-            if not file_name.lower().endswith(".note"):
-                full_path = await self.file_service.get_full_path_by_node(uid, file_id)
-                if not self._should_process_file_path(full_path):
-                    continue
-            missing.append((file_id, uid))
-
-        if missing:
-            logger.info(f"Found {len(missing)} files with missing tasks. Enqueuing...")
-            PROCESSOR_MISSING_TASKS_RECOVERED_TOTAL.inc(len(missing))
-            for file_id, uid in missing:
+            PROCESSOR_MISSING_TASKS_RECOVERED_TOTAL.inc(len(missing_files))
+            for item in missing_files:
                 logger.info(
-                    f"Enqueuing user {uid} file {file_id} for initial processing."
+                    f"Enqueuing user {item.user_id} file {item.entity_id} for initial processing."
                 )
-                await self.enqueue_entity(TaskEntityType.FILE, uid, file_id)
+                await self.enqueue_entity(
+                    item.entity_type, item.user_id, item.entity_id
+                )
             self._update_queue_metrics()
 
-        await self._recover_missing_summary_tasks(user_id=user_id)
-
-    async def _recover_missing_summary_tasks(self, user_id: int | None = None) -> None:
-        """Enqueue handwritten Digest summaries missing checkpoints for enabled summary modules."""
-        enabled_modules = [
-            m
-            for m in self.task_graph.for_entity_type(TaskEntityType.SUMMARY).modules
-            if self.task_graph.is_effectively_enabled(m.task_type)
-        ]
-        if not enabled_modules:
-            return
-
-        conditions = []
-        for module in enabled_modules:
-            task_exists = select(SystemTaskDO.id).where(
-                SystemTaskDO.user_id == SummaryDO.user_id,
-                SystemTaskDO.entity_type == TaskEntityType.SUMMARY.value,
-                SystemTaskDO.entity_id == SummaryDO.id,
-                SystemTaskDO.task_type == module.task_type,
-                SystemTaskDO.key == "global",
-            )
-            if module.version is not None:
-                task_exists = task_exists.where(
-                    or_(
-                        SystemTaskDO.status != ProcessingStatus.COMPLETED,
-                        SystemTaskDO.data == module.version,
-                    )
-                )
-            conditions.append(~task_exists.correlate(SummaryDO).exists())
-
-        async with self.session_manager.session() as session:
-            stmt = (
-                select(SummaryDO.user_id, SummaryDO.id)
-                .where(
-                    SummaryDO.is_deleted.is_(False),
-                    SummaryDO.is_summary_group.is_(False),
-                    SummaryDO.handwrite_inner_name.is_not(None),
-                    SummaryDO.handwrite_inner_name != "",
-                    SummaryDO.handwrite_md5.is_not(None),
-                    SummaryDO.handwrite_md5 != "",
-                )
-                .where(or_(*conditions))
-            )
-            if user_id is not None:
-                stmt = stmt.where(SummaryDO.user_id == user_id)
-            missing_summaries = list((await session.execute(stmt)).all())
-
-        if not missing_summaries:
-            return
-
-        logger.info(
-            "Found %d handwritten summaries with missing tasks. Enqueuing...",
-            len(missing_summaries),
+        missing_summaries = await find_missing_summary_work_items(
+            self.session_manager,
+            self.task_graph,
+            user_id=user_id,
         )
-        PROCESSOR_MISSING_TASKS_RECOVERED_TOTAL.inc(len(missing_summaries))
-        for uid, summary_id in missing_summaries:
-            await self.enqueue_entity(TaskEntityType.SUMMARY, uid, summary_id)
-        self._update_queue_metrics()
+        if missing_summaries:
+            logger.info(
+                "Found %d handwritten summaries with missing tasks. Enqueuing...",
+                len(missing_summaries),
+            )
+            PROCESSOR_MISSING_TASKS_RECOVERED_TOTAL.inc(len(missing_summaries))
+            for item in missing_summaries:
+                await self.enqueue_entity(
+                    item.entity_type, item.user_id, item.entity_id
+                )
+            self._update_queue_metrics()
 
     async def worker_loop(self, worker_id: int) -> None:
         """Background worker to process items from the queue."""

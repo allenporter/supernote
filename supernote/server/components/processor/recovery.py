@@ -1,0 +1,269 @@
+"""Task recovery and missing-work discovery queries for `ProcessorService`.
+
+Pure database discovery helpers that identify entities needing processing:
+- Incomplete `SystemTaskDO` checkpoints on startup (`find_incomplete_work_items`)
+- Stalled tasks past the freshness threshold (`find_stalled_work_items`)
+- Active `.note` / standalone image files missing or outdated for enabled modules
+  (`find_missing_file_work_items`)
+- Handwritten Digest summaries missing or outdated for enabled summary modules
+  (`find_missing_summary_work_items`)
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from collections.abc import Callable
+from typing import Any
+
+from sqlalchemy import and_, or_, select
+
+from supernote.models.base import ProcessingStatus, TaskEntityType
+from supernote.server.db.models.file import UserFileDO
+from supernote.server.db.models.note_processing import (
+    NotePageContentDO,
+    SystemTaskDO,
+)
+from supernote.server.db.models.summary import SummaryDO
+from supernote.server.db.session import DatabaseSessionManager
+from supernote.server.services.file import FileService
+
+from .base import ProcessorWorkItem, TaskGraph, TaskScope
+
+logger = logging.getLogger(__name__)
+
+STALLED_TASK_THRESHOLD_SECONDS = 300
+
+
+def _parse_work_items(
+    rows: list[tuple[str, int, int]], *, warn_unknown: bool = False
+) -> list[ProcessorWorkItem]:
+    """Convert raw `(entity_type, user_id, entity_id)` rows into `ProcessorWorkItem`s."""
+    items: list[ProcessorWorkItem] = []
+    for raw_entity_type, uid, entity_id in rows:
+        try:
+            entity_type = TaskEntityType(raw_entity_type)
+        except ValueError:
+            if warn_unknown:
+                logger.warning(
+                    "Skipping recovery for unknown entity_type=%r (user %s, entity %s)",
+                    raw_entity_type,
+                    uid,
+                    entity_id,
+                )
+            continue
+        items.append(
+            ProcessorWorkItem(
+                entity_type=entity_type,
+                user_id=uid,
+                entity_id=entity_id,
+            )
+        )
+    return items
+
+
+async def find_incomplete_work_items(
+    session_manager: DatabaseSessionManager,
+) -> list[ProcessorWorkItem]:
+    """Find distinct entities with incomplete `SystemTaskDO` checkpoints."""
+    async with session_manager.session() as session:
+        stmt = (
+            select(
+                SystemTaskDO.entity_type,
+                SystemTaskDO.user_id,
+                SystemTaskDO.entity_id,
+            )
+            .where(SystemTaskDO.status != ProcessingStatus.COMPLETED)
+            .distinct()
+        )
+        rows = [(r[0], r[1], r[2]) for r in (await session.execute(stmt)).all()]
+    return _parse_work_items(rows, warn_unknown=True)
+
+
+async def find_stalled_work_items(
+    session_manager: DatabaseSessionManager,
+    *,
+    stale_after_seconds: int = STALLED_TASK_THRESHOLD_SECONDS,
+) -> list[ProcessorWorkItem]:
+    """Find distinct entities with incomplete tasks older than `stale_after_seconds`."""
+    stale_threshold_ms = int((time.time() - stale_after_seconds) * 1000)
+    async with session_manager.session() as session:
+        stmt = (
+            select(
+                SystemTaskDO.entity_type,
+                SystemTaskDO.user_id,
+                SystemTaskDO.entity_id,
+            )
+            .where(SystemTaskDO.status != ProcessingStatus.COMPLETED)
+            .where(SystemTaskDO.update_time < stale_threshold_ms)
+            .distinct()
+        )
+        rows = [(r[0], r[1], r[2]) for r in (await session.execute(stmt)).all()]
+    return _parse_work_items(rows, warn_unknown=False)
+
+
+def _build_missing_file_conditions(task_graph: TaskGraph) -> list[Any]:
+    """Build SQLAlchemy predicates matching files with missing or outdated tasks."""
+    any_task_exists = (
+        select(SystemTaskDO.id)
+        .where(
+            SystemTaskDO.user_id == UserFileDO.user_id,
+            SystemTaskDO.entity_type == TaskEntityType.FILE.value,
+            SystemTaskDO.entity_id == UserFileDO.id,
+        )
+        .correlate(UserFileDO)
+        .exists()
+    )
+    conditions: list[Any] = [~any_task_exists]
+
+    for module in task_graph.for_entity_type(TaskEntityType.FILE).modules:
+        if not task_graph.is_effectively_enabled(module.task_type):
+            continue
+        if module.scope == TaskScope.FILE:
+            task_exists = select(SystemTaskDO.id).where(
+                SystemTaskDO.user_id == UserFileDO.user_id,
+                SystemTaskDO.entity_type == TaskEntityType.FILE.value,
+                SystemTaskDO.entity_id == UserFileDO.id,
+                SystemTaskDO.task_type == module.task_type,
+                SystemTaskDO.key == "global",
+            )
+            if module.version is not None:
+                task_exists = task_exists.where(SystemTaskDO.data == module.version)
+            missing_cond: Any = ~task_exists.correlate(UserFileDO).exists()
+            if not module.supports_standalone_images:
+                missing_cond = and_(
+                    UserFileDO.file_name.ilike("%.note"),
+                    missing_cond,
+                )
+            conditions.append(missing_cond)
+        else:
+            page_task_exists = select(SystemTaskDO.id).where(
+                SystemTaskDO.user_id == UserFileDO.user_id,
+                SystemTaskDO.entity_type == TaskEntityType.FILE.value,
+                SystemTaskDO.entity_id == NotePageContentDO.file_id,
+                SystemTaskDO.task_type == module.task_type,
+                SystemTaskDO.key == "page_" + NotePageContentDO.page_id,
+            )
+            if module.version is not None:
+                page_task_exists = page_task_exists.where(
+                    SystemTaskDO.data == module.version
+                )
+            page_missing_exists: Any = (
+                select(NotePageContentDO.id)
+                .where(
+                    NotePageContentDO.file_id == UserFileDO.id,
+                    NotePageContentDO.page_id != "",
+                    ~page_task_exists.correlate(UserFileDO, NotePageContentDO).exists(),
+                )
+                .correlate(UserFileDO)
+                .exists()
+            )
+            if not module.supports_standalone_images:
+                page_missing_exists = and_(
+                    UserFileDO.file_name.ilike("%.note"),
+                    page_missing_exists,
+                )
+            conditions.append(page_missing_exists)
+
+    return conditions
+
+
+async def find_missing_file_work_items(
+    session_manager: DatabaseSessionManager,
+    file_service: FileService,
+    task_graph: TaskGraph,
+    *,
+    name_filter: Any,
+    should_process_path: Callable[[str], bool],
+    user_id: int | None = None,
+) -> list[ProcessorWorkItem]:
+    """Find active `.note` or allowed image files with missing or outdated tasks."""
+    conditions = _build_missing_file_conditions(task_graph)
+    async with session_manager.session() as session:
+        stmt = (
+            select(UserFileDO.id, UserFileDO.user_id, UserFileDO.file_name)
+            .where(
+                name_filter,
+                UserFileDO.is_active == "Y",
+                UserFileDO.is_folder == "N",
+            )
+            .where(or_(*conditions))
+        )
+        if user_id is not None:
+            stmt = stmt.where(UserFileDO.user_id == user_id)
+        candidates = (await session.execute(stmt)).all()
+
+    items: list[ProcessorWorkItem] = []
+    for file_id, uid, file_name in candidates:
+        if not file_name.lower().endswith(".note"):
+            full_path = await file_service.get_full_path_by_node(uid, file_id)
+            if not should_process_path(full_path):
+                continue
+        items.append(
+            ProcessorWorkItem(
+                entity_type=TaskEntityType.FILE,
+                user_id=uid,
+                entity_id=file_id,
+            )
+        )
+    return items
+
+
+async def find_missing_summary_work_items(
+    session_manager: DatabaseSessionManager,
+    task_graph: TaskGraph,
+    *,
+    user_id: int | None = None,
+) -> list[ProcessorWorkItem]:
+    """Find handwritten Digest summaries missing checkpoints for enabled summary modules."""
+    enabled_modules = [
+        m
+        for m in task_graph.for_entity_type(TaskEntityType.SUMMARY).modules
+        if task_graph.is_effectively_enabled(m.task_type)
+    ]
+    if not enabled_modules:
+        return []
+
+    conditions = []
+    for module in enabled_modules:
+        task_exists = select(SystemTaskDO.id).where(
+            SystemTaskDO.user_id == SummaryDO.user_id,
+            SystemTaskDO.entity_type == TaskEntityType.SUMMARY.value,
+            SystemTaskDO.entity_id == SummaryDO.id,
+            SystemTaskDO.task_type == module.task_type,
+            SystemTaskDO.key == "global",
+        )
+        if module.version is not None:
+            task_exists = task_exists.where(
+                or_(
+                    SystemTaskDO.status != ProcessingStatus.COMPLETED,
+                    SystemTaskDO.data == module.version,
+                )
+            )
+        conditions.append(~task_exists.correlate(SummaryDO).exists())
+
+    async with session_manager.session() as session:
+        stmt = (
+            select(SummaryDO.user_id, SummaryDO.id)
+            .where(
+                SummaryDO.is_deleted.is_(False),
+                SummaryDO.is_summary_group.is_(False),
+                SummaryDO.handwrite_inner_name.is_not(None),
+                SummaryDO.handwrite_inner_name != "",
+                SummaryDO.handwrite_md5.is_not(None),
+                SummaryDO.handwrite_md5 != "",
+            )
+            .where(or_(*conditions))
+        )
+        if user_id is not None:
+            stmt = stmt.where(SummaryDO.user_id == user_id)
+        rows = (await session.execute(stmt)).all()
+
+    return [
+        ProcessorWorkItem(
+            entity_type=TaskEntityType.SUMMARY,
+            user_id=uid,
+            entity_id=summary_id,
+        )
+        for uid, summary_id in rows
+    ]

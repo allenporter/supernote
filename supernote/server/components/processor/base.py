@@ -23,6 +23,7 @@ import heapq
 import logging
 import time
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from enum import Enum
 
 from supernote.models.base import ProcessingStatus, TaskEntityType, TaskType
@@ -37,6 +38,7 @@ __all__ = [
     "DuplicateTaskError",
     "MissingTaskDependencyError",
     "ProcessorModule",
+    "ProcessorWorkItem",
     "TaskDependencyCycleError",
     "TaskGraph",
     "TaskGraphError",
@@ -59,6 +61,20 @@ class TaskScope(str, Enum):
 
     PAGE = "page"
     """Fans out once per page using checkpoint key ``'page_{page_id}'``."""
+
+
+@dataclass(frozen=True, slots=True)
+class ProcessorWorkItem:
+    """Queued work item processed by `ProcessorService`."""
+
+    entity_type: TaskEntityType
+    """Entity kind targeted by the work item."""
+
+    user_id: int
+    """Owner user ID."""
+
+    entity_id: int
+    """Numeric ID of the target entity."""
 
 
 class TaskGraphError(Exception):
