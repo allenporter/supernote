@@ -139,6 +139,20 @@ When the opt-in [LLM Wiki](./llm_wiki.md) is enabled, eight additional tools are
 | `resolve_wiki_lint_issue` | Mark a wiki health finding as resolved or dismissed. | `issue_id`, `status="resolved"` |
 | `get_wiki_status` | Check wiki page counts, sync progress, and open lint issue counts. | *(none)* |
 
+## Agent skills
+
+This repository ships distributable [Agent Skills](../../skills/) that teach compatible assistants (Claude Code, Codex, Cursor, Antigravity, and other `SKILL.md` loaders) end-to-end Supernote workflows:
+
+- **`magic-todo`** ([`skills/magic-todo/SKILL.md`](../../skills/magic-todo/SKILL.md)) — Polls `rapid_log.diffs_recorded` and `schedule.*` via `list_events` (with cursor persistence and `exclude_actors=["self"]` echo suppression) to reconcile handwritten Bullet Journal Monthly/Weekly/Daily logs into deep-linked Supernote To-Do tasks. Requires `SUPERNOTE_RAPID_LOG_ENABLED=true`.
+
+Install skills from this repository with:
+
+```bash
+npx skills add allenporter/supernote
+```
+
+Or copy `skills/magic-todo/SKILL.md` directly into your agent's skills directory (for example, `~/.claude/skills/magic-todo/SKILL.md`).
+
 ## Next steps
 
 - Exposing your MCP server over HTTPS? See [Reverse proxy and TLS](./bootstrap_guide.md#reverse-proxy-and-tls) for Caddy and Nginx examples.
