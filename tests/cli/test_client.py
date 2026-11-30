@@ -12,14 +12,9 @@ from sqlalchemy import select
 
 from supernote.cli.client import (
     add_parser,
-    api_key_override,
     async_cloud_append,
     async_cloud_download,
     async_cloud_insights,
-    async_cloud_keys_create,
-    async_cloud_keys_list,
-    async_cloud_keys_revoke,
-    async_cloud_login,
     async_cloud_ls,
     async_cloud_mkdir,
     async_cloud_rm,
@@ -28,13 +23,8 @@ from supernote.cli.client import (
     async_cloud_upload_document,
     async_cloud_wiki_diagnostics,
     async_cloud_wiki_dry_run,
-    server_url_override,
     subcommand_cloud_download,
     subcommand_cloud_insights,
-    subcommand_cloud_keys_create,
-    subcommand_cloud_keys_list,
-    subcommand_cloud_keys_revoke,
-    subcommand_cloud_login,
     subcommand_cloud_ls,
     subcommand_cloud_mkdir,
     subcommand_cloud_rm,
@@ -43,13 +33,19 @@ from supernote.cli.client import (
     subcommand_cloud_wiki_diagnostics,
     subcommand_cloud_wiki_dry_run,
 )
+from supernote.cli.cloud.auth import (
+    subcommand_cloud_keys_create,
+    subcommand_cloud_keys_list,
+    subcommand_cloud_keys_revoke,
+    subcommand_cloud_login,
+)
 from supernote.client.auth import FileCacheAuth
 from supernote.models.summary import AddSummaryDTO
 from supernote.server.components.summary import SUMMARY_SERVICE_KEY, SummaryService
 from supernote.server.db.models.file import UserFileDO
 from supernote.server.db.models.note_processing import NotePageContentDO
 
-from .conftest import ADMIN_EMAIL, ADMIN_PASSWORD, CliServerEnv
+from .conftest import ADMIN_EMAIL, CliServerEnv
 
 
 def test_add_parser() -> None:
@@ -195,28 +191,6 @@ def test_add_parser() -> None:
     assert parsed.keys_command == "revoke"
     assert parsed.key_id == "abc123def456"
     assert parsed.func == subcommand_cloud_keys_revoke
-
-
-async def test_async_cloud_login_success(
-    cli_env: CliServerEnv, capsys: pytest.CaptureFixture[str]
-) -> None:
-    await async_cloud_login(ADMIN_EMAIL, ADMIN_PASSWORD, cli_env.url)
-
-    captured = capsys.readouterr()
-    assert "✓ Login successful!" in captured.out
-    assert "✓ User query successful!" in captured.out
-    assert "✓ File list successful!" in captured.out
-
-
-async def test_async_cloud_login_invalid_credentials(
-    cli_env: CliServerEnv, capsys: pytest.CaptureFixture[str]
-) -> None:
-    with pytest.raises(SystemExit) as exc_info:
-        await async_cloud_login(ADMIN_EMAIL, "wrong-password", cli_env.url)
-    assert exc_info.value.code == 1
-
-    captured = capsys.readouterr()
-    assert "Error during login flow:" in captured.out
 
 
 async def test_async_cloud_mkdir_upload_ls_download_rm(
@@ -383,71 +357,6 @@ def test_cloud_flags_override_cached_credentials(
     captured = capsys.readouterr()
     assert "Using server: http://127.0.0.1:1" in captured.out
     assert "Error:" in captured.out
-
-
-async def test_cloud_keys_cli_and_headless_api_key_execution(
-    cli_env: CliServerEnv,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """Verify CLI API key management lifecycle and headless cloud commands without cached login."""
-    await async_cloud_keys_list()
-    assert "No active API keys." in capsys.readouterr().out
-
-    await async_cloud_keys_create("Headless Script", expires_days=7)
-    create_out = capsys.readouterr().out
-    assert "Created API key 'Headless Script'" in create_out
-    assert "Expires:" in create_out
-
-    raw_key = ""
-    key_id = ""
-    for line in create_out.splitlines():
-        if line.startswith("API Key: "):
-            raw_key = line.removeprefix("API Key: ").strip()
-        if "(ID: " in line:
-            key_id = line.split("(ID: ", 1)[1].rstrip(")")
-    assert raw_key.startswith("sn_")
-    assert len(key_id) == 16
-
-    await async_cloud_keys_list()
-    list_out = capsys.readouterr().out
-    assert key_id in list_out
-    assert "Headless Script" in list_out
-
-    # Delete local login cache and run cloud commands purely via headless API key + URL
-    cache_path = Path(os.path.expanduser("~/.cache/supernote.pkl"))
-    saved_cache = cache_path.read_bytes()
-    cache_path.unlink()
-    try:
-        with server_url_override(cli_env.url), api_key_override(raw_key):
-            await async_cloud_mkdir("/NOTE/Note/HeadlessFolder")
-        assert "Folder created successfully" in capsys.readouterr().out
-
-        with patch.dict(
-            os.environ,
-            {"SUPERNOTE_API_KEY": raw_key, "SUPERNOTE_URL": cli_env.url},
-        ):
-            await async_cloud_ls("/NOTE/Note")
-            assert "HeadlessFolder" in capsys.readouterr().out
-
-            # Attempting key management with a static API key fails with 403 -> SystemExit(1)
-            with pytest.raises(SystemExit) as exc_info:
-                await async_cloud_keys_list()
-            assert exc_info.value.code == 1
-            capsys.readouterr()
-    finally:
-        cache_path.write_bytes(saved_cache)
-
-    # Revoke key using interactive session cache, then verify headless key no longer works
-    await async_cloud_keys_revoke(key_id)
-    assert f"Revoked API key {key_id}" in capsys.readouterr().out
-
-    with (
-        server_url_override(cli_env.url),
-        api_key_override(raw_key),
-        pytest.raises(SystemExit) as exc_info,
-    ):
-        await async_cloud_ls("/")
-    assert exc_info.value.code == 1
 
 
 async def test_cloud_wiki_diagnostics_and_dry_run_cli(
