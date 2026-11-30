@@ -6,13 +6,13 @@ from pathlib import Path
 import pytest
 from sqlalchemy import select
 
-from supernote.cli.client import async_cloud_upload
 from supernote.cli.cloud.ai import (
     async_cloud_insights,
     async_cloud_search,
     async_cloud_wiki_diagnostics,
     async_cloud_wiki_dry_run,
 )
+from supernote.cli.cloud.files import async_cloud_upload
 from supernote.models.summary import AddSummaryDTO
 from supernote.server.components.summary import SUMMARY_SERVICE_KEY, SummaryService
 from supernote.server.db.models.file import UserFileDO
