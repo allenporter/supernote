@@ -18,13 +18,13 @@ from supernote.server.components.files.http.file_device import (
     SYNC_LOCK_TIMEOUT,
 )
 from supernote.server.components.socketio import SOCKETIO_MANAGER_KEY
-from supernote.server.constants import USER_DATA_BUCKET
+from supernote.server.constants import RECYCLE_RETENTION_MS, USER_DATA_BUCKET
 from supernote.server.db.models.file import RecycleFileDO, UserFileDO
 from supernote.server.db.session import DatabaseSessionManager
 from supernote.server.keys import FILE_SERVICE_KEY
 from supernote.server.services.blob import BlobStorage
 from supernote.server.services.coordination import CoordinationService
-from supernote.server.services.file import RECYCLE_RETENTION_MS, FileService
+from supernote.server.services.file import FileService
 from supernote.server.services.user import UserService
 
 
