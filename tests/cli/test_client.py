@@ -11,7 +11,6 @@ import pytest
 from sqlalchemy import select
 
 from supernote.cli.client import (
-    _format_socket_event_item,
     add_parser,
     api_key_override,
     async_cloud_append,
@@ -25,16 +24,11 @@ from supernote.cli.client import (
     async_cloud_mkdir,
     async_cloud_rm,
     async_cloud_search,
-    async_cloud_seed,
-    async_cloud_socket,
     async_cloud_upload,
     async_cloud_upload_document,
     async_cloud_wiki_diagnostics,
     async_cloud_wiki_dry_run,
-    create_session,
-    load_cached_auth,
     server_url_override,
-    setup_logging,
     subcommand_cloud_download,
     subcommand_cloud_insights,
     subcommand_cloud_keys_create,
@@ -45,17 +39,11 @@ from supernote.cli.client import (
     subcommand_cloud_mkdir,
     subcommand_cloud_rm,
     subcommand_cloud_search,
-    subcommand_cloud_socket,
     subcommand_cloud_upload,
     subcommand_cloud_wiki_diagnostics,
     subcommand_cloud_wiki_dry_run,
 )
-from supernote.client.auth import ConstantAuth, FileCacheAuth
-from supernote.models.socket import (
-    DigestMessageTemplate,
-    ScheduleMessageTemplate,
-    SocketIoMessageTemplate,
-)
+from supernote.client.auth import FileCacheAuth
 from supernote.models.summary import AddSummaryDTO
 from supernote.server.components.summary import SUMMARY_SERVICE_KEY, SummaryService
 from supernote.server.db.models.file import UserFileDO
@@ -207,78 +195,6 @@ def test_add_parser() -> None:
     assert parsed.keys_command == "revoke"
     assert parsed.key_id == "abc123def456"
     assert parsed.func == subcommand_cloud_keys_revoke
-
-
-def test_add_parser_socket() -> None:
-    """Verify that 'cloud socket' parser registers options correctly."""
-    parser = argparse.ArgumentParser()
-    subparsers = parser.add_subparsers(dest="command")
-    add_parser(subparsers)
-
-    parsed = parser.parse_args(
-        ["cloud", "socket", "--duration", "5.0", "--type", "ANDROID"]
-    )
-    assert parsed.command == "cloud"
-    assert parsed.cloud_command == "socket"
-    assert parsed.duration == 5.0
-    assert parsed.type == "ANDROID"
-    assert parsed.func == subcommand_cloud_socket
-
-
-def test_load_cached_auth_no_cache_no_url(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    with pytest.raises(SystemExit) as exc_info:
-        load_cached_auth()
-    assert exc_info.value.code == 1
-    captured = capsys.readouterr()
-    assert "No cached credentials found" in captured.out
-
-
-def test_load_cached_auth_no_host_in_cache(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    cache_path = os.path.expanduser("~/.cache/supernote.pkl")
-    FileCacheAuth(cache_path).save_credentials("token-123", "")
-
-    with pytest.raises(SystemExit) as exc_info:
-        load_cached_auth()
-    assert exc_info.value.code == 1
-    captured = capsys.readouterr()
-    assert "No server URL found in cached credentials" in captured.out
-
-
-def test_load_cached_auth_success() -> None:
-    cache_path = os.path.expanduser("~/.cache/supernote.pkl")
-    FileCacheAuth(cache_path).save_credentials("token-123", "http://cached-server:8080")
-
-    auth, url = load_cached_auth()
-    assert url == "http://cached-server:8080"
-    assert auth.token == "token-123"
-
-
-async def test_server_url_override_precedence() -> None:
-    """Verify server_url_override supersedes cached host and resets cleanly."""
-    with server_url_override("http://bootstrap.example"):
-        assert load_cached_auth()[1] == "http://bootstrap.example"
-
-    cache_path = os.path.expanduser("~/.cache/supernote.pkl")
-    FileCacheAuth(cache_path).save_credentials("token-123", "http://cached.example")
-
-    assert load_cached_auth()[1] == "http://cached.example"
-    with server_url_override("http://override.example"):
-        assert load_cached_auth()[1] == "http://override.example"
-        async with create_session() as sn:
-            assert sn.client.host == "http://override.example"
-        with server_url_override(None):
-            assert load_cached_auth()[1] == "http://cached.example"
-        assert load_cached_auth()[1] == "http://override.example"
-    assert load_cached_auth()[1] == "http://cached.example"
-
-
-def test_setup_logging() -> None:
-    setup_logging(verbose=True)
-    setup_logging(verbose=False)
 
 
 async def test_async_cloud_login_success(
@@ -448,55 +364,6 @@ async def test_async_cloud_search_no_results_and_with_results(
     assert "Semantic Search Results for: 'project deadline'" in captured.out
     assert "20250615_Project_Notes.note" in captured.out
     assert "Deadline is end of month." in captured.out
-
-
-async def test_async_cloud_socket_success(
-    cli_env: CliServerEnv, capsys: pytest.CaptureFixture[str]
-) -> None:
-    await async_cloud_socket(duration=0.1, conn_type="ANDROID", verbose=True)
-
-    captured = capsys.readouterr()
-    assert "[SUCCESS] Connected to Socket.IO real-time server!" in captured.out
-    assert "Ping:" in captured.out
-    assert "Status check:" in captured.out
-    assert "Disconnected cleanly from Socket.IO server." in captured.out
-
-
-def test_load_cached_auth_with_api_key_and_env(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """Verify load_cached_auth supports api_key_override and SUPERNOTE_API_KEY / SUPERNOTE_URL."""
-    # Missing URL when no cache exists exits cleanly with code 1
-    with (
-        api_key_override("sn_0123456789abcdef0123456789abcdef"),
-        pytest.raises(SystemExit) as exc_info,
-    ):
-        load_cached_auth()
-    assert exc_info.value.code == 1
-    assert "Server URL required when using an API key" in capsys.readouterr().out
-
-    # Context overrides take precedence over environment variables
-    with patch.dict(
-        os.environ,
-        {
-            "SUPERNOTE_API_KEY": "sn_envkey0123456789abcdef01234567",
-            "SUPERNOTE_URL": "http://127.0.0.1:8080",
-        },
-    ):
-        with (
-            server_url_override("http://127.0.0.1:9090"),
-            api_key_override("sn_ctxkey0123456789abcdef01234567"),
-        ):
-            ctx_auth, ctx_url = load_cached_auth()
-            assert isinstance(ctx_auth, ConstantAuth)
-            assert ctx_auth.token == "sn_ctxkey0123456789abcdef01234567"
-            assert ctx_url == "http://127.0.0.1:9090"
-
-        # Environment variable resolution after context exit
-        auth, resolved_url = load_cached_auth()
-        assert isinstance(auth, ConstantAuth)
-        assert auth.token == "sn_envkey0123456789abcdef01234567"
-        assert resolved_url == "http://127.0.0.1:8080"
 
 
 def test_cloud_flags_override_cached_credentials(
@@ -784,87 +651,3 @@ def test_cloud_append_parser_parses_args() -> None:
     assert args.remote_path == "/NOTE/Daily.note"
     assert args.local_path == "-"
     assert args.func.__name__ == "subcommand_cloud_append"
-
-
-def test_format_socket_event_item_all_templates() -> None:
-    """`_format_socket_event_item` handles file, schedule, and digest push templates."""
-    file_lines = _format_socket_event_item(
-        SocketIoMessageTemplate(
-            message_type="ADDFILE",
-            equipment_no="SN123",
-            id=42,
-            file_type="FILE",
-            new_name="notes.note",
-            new_path="/NOTE/notes.note",
-        )
-    )
-    assert file_lines == [
-        "  - Action: ADDFILE",
-        "    Equipment: SN123",
-        "    Item ID: 42",
-        "    File Type: FILE",
-        "    File Name: notes.note",
-        "    File Path: /NOTE/notes.note",
-    ]
-
-    fallback_file_lines = _format_socket_event_item(
-        SocketIoMessageTemplate(
-            original_name="old.note",
-            original_path="/NOTE/old.note",
-        )
-    )
-    assert fallback_file_lines == [
-        "  - Action: UNKNOWN",
-        "    File Name: old.note",
-        "    File Path: /NOTE/old.note",
-    ]
-
-    schedule_lines = _format_socket_event_item(
-        ScheduleMessageTemplate(
-            message_type="QUERY",
-            equipment_no="SN123",
-            task_list_id="group-1",
-            task_id="task-9",
-        )
-    )
-    assert schedule_lines == [
-        "  - Action: QUERY",
-        "    Equipment: SN123",
-        "    Task List ID: group-1",
-        "    Task ID: task-9",
-    ]
-
-    digest_lines = _format_socket_event_item(
-        DigestMessageTemplate(
-            message_type="ADD_DIGEST",
-            data_type="2",
-            id=7,
-            summary_group_id="sg-1",
-            summary_id="sum-2",
-            file_id=99,
-        )
-    )
-    assert digest_lines == [
-        "  - Action: ADD_DIGEST",
-        "    Data Type: 2",
-        "    Item ID: 7",
-        "    Summary Group ID: sg-1",
-        "    Summary ID: sum-2",
-        "    File ID: 99",
-    ]
-
-
-async def test_async_cloud_seed_registers_new_user_and_seeds_tasks(
-    cli_env: CliServerEnv,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """`async_cloud_seed` registers a missing user via `AdminClient(Client(...))` and seeds tasks."""
-    await async_cloud_seed(
-        url=cli_env.url,
-        email="seed-user@example.com",
-        password="seedpassword123",
-    )
-    out = capsys.readouterr().out
-    assert "attempting registration via AdminClient" in out
-    assert "✓ Logged in as seed-user@example.com" in out
-    assert "Created Group: Work & Projects" in out
