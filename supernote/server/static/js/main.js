@@ -8,13 +8,9 @@
  */
 
 import { computed, createApp, onMounted, onUnmounted, ref, watch } from 'vue';
-import {
-    connectSocket,
-    fetchOAuthBridgeClient,
-    login,
-    submitOAuthBridgeDecision,
-} from './api/client.js';
+import { fetchOAuthBridgeClient, login, submitOAuthBridgeDecision } from './api/auth.js';
 import { ApiError, getToken, logout, onLogout } from './api/http.js';
+import { connectSocket } from './api/socket.js';
 import DigestPanel from './components/DigestPanel.js';
 import FileBrowserPanel from './components/FileBrowserPanel.js';
 import FileViewer from './components/FileViewer.js';
