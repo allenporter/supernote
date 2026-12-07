@@ -1,5 +1,5 @@
 import { computed, ref, watch } from 'vue';
-import { fetchAiModels, updateSystemComponent } from '../api/client.js';
+import { fetchAiModels, updateSystemComponent } from '../api/system.js';
 import { showToast } from '../composables/useToast.js';
 import { getErrorMessage } from '../utils/format.js';
 import AiProvidersConfigSection from './AiProvidersConfigSection.js';

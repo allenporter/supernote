@@ -4,7 +4,7 @@
  */
 
 import { computed, onMounted, onUnmounted, ref } from 'vue';
-import { fetchSystemQueueOverview, retryFailedSystemTasks } from '../api/client.js';
+import { fetchSystemQueueOverview, retryFailedSystemTasks } from '../api/system.js';
 import { isComponentRunning } from '../composables/useServerFeatures.js';
 import { showToast } from '../composables/useToast.js';
 import { formatSystemTimestamp, getErrorMessage } from '../utils/format.js';

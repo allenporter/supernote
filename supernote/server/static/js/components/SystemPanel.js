@@ -9,7 +9,7 @@ import {
     fetchCapacity,
     fetchSystemComponents,
     updateSystemComponent,
-} from '../api/client.js';
+} from '../api/system.js';
 import { isComponentRunning, loadServerFeatures } from '../composables/useServerFeatures.js';
 import { showToast } from '../composables/useToast.js';
 import { formatSize, getErrorMessage } from '../utils/format.js';
