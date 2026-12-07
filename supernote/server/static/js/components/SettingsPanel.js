@@ -12,7 +12,7 @@ import {
     fetchOAuthGrants,
     revokeApiKey,
     revokeOAuthGrant,
-} from '../api/client.js';
+} from '../api/auth.js';
 import { useModalEscape } from '../composables/useModalEscape.js';
 import { showToast } from '../composables/useToast.js';
 import { copyTextToClipboard } from '../utils/clipboard.js';
