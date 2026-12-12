@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+from typing import Literal
 
+from supernote.notebook.renderer import BackgroundStyle, RenderStyle
 from supernote.server.constants import USER_DATA_BUCKET
 from supernote.server.exceptions import FileConflict, FileNotFound, InvalidPath
 from supernote.server.services.blob import BlobStorage
@@ -92,6 +94,8 @@ async def publish_markdown_document(
     overwrite: bool = False,
     cause_seq: str | None = None,
     reason: str | None = None,
+    background: BackgroundStyle = BackgroundStyle.WHITE,
+    style: RenderStyle = RenderStyle.STYLIZED,
 ) -> tuple[FileEntity, BuiltDocument]:
     """Render Markdown into an e-ink `.epub`, `.pdf`, or `.note` and commit it to Supernote cloud storage."""
     cleaned_title = title.strip()
@@ -135,6 +139,8 @@ async def publish_markdown_document(
         markdown,
         fmt=fmt,
         author=author,
+        background=background,
+        style=style,
     )
     entity = await commit_bytes_upload(
         file_service,
@@ -165,6 +171,8 @@ async def upload_text_document(
     cause_seq: str | None = None,
     reason: str | None = None,
     max_raw_bytes: int = MAX_UPLOAD_BYTES,
+    background: str | None = None,
+    style: str | None = None,
 ) -> UploadedDocumentResult:
     """Upload UTF-8 text verbatim (`format='raw'`) or rendered to e-ink EPUB/PDF/note."""
     cleaned_format = format.strip().lower()
@@ -175,6 +183,13 @@ async def upload_text_document(
             if title is not None and title.strip()
             else (file_name.rsplit(".", 1)[0].strip() if file_name else "")
         )
+        paper = BackgroundStyle.WHITE
+        text_style = RenderStyle.STYLIZED
+        if fmt == DocumentFormat.NOTE:
+            if background is not None:
+                paper = BackgroundStyle(background)
+            if style is not None:
+                text_style = RenderStyle(style)
         entity, doc = await publish_markdown_document(
             file_service,
             blob_storage,
@@ -183,6 +198,8 @@ async def upload_text_document(
             markdown=content,
             fmt=fmt,
             author=author,
+            background=paper,
+            style=text_style,
             directory_path=directory_path,
             file_name=file_name,
             overwrite=overwrite,
@@ -247,6 +264,8 @@ async def append_note_pages(
     expected_md5: str | None = None,
     cause_seq: str | None = None,
     reason: str | None = None,
+    background: str | None = None,
+    style: str | None = None,
 ) -> AppendedNoteResult:
     """Append Markdown page(s) to an existing cloud `.note` with optimistic concurrency protection.
 
@@ -261,6 +280,13 @@ async def append_note_pages(
         raise ValueError("content must be non-empty.")
     if len(content.encode("utf-8")) > MAX_NOTE_MARKDOWN_BYTES:
         raise ValueError(f"content exceeds {MAX_NOTE_MARKDOWN_BYTES} bytes limit.")
+
+    paper: BackgroundStyle | Literal["match"] = BackgroundStyle.WHITE
+    if background == "match":
+        paper = "match"
+    elif background is not None:
+        paper = BackgroundStyle(background)
+    text_style = RenderStyle(style) if style is not None else RenderStyle.STYLIZED
 
     normalized_md5, md5_err = validate_md5_hex(expected_md5)
     if md5_err is not None:
@@ -308,6 +334,8 @@ async def append_note_pages(
         append_markdown_to_note,
         raw_bytes,
         content,
+        background=paper,
+        style=text_style,
     )
 
     committed = await commit_bytes_upload(

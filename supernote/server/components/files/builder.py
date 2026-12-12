@@ -9,9 +9,8 @@ from Markdown without requiring native browser or LaTeX dependencies:
 - **PDF** (`build_pdf`): walks the same normalized XHTML tree and renders
   paginated flowables with `reportlab` sized for e-ink tablets.
 - **Supernote `.note`** (`build_note`): renders Markdown onto a `BGLAYER`
-  stationery template via `supernote.notebook.author.create_notebook` with
-  automatic heading TOC entries and `#keyword` extraction, leaving `MAINLAYER`
-  blank for freehand stylus annotation on the tablet.
+  stationery template by default via `supernote.notebook.author.create_notebook`
+  with automatic heading TOC entries and `#keyword` extraction.
 
 Markdown & Page Break Syntax
 ----------------------------
@@ -35,6 +34,7 @@ import zlib
 from dataclasses import dataclass
 from enum import StrEnum
 from html.parser import HTMLParser
+from typing import Literal
 from xml.sax.saxutils import escape as xml_escape
 
 import markdown2
@@ -58,7 +58,7 @@ from supernote.epub import EPUB_MEDIA_TYPE, build_epub_archive
 from supernote.notebook import load
 from supernote.notebook.author import NotebookAuthor, create_notebook
 from supernote.notebook.exceptions import SupernoteLibException
-from supernote.notebook.renderer import BackgroundStyle, RenderStyle
+from supernote.notebook.renderer import BackgroundStyle, RenderStyle, get_pagestyle_name
 
 __all__ = [
     "MAX_NOTE_PAGES",
@@ -612,13 +612,33 @@ def build_pdf(title: str, markdown: str, *, author: str | None = None) -> bytes:
     return buf.getvalue()
 
 
-def build_note(title: str, markdown: str) -> bytes:
+def _note_markdown_layer(style: RenderStyle, background: BackgroundStyle) -> str | None:
+    # Keep the native paper on BGLAYER and MAINLAYER free for pen strokes.
+    if style == RenderStyle.STYLIZED and background != BackgroundStyle.WHITE:
+        return "LAYER1"
+    return None
+
+
+def _match_note_background(page_style: str | None) -> BackgroundStyle:
+    template = (page_style or "").removeprefix("style_h_").removeprefix("style_")
+    template = template.removesuffix("_a5x2")
+    for background in BackgroundStyle:
+        if template == get_pagestyle_name(background).removeprefix("style_"):
+            return background
+    return BackgroundStyle.WHITE
+
+
+def build_note(
+    title: str,
+    markdown: str,
+    *,
+    background: BackgroundStyle = BackgroundStyle.WHITE,
+    style: RenderStyle = RenderStyle.STYLIZED,
+) -> bytes:
     """Build an editable Supernote `.note` notebook from Markdown text.
 
-    Renders Markdown onto `BGLAYER` (`style="stylized"`) with automatic TOC
-    entries and `#keyword` extraction so the user can handwrite directly on
-    `MAINLAYER` on their tablet. Prepends `# {title}` when `markdown` does not
-    already start with a Markdown heading.
+    Generates automatic TOC entries and extracts `#keyword` tokens. Prepends
+    `# {title}` when `markdown` does not already start with a Markdown heading.
     """
     doc_title, _ = _normalize_metadata(title, None)
     heading_title = _WHITESPACE_RE.sub(" ", doc_title)
@@ -629,8 +649,9 @@ def build_note(title: str, markdown: str) -> bytes:
         body = f"# {heading_title}\n\n{cleaned_markdown}"
     return create_notebook(
         body,
-        style=RenderStyle.STYLIZED,
-        background=BackgroundStyle.WHITE,
+        style=style,
+        background=background,
+        layer=_note_markdown_layer(style, background),
         auto_toc=True,
         extract_keywords=True,
         max_pages=MAX_NOTE_PAGES,
@@ -642,6 +663,8 @@ def append_markdown_to_note(
     markdown: str,
     *,
     max_pages: int = MAX_NOTE_PAGES,
+    background: BackgroundStyle | Literal["match"] = BackgroundStyle.WHITE,
+    style: RenderStyle = RenderStyle.STYLIZED,
 ) -> tuple[bytes, int, int]:
     """Append Markdown-rendered page(s) to an existing `.note` binary stream.
 
@@ -657,11 +680,15 @@ def append_markdown_to_note(
     try:
         notebook = load(io.BytesIO(existing_bytes))
         before_pages = notebook.total_pages
+        if background == "match":
+            last_style = notebook.page(before_pages - 1).style if before_pages else None
+            background = _match_note_background(last_style)
         author = NotebookAuthor.from_notebook(notebook)
         added = author.add_markdown(
             cleaned_markdown,
-            style=RenderStyle.STYLIZED,
-            background=BackgroundStyle.WHITE,
+            style=style,
+            background=background,
+            layer=_note_markdown_layer(style, background),
             auto_toc=True,
             extract_keywords=True,
             max_pages=max_pages,
@@ -679,6 +706,8 @@ def build_document(
     *,
     fmt: DocumentFormat = DocumentFormat.EPUB,
     author: str | None = None,
+    background: BackgroundStyle = BackgroundStyle.WHITE,
+    style: RenderStyle = RenderStyle.STYLIZED,
 ) -> BuiltDocument:
     """Render Markdown into an e-ink-formatted `.epub`, `.pdf`, or `.note` `BuiltDocument`."""
     if fmt == DocumentFormat.EPUB:
@@ -695,7 +724,7 @@ def build_document(
         )
     if fmt == DocumentFormat.NOTE:
         return BuiltDocument(
-            content=build_note(title, markdown),
+            content=build_note(title, markdown, background=background, style=style),
             file_name=sanitize_filename(title, "note"),
             media_type=_NOTE_MEDIA_TYPE,
         )

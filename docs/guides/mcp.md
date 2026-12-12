@@ -101,13 +101,15 @@ All tools scope queries strictly to the authenticated user's account.
 | :--- | :--- | :--- |
 | `list_files` | Browse files and folders across your Supernote cloud storage. | `path="/"`, `recursive=False` |
 | `upload_document` | Upload UTF-8 text or Markdown into a cloud folder — either verbatim (`format="raw"`) or rendered into an e-ink `.epub`, A5 `.pdf`, or editable `.note` notebook (`format="epub"` / `"pdf"` / `"note"`). | `content`, `directory_path="/INBOX"`, `file_name`, `format="raw"`, `title`, `author`, `overwrite=False` |
-| `append_notebook_pages` | Append Markdown-rendered page(s) to an existing cloud `.note` notebook while preserving existing handwriting, titles, keywords, and links. | `content`, `path` or `file_id` |
+| `append_notebook_pages` | Append Markdown-rendered page(s) to an existing cloud `.note` notebook while preserving existing handwriting, titles, keywords, and links. | `content`, `path` or `file_id`, `background="white"`, `style="stylized"` |
 | `upload_from_url` | Download a public `https://` document URL (such as an arXiv PDF, up to 25 MiB) directly into `/INBOX` or another cloud folder and sync it to your tablet. | `url`, `directory_path="/INBOX"`, `file_name`, `overwrite=False` |
 | `create_upload_url` | Mint a short-lived, single-use HTTP `PUT` URL for streaming raw binary files (such as PDFs) without passing base64 through tool arguments. | `directory_path`, `file_name`, `expected_md5`, `expected_size`, `overwrite=False` |
 | `create_folder` | Create a new folder path in your cloud storage (including missing parent directories). | `path` |
 | `delete_item` | Move a file or folder to the recycle bin (soft delete); protected system folders cannot be deleted. | `file_id` |
 
 > **Page breaks in `upload_document` and `append_notebook_pages`**: Put `<!-- pagebreak -->` on its own line (outside fenced code blocks) to insert an explicit page break in `epub`, `pdf`, or `note`. In `epub` and `pdf`, `---` renders as a horizontal rule; in `note`, `---` and `===` also trigger a page break (`***` or `___` draws a horizontal rule).
+
+For `append_notebook_pages`, choose `white`, `dots`, `ruled`, or `grid` paper, or use `background="match"` to reuse the last page's built-in template with white as a fallback. Text styles are `stylized`, `handwriting`, and `architect`. The HTTP append endpoint accepts the same fields. The HTTP upload endpoint accepts the four explicit backgrounds and the same text styles for `format="note"`.
 
 ### Tasks & schedule
 

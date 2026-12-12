@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import io
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from sqlalchemy import update
 
+from supernote.client.device import DeviceClient
 from supernote.models.base import ErrorCode
+from supernote.notebook import load as load_notebook
 from supernote.server.components.api_keys import API_KEY_SERVICE_KEY
 from supernote.server.components.files import mcp as files_mcp
 from supernote.server.components.files.fetch import (
@@ -734,6 +737,7 @@ async def test_files_mcp_append_notebook_pages_by_path(
     mcp_url: str,
     auth_headers: dict[str, str],
     test_users: list[str],
+    device_client: DeviceClient,
 ) -> None:
     """`append_notebook_pages` appends Markdown pages by VFS `path`."""
     file_service = client.app[FILE_SERVICE_KEY]
@@ -759,6 +763,8 @@ async def test_files_mcp_append_notebook_pages_by_path(
                 "path": "/NOTE/Journal.note",
                 "content": "# Day 2\n\nSecond entry.\n\n<!-- pagebreak -->\n\n# Day 3\n\nThird entry.\n",
                 "reason": "append daily journal",
+                "background": "grid",
+                "style": "architect",
             },
         )
 
@@ -767,6 +773,14 @@ async def test_files_mcp_append_notebook_pages_by_path(
     assert appended["total_pages"] == 3
     assert appended["file"]["file_id"] == created["file"]["file_id"]
     assert appended["file"]["md5"] != created["file"]["md5"]
+    data = await device_client.download_content(path="/NOTE/Journal.note")
+    notebook = load_notebook(io.BytesIO(data))
+    assert [page.style for page in notebook.pages] == [
+        "user_stylized",
+        "style_5mm_grid",
+        "style_5mm_grid",
+    ]
+    assert not notebook.page(1).layer(1).content
 
 
 async def test_files_mcp_append_notebook_pages_by_file_id(

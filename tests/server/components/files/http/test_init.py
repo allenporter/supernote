@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import io
 import urllib.parse
 from typing import Any
 from unittest.mock import patch
@@ -11,6 +12,7 @@ from unittest.mock import patch
 import pytest
 from sqlalchemy import update
 
+from supernote.client.device import DeviceClient
 from supernote.client.exceptions import (
     BadRequestException,
     ConflictException,
@@ -19,6 +21,7 @@ from supernote.client.exceptions import (
 from supernote.client.extended import ExtendedClient
 from supernote.models.base import ErrorCode
 from supernote.models.user import UserRegisterDTO
+from supernote.notebook import load as load_notebook
 from supernote.server.components.files import http as files_http
 from supernote.server.components.files import mcp as files_mcp
 from supernote.server.components.files import upload as files_upload
@@ -461,12 +464,15 @@ async def test_http_upload_document_note_format(
 
 async def test_http_append_note_pages_appends_via_extended_client(
     extended_client: ExtendedClient,
+    device_client: DeviceClient,
 ) -> None:
     """`ExtendedClient.append_notebook_pages` appends pages to an existing `.note` file."""
     created = await extended_client.upload_document(
         "# Entry 1\n\nFirst entry.\n",
         title="Running Log",
         format="note",
+        background="dots",
+        style="handwriting",
     )
     assert created.file is not None
     file_id = int(created.file.file_id)
@@ -476,6 +482,7 @@ async def test_http_append_note_pages_appends_via_extended_client(
         file_id,
         "# Entry 2\n\nSecond entry.\n\n<!-- pagebreak -->\n\n# Entry 3\n\nThird entry.\n",
         reason="Add daily entries",
+        background="grid",
     )
 
     assert appended.success is True
@@ -484,6 +491,40 @@ async def test_http_append_note_pages_appends_via_extended_client(
     assert appended.file is not None
     assert appended.file.file_id == str(file_id)
     assert appended.file.md5 != initial_md5
+    data = await device_client.download_content(file_id=file_id)
+    notebook = load_notebook(io.BytesIO(data))
+    assert [page.style for page in notebook.pages] == [
+        "style_5mm_dots",
+        "style_5mm_grid",
+        "style_5mm_grid",
+    ]
+    assert not notebook.page(0).layer(1).content
+    assert notebook.page(1).layer(1).content
+
+
+async def test_http_rejects_invalid_notebook_rendering_options(
+    extended_client: ExtendedClient,
+    device_client: DeviceClient,
+) -> None:
+    with pytest.raises(BadRequestException):
+        await extended_client.upload_document(
+            "First entry.", title="Invalid", format="note", background="match"
+        )
+
+    created = await extended_client.upload_document(
+        "First entry.", title="Untouched", format="note"
+    )
+    assert created.file is not None
+    file_id = int(created.file.file_id)
+
+    with pytest.raises(BadRequestException):
+        await extended_client.append_notebook_pages(
+            file_id, "Second entry.", style="ink"
+        )
+
+    data = await device_client.download_content(file_id=file_id)
+    assert hashlib.md5(data).hexdigest() == created.file.md5
+    assert load_notebook(io.BytesIO(data)).page(0).style == "user_stylized"
 
 
 async def test_http_append_note_pages_rejects_stale_expected_md5(

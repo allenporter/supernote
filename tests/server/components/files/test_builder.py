@@ -10,6 +10,8 @@ import pytest
 
 from supernote.epub import read_epub_metadata
 from supernote.notebook import load as load_notebook
+from supernote.notebook.author import NotebookAuthor
+from supernote.notebook.renderer import BackgroundStyle, RenderStyle
 from supernote.server.components.files.builder import (
     MAX_NOTE_PAGES,
     DocumentFormat,
@@ -241,7 +243,16 @@ def test_build_epub_round_trips_through_read_epub_metadata() -> None:
     assert metadata.spine[0].text_length > 0
 
 
-def test_append_markdown_to_note_preserves_existing_pages_and_appends() -> None:
+@pytest.mark.parametrize(
+    ("background", "expected_style"),
+    [
+        (BackgroundStyle.WHITE, "user_stylized"),
+        (BackgroundStyle.GRID, "style_5mm_grid"),
+    ],
+)
+def test_append_markdown_to_note_preserves_existing_pages_and_appends(
+    background: BackgroundStyle, expected_style: str
+) -> None:
     """`append_markdown_to_note` keeps original `PAGEID`s intact and appends new pages."""
     base_bytes = build_note("Journal", "# Day 1\n\nFirst entry.\n")
     base_nb = load_notebook(io.BytesIO(base_bytes))
@@ -251,6 +262,7 @@ def test_append_markdown_to_note_preserves_existing_pages_and_appends() -> None:
     updated_bytes, pages_added, total_pages = append_markdown_to_note(
         base_bytes,
         "# Day 2\n\nSecond entry.\n\n<!-- pagebreak -->\n\n# Day 3\n\nThird entry.\n",
+        background=background,
     )
 
     assert pages_added == 2
@@ -258,6 +270,51 @@ def test_append_markdown_to_note_preserves_existing_pages_and_appends() -> None:
     updated_nb = load_notebook(io.BytesIO(updated_bytes))
     assert updated_nb.total_pages == 3
     assert updated_nb.pages[0].page_id == original_page_id
+    assert updated_nb.pages[0].layer(4).content == base_nb.pages[0].layer(4).content
+    assert [page.style for page in updated_nb.pages[1:]] == [expected_style] * 2
+    if expected_style == "style_5mm_grid":
+        assert updated_nb.pages[1].layer_visibility["LAYER1"]
+        assert updated_nb.pages[1].layer(1).content
+        assert updated_nb.pages[1].layer(0).content == base_nb.pages[0].layer(0).content
+
+
+@pytest.mark.parametrize(
+    ("equipment", "horizontal", "expected"),
+    [("N6", False, "style_5mm_grid"), ("N5", True, "style_5mm_grid_a5x2")],
+)
+def test_append_matches_last_page_builtin_template(
+    equipment: str, horizontal: bool, expected: str
+) -> None:
+    author = NotebookAuthor(equipment=equipment)
+    author.add_page(background=BackgroundStyle.DOTS)
+    author.add_page(background=BackgroundStyle.GRID, horizontal=horizontal)
+
+    updated_bytes, _, _ = append_markdown_to_note(
+        author.to_bytes(), "# Agenda\n\nPlan the day.", background="match"
+    )
+
+    assert load_notebook(io.BytesIO(updated_bytes)).pages[-1].style == expected
+
+
+def test_append_match_falls_back_to_white_for_custom_template() -> None:
+    base_bytes = build_note("Journal", "# Day 1\n\nHello.")
+    updated_bytes, _, _ = append_markdown_to_note(
+        base_bytes, "# Day 2", background="match"
+    )
+
+    assert load_notebook(io.BytesIO(updated_bytes)).pages[-1].style == "user_stylized"
+
+
+@pytest.mark.parametrize("style", [RenderStyle.HANDWRITING, RenderStyle.ARCHITECT])
+def test_build_note_draws_ink_over_builtin_paper(style: RenderStyle) -> None:
+    data = build_note(
+        "Agenda", "Plan the day.", background=BackgroundStyle.RULED, style=style
+    )
+    page = load_notebook(io.BytesIO(data)).pages[0]
+
+    assert page.style == "style_8mm_ruled_line"
+    assert page.layer(0).content
+    assert not page.layer(1).content
 
 
 def test_append_markdown_to_note_rejects_empty_markdown() -> None:
