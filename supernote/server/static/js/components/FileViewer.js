@@ -3,13 +3,13 @@ import {
     convertNoteToPng,
     downloadFile,
     exportNoteToPdf,
-    fetchAiStatus,
     fetchDownloadUrl,
     fetchNoteMetadata,
     fetchSummaries,
     fetchTranscript,
     searchFiles,
 } from '../api/client.js';
+import { fetchAiStatus } from '../api/system.js';
 import { useCanvasScrollSync } from '../composables/useCanvasScrollSync.js';
 import { isComponentRunning } from '../composables/useServerFeatures.js';
 import { showToast } from '../composables/useToast.js';

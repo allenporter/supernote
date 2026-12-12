@@ -9,7 +9,7 @@
  */
 
 import { ref } from 'vue';
-import { fetchServerFeatures } from '../api/client.js';
+import { fetchServerFeatures } from '../api/system.js';
 
 /**
  * Host tabs backed by an optional server component.

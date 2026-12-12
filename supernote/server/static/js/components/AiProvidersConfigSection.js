@@ -1,5 +1,5 @@
 import { computed, ref } from 'vue';
-import { updateSystemComponent } from '../api/client.js';
+import { updateSystemComponent } from '../api/system.js';
 import { showToast } from '../composables/useToast.js';
 import { getErrorMessage } from '../utils/format.js';
 
