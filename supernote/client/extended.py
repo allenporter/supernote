@@ -204,6 +204,8 @@ class ExtendedClient:
         overwrite: bool = False,
         cause_seq: str | None = None,
         reason: str | None = None,
+        background: str | None = None,
+        style: str | None = None,
     ) -> UploadDocumentResponseVO:
         """Upload UTF-8 text or Markdown (verbatim or rendered to EPUB, PDF, or `.note`)."""
         dto = UploadDocumentRequestDTO(
@@ -216,6 +218,8 @@ class ExtendedClient:
             overwrite=overwrite,
             cause_seq=cause_seq,
             reason=reason,
+            background=background,
+            style=style,
         )
         return await self._client.post_json(
             "/api/extended/files/upload",
@@ -231,6 +235,8 @@ class ExtendedClient:
         expected_md5: str | None = None,
         cause_seq: str | None = None,
         reason: str | None = None,
+        background: str | None = None,
+        style: str | None = None,
     ) -> AppendNotePagesResponseVO:
         """Append Markdown page(s) to an existing cloud `.note` notebook."""
         dto = AppendNotePagesRequestDTO(
@@ -238,6 +244,8 @@ class ExtendedClient:
             expected_md5=expected_md5,
             cause_seq=cause_seq,
             reason=reason,
+            background=background,
+            style=style,
         )
         return await self._client.post_json(
             f"/api/extended/files/{file_id}/pages",

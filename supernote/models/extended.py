@@ -884,7 +884,7 @@ class WebEpubMetadataVO(BaseResponse):
 
 @dataclass
 class UploadDocumentRequestDTO(DataClassJSONMixin):
-    """Request body for `POST /api/extended/files/upload` (mirrors MCP `upload_document`)."""
+    """Request body for `POST /api/extended/files/upload`."""
 
     content: str
     """UTF-8 text or Markdown content to upload or render (`<!-- pagebreak -->` on its own line forces a page break in `epub`/`pdf`/`note`)."""
@@ -912,6 +912,12 @@ class UploadDocumentRequestDTO(DataClassJSONMixin):
 
     reason: str | None = None
     """Optional human-readable reason for uploading the document."""
+
+    background: str | None = None
+    """Paper for `format="note"`: `white` (default), `dots`, `ruled`, or `grid`."""
+
+    style: str | None = None
+    """Text style for `format="note"`: `stylized` (default), `handwriting`, or `architect`."""
 
 
 @dataclass
@@ -975,6 +981,12 @@ class AppendNotePagesRequestDTO(DataClassJSONMixin):
 
     reason: str | None = None
     """Optional human-readable reason for appending pages."""
+
+    background: str | None = None
+    """Paper for new pages: `white` (default), `dots`, `ruled`, `grid`, or `match`."""
+
+    style: str | None = None
+    """Text style for new pages: `stylized` (default), `handwriting`, or `architect`."""
 
 
 @dataclass

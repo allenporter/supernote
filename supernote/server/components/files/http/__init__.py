@@ -189,6 +189,8 @@ async def async_setup_http(core: ServerCore, registrar: HttpRegistrar) -> None:
                 format=dto.format,
                 title=dto.title,
                 author=dto.author,
+                background=dto.background,
+                style=dto.style,
                 overwrite=dto.overwrite,
                 cause_seq=dto.cause_seq,
                 reason=dto.reason,
@@ -251,6 +253,8 @@ async def async_setup_http(core: ServerCore, registrar: HttpRegistrar) -> None:
                 file_id=file_id,
                 content=dto.content,
                 expected_md5=dto.expected_md5,
+                background=dto.background,
+                style=dto.style,
                 cause_seq=dto.cause_seq,
                 reason=dto.reason,
             )

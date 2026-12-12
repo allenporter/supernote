@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import datetime
 import uuid
-from typing import Any
+from typing import Any, Literal
 
 from mcp.server.mcpserver import Context
 
@@ -515,12 +515,14 @@ async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
         file_id: str | None = None,
         cause_seq: str | None = None,
         reason: str | None = None,
+        background: Literal["white", "dots", "ruled", "grid", "match"] | None = None,
+        style: Literal["stylized", "handwriting", "architect"] | None = None,
     ) -> dict[str, Any]:
         """Append Markdown-rendered page(s) to an existing cloud `.note` notebook.
 
         Preserves all existing pages, handwriting strokes (`TOTALPATH`), `PAGEID`s,
-        real-time recognition data, titles, keywords, and links. Renders new pages
-        with the template on `BGLAYER` so `MAINLAYER` stays blank for stylus notes.
+        real-time recognition data, titles, keywords, and links. Stylized pages
+        leave `MAINLAYER` blank for stylus notes.
         Aborts with `CONFLICT` if the notebook is modified concurrently (e.g. by a
         tablet sync).
 
@@ -534,6 +536,9 @@ async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
                 `list_files`). Provide exactly one of `path` or `file_id`.
             cause_seq: Optional causal domain event sequence ID for provenance tracking.
             reason: Optional human-readable reason for appending pages.
+            background: Paper for new pages. Defaults to white. Use `match` to
+                reuse the last page's built-in template, with white as a fallback.
+            style: Text rendering preset. Defaults to stylized.
         """
         _ = ctx
         if (auth := await _resolve_authenticated_user()) is None:
@@ -565,6 +570,8 @@ async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
                 content=content,
                 file_id=parsed_id,
                 path=path,
+                background=background,
+                style=style,
                 cause_seq=cause_seq,
                 reason=reason,
             )
