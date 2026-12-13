@@ -1,5 +1,6 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
-import { downloadFile, fetchDownloadUrl, fetchNoteCover } from '../api/client.js';
+import { downloadFile, fetchDownloadUrl } from '../api/client.js';
+import { fetchNoteCover } from '../api/notes.js';
 import { isComponentRunning } from '../composables/useServerFeatures.js';
 import { showToast } from '../composables/useToast.js';
 import { formatShortDate, formatSize, getErrorMessage, resolveFileExt } from '../utils/format.js';

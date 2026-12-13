@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { normalizeTitleTranscripts } from '../../supernote/server/static/js/api/client.js';
 import { logout, setToken } from '../../supernote/server/static/js/api/http.js';
+import { normalizeTitleTranscripts } from '../../supernote/server/static/js/api/notes.js';
 import ActivityPanel from '../../supernote/server/static/js/components/ActivityPanel.js';
 import AiModelConfigCard from '../../supernote/server/static/js/components/AiModelConfigCard.js';
 import AiProvidersConfigSection from '../../supernote/server/static/js/components/AiProvidersConfigSection.js';

@@ -1,5 +1,5 @@
 import { onMounted, onUnmounted, ref, watch } from 'vue';
-import { fetchProcessingStatus } from '../api/client.js';
+import { fetchProcessingStatus } from '../api/notes.js';
 import { isComponentRunning } from './useServerFeatures.js';
 
 const ACTIVE_PROCESSING_STATUSES = new Set(['PENDING', 'PROCESSING']);

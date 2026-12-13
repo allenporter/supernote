@@ -193,3 +193,16 @@ export async function apiRequest(
     }
     return await response.json();
 }
+
+/**
+ * Trigger a browser download for a signed OSS URL via a temporary anchor element.
+ * @param {string} url
+ */
+export function triggerBrowserDownload(url) {
+    const link = document.createElement('a');
+    link.href = url;
+    link.rel = 'noopener';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+}
