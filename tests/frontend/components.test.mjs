@@ -35,11 +35,13 @@ import {
 import ViewerOutlineList from '../../supernote/server/static/js/components/viewer/ViewerOutlineList.js';
 import ViewerSidePanel from '../../supernote/server/static/js/components/viewer/ViewerSidePanel.js';
 import ViewerToolbar from '../../supernote/server/static/js/components/viewer/ViewerToolbar.js';
+import WikiLintDrawer from '../../supernote/server/static/js/components/wiki/WikiLintDrawer.js';
 import WikiPageEditor from '../../supernote/server/static/js/components/wiki/WikiPageEditor.js';
 import WikiPageReader, {
     formatEditPolicyLabel,
     stripDuplicateLeadingHeading,
 } from '../../supernote/server/static/js/components/wiki/WikiPageReader.js';
+import WikiSidebar from '../../supernote/server/static/js/components/wiki/WikiSidebar.js';
 import {
     loadServerFeatures,
     resetServerFeatures,
@@ -577,6 +579,34 @@ test('WikiPageEditor.js: initializes create/edit drafts and emits save payload',
     assert.equal(createState.editSlug.value, 'topics/new-page');
     assert.equal(createState.editTitle.value, '');
     assert.equal(createState.editKind.value, 'topic');
+});
+
+test('WikiSidebar.js: filters pages by kind and emits search/clear events', () => {
+    /** @type {Array<[string, ...unknown[]]>} */
+    const emitted = [];
+    const pages = [
+        /** @type {any} */ ({ slug: 'projects/alpha', title: 'Alpha', page_kind: 'project' }),
+        /** @type {any} */ ({ slug: 'topics/optics', title: 'Optics', page_kind: 'topic' }),
+    ];
+    const state = WikiSidebar.setup(
+        { pages, searchHits: null, activeSlug: 'projects/alpha', isLoading: false, isBusy: false },
+        { emit: (event, ...args) => emitted.push([event, ...args]) },
+    );
+    assert.equal(state.filteredPages.value.length, 2);
+    state.selectedKind.value = 'topic';
+    assert.deepEqual(
+        state.filteredPages.value.map((p) => p.slug),
+        ['topics/optics'],
+    );
+
+    state.searchQuery.value = 'optics';
+    state.handleSearchSubmit();
+    state.clearSearch();
+    assert.equal(state.searchQuery.value, '');
+    assert.deepEqual(emitted, [['search', 'optics'], ['clear-search']]);
+
+    assert.equal(WikiLintDrawer.name, 'WikiLintDrawer');
+    assert.equal(typeof WikiLintDrawer.setup, 'function');
 });
 
 test('SystemPanel.js: loads read-only system components, active counts, and config summaries', async () => {
