@@ -1,5 +1,5 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
-import { searchFiles } from '../api/client.js';
+import { searchFiles } from '../api/files.js';
 import { searchSemantic } from '../api/notes.js';
 import { fetchTasks } from '../api/schedule.js';
 import { useModalEscape } from '../composables/useModalEscape.js';

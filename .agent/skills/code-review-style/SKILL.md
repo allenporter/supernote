@@ -18,7 +18,7 @@ Execute this prescriptive task list when reviewing code changes, auditing PRs, o
 - [ ] Ensure all committed markdown files and skill definitions use relative repository paths instead of `file://` URIs.
 
 ### Step 2: Audit Abstraction Boundaries (Zero Leaky Abstractions)
-- [ ] Inspect API method signatures: verify high-level methods use domain models and standard exception semantics (`None` on success, typed exceptions on failure; in frontend JS, subclass `Error` via `ApiError extends Error` rather than `Object.assign(new Error(...), { status })`, and unwrap wire envelopes inside `api/client.js` & `api/schedule.js` rather than inside Vue components).
+- [ ] Inspect API method signatures: verify high-level methods use domain models and standard exception semantics (`None` on success, typed exceptions on failure; in frontend JS, subclass `Error` via `ApiError extends Error` rather than `Object.assign(new Error(...), { status })`, and unwrap wire envelopes inside `api/*.js` domain modules rather than inside Vue components).
 - [ ] Confirm no transport tokens, wire literals (e.g. `"Received"`, `"true"`), or status strings leak to upper layers.
 - [ ] Audit role cohesion: verify interfaces do not leak caller concerns (storage, scheduling, query building) downward into implementations, and prefer declarative properties over bespoke per-subclass hooks.
 - [ ] Check exception blocks: ensure broad `except Exception:` is replaced with narrow parse errors (`(json.JSONDecodeError, ValueError, TypeError, KeyError)`).

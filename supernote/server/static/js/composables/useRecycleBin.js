@@ -6,13 +6,13 @@
  */
 
 import { ref } from 'vue';
+import { ApiError } from '../api/http.js';
 import {
     clearRecycleBin,
     deleteRecycleItems,
     fetchRecycleBin,
     revertRecycleItems,
-} from '../api/client.js';
-import { ApiError } from '../api/http.js';
+} from '../api/recycle.js';
 
 export function useRecycleBin() {
     /** @type {import('vue').Ref<RecycleItem[]>} */

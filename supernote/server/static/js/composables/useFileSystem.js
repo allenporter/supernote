@@ -7,7 +7,7 @@ import {
     renameItem,
     uploadDocument,
     uploadFile,
-} from '../api/client.js';
+} from '../api/files.js';
 import { ApiError } from '../api/http.js';
 
 export function useFileSystem() {

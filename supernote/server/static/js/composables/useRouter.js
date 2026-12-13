@@ -16,7 +16,7 @@
  */
 
 import { onMounted, onUnmounted, ref } from 'vue';
-import { fetchPathInfo } from '../api/client.js';
+import { fetchPathInfo } from '../api/files.js';
 import { getFileExtension } from '../utils/format.js';
 import { parseOAuthBridgeReturnTo } from '../utils/oauth.js';
 

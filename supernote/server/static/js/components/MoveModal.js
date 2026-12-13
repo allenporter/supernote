@@ -1,5 +1,5 @@
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
-import { fetchFiles } from '../api/client.js';
+import { fetchFiles } from '../api/files.js';
 import { useModalEscape } from '../composables/useModalEscape.js';
 
 export default {

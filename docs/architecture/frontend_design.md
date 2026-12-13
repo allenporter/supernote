@@ -19,10 +19,17 @@ supernote/server/static/
     ├── main.js                       # Host UI root app composition & global shortcuts
     ├── types.d.ts                    # Ambient DTOs, CDN globals & PluginHostContext contract
     ├── api/
-    │   ├── http.js                   # Shared apiRequest(), token storage & 401 logout hooks
-    │   ├── client.js                 # Auth, VFS CRUD, OSS upload, search, note metadata & Socket.IO
+    │   ├── http.js                   # Shared apiRequest(), token storage, 401 logout hooks & download helper
+    │   ├── auth.js                   # Login, OAuth 2.1 bridge, grants & API key management
+    │   ├── socket.js                 # Socket.IO connection & real-time digest/notification events
+    │   ├── files.js                  # VFS CRUD, path query, search, OSS upload & download client
+    │   ├── recycle.js                # Recycle Bin listing, restore, permanent delete & clear client
+    │   ├── notes.js                  # Notebook PNG/PDF export, transcripts, summaries, semantic search & metadata
+    │   ├── system.js                 # Server info, features, processor queue & AI config client
+    │   ├── digests.js                # Digest categories, entries CRUD & Markdown export client
     │   ├── schedule.js               # Task groups, tasks CRUD & iCalendar (.ics) feed client
-    │   └── timeline.js               # Cross-notebook page timeline & calendar day-counts client
+    │   ├── timeline.js               # Cross-notebook page timeline & calendar day-counts client
+    │   └── wiki.js                   # Personal wiki pages, compile, backfill & lint client
     ├── composables/
     │   ├── useCanvasScrollSync.js    # Bidirectional canvas/transcript scroll sync & zoom controls
     │   ├── useModalEscape.js         # Shared LIFO Escape dismissal stack for overlays & drawers

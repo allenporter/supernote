@@ -1,5 +1,5 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
-import { downloadFile, fetchDownloadUrl, searchFiles } from '../api/client.js';
+import { downloadFile, fetchDownloadUrl, searchFiles } from '../api/files.js';
 import {
     convertNoteToPng,
     exportNoteToPdf,
