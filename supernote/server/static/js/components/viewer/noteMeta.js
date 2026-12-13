@@ -3,7 +3,7 @@
  * for the FileViewer component suite.
  */
 
-import { normalizeTranscriptPages } from '../../api/client.js';
+import { normalizeTranscriptPages } from '../../api/notes.js';
 import { resolveFileExt } from '../../utils/format.js';
 
 export { normalizeTranscriptPages, resolveFileExt };

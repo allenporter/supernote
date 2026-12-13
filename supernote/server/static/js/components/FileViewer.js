@@ -1,14 +1,12 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { downloadFile, fetchDownloadUrl, searchFiles } from '../api/client.js';
 import {
     convertNoteToPng,
-    downloadFile,
     exportNoteToPdf,
-    fetchDownloadUrl,
     fetchNoteMetadata,
     fetchSummaries,
     fetchTranscript,
-    searchFiles,
-} from '../api/client.js';
+} from '../api/notes.js';
 import { fetchAiStatus } from '../api/system.js';
 import { useCanvasScrollSync } from '../composables/useCanvasScrollSync.js';
 import { isComponentRunning } from '../composables/useServerFeatures.js';
