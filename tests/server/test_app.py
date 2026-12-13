@@ -229,7 +229,7 @@ async def test_upload_url_with_port_in_forwarded_host(
         "/",
         "/static/style.css",
         "/static/js/main.js",
-        "/static/js/api/client.js",
+        "/static/js/api/http.js",
         "/static/js/composables/useToast.js",
     ],
 )
@@ -255,7 +255,7 @@ async def test_static_frontend_disabled_when_web_enabled_false(
     resp = await client.get("/")
     assert resp.status == 404
 
-    resp = await client.get("/static/js/api/client.js")
+    resp = await client.get("/static/js/api/http.js")
     assert resp.status == 404
 
 
