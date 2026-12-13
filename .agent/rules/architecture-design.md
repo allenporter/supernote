@@ -21,6 +21,7 @@ Before adding a method, parameter, or dependency to an interface or base class, 
 4. **Prefer Idiomatic Library Primitives Over Custom Ceremony**:
    - Before writing custom serializers, validators, or wrapper subclasses, check what the underlying library (`mashumaro`, `sqlalchemy`, `aiohttp`, stdlib) already supports natively (e.g., `field_options(serialize=str)` rather than custom serializer/deserializer pairs and wrapper VOs).
    - During code or adversarial reviews, fix genuine security boundaries and state-invariant bugs; reject fixes that add speculative defensive bloat for contrived inputs.
+   - Default to the simplest idiomatic setup until a bottleneck is measured: do not trade a ~5-line standard configuration for ~100 lines of custom plumbing (e.g., split multi-runner CI with manual manifest merging, bespoke caching, or parallel orchestration) to avoid an unmeasured performance concern. Anchor trade-offs to the repo's actual workload and surface the approximate diff/maintenance cost when recommending an option.
 
 5. **Never Bypass Architectural Conformance Tests or Legacy Allowlists**:
    - When a schema or architecture conformance test fails (e.g., `test_init.py` multi-user primary-key and scoping invariants), treat it as a hard design error in the new code—never add new tables or modules to legacy exemption allowlists (`TABLES_WITHOUT_USER_ID_IN_PK_ALLOWLIST`, `TABLES_WITHOUT_USER_ID_ALLOWLIST`, `UNSCOPED_UNIQUE_CONSTRAINT_ALLOWLIST`) to make the test pass.
