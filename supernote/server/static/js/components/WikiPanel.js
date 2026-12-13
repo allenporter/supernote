@@ -13,7 +13,6 @@ import {
     fetchWikiStatus,
     formatLintTypeLabel,
     formatPageKindLabel,
-    formatSourceRef,
     formatWikiActionResult,
     resolveWikiLintIssue,
     saveWikiPage,
@@ -21,40 +20,11 @@ import {
     triggerWikiCompile,
 } from '../api/wiki.js';
 import { useModalEscape } from '../composables/useModalEscape.js';
-import { isComponentRunning } from '../composables/useServerFeatures.js';
 import { useToast } from '../composables/useToast.js';
 import { getErrorMessage } from '../utils/format.js';
-import { renderWikiMarkdown } from '../utils/markdown.js';
 import WikiDiagnosticsPanel from './WikiDiagnosticsPanel.js';
-
-/**
- * Strip a leading `# H1` heading when it duplicates the page header title.
- * @param {string | null | undefined} markdown
- * @param {string | null | undefined} title
- * @returns {string}
- */
-export function stripDuplicateLeadingHeading(markdown, title) {
-    const body = String(markdown || '');
-    const normalizedTitle = String(title || '')
-        .trim()
-        .toLowerCase();
-    if (!body || !normalizedTitle) return body;
-    const match = body.match(/^\s*#\s+([^\n]+?)\s*(?:\r?\n|$)/);
-    if (!match) return body;
-    if (match[1].trim().toLowerCase() !== normalizedTitle) return body;
-    return body.slice(match[0].length).replace(/^\s+/, '');
-}
-
-/**
- * Map internal `edit_policy` enum values to user-facing labels (omitting default `'auto'`).
- * @param {string | null | undefined} policy
- * @returns {string | null}
- */
-export function formatEditPolicyLabel(policy) {
-    if (policy === 'protected_prose') return 'Edited by you';
-    if (policy === 'locked') return 'Locked';
-    return null;
-}
+import WikiPageEditor from './wiki/WikiPageEditor.js';
+import WikiPageReader from './wiki/WikiPageReader.js';
 
 const KIND_FILTERS = [
     { id: '', label: 'All' },
@@ -68,6 +38,8 @@ export default {
     name: 'WikiPanel',
     components: {
         WikiDiagnosticsPanel,
+        WikiPageEditor,
+        WikiPageReader,
     },
     props: {
         initialSlug: {
@@ -133,13 +105,6 @@ export default {
         const lastBackfillSummary = ref(null);
         const isEditing = ref(false);
         const isCreating = ref(false);
-        const confirmDeleteSlug = ref('');
-
-        const editSlug = ref('');
-        const editTitle = ref('');
-        const editKind = ref('topic');
-        const editSummary = ref('');
-        const editBody = ref('');
 
         let loadSeq = 0;
         let selectSeq = 0;
@@ -153,21 +118,6 @@ export default {
             if (!selectedKind.value) return source;
             return source.filter((p) => p.page_kind === selectedKind.value);
         });
-
-        const renderedBodyHtml = computed(() =>
-            activePage.value
-                ? renderWikiMarkdown(
-                      stripDuplicateLeadingHeading(
-                          activePage.value.body_md,
-                          activePage.value.title,
-                      ),
-                  )
-                : '',
-        );
-
-        const activePagePolicyLabel = computed(() =>
-            formatEditPolicyLabel(activePage.value?.edit_policy),
-        );
 
         const backfillTotal = computed(() => status.value?.backfill_total_files ?? 0);
         const backfillRemaining = computed(() => status.value?.backfill_remaining_files ?? 0);
@@ -298,7 +248,6 @@ export default {
             const seq = ++selectSeq;
             isEditing.value = false;
             isCreating.value = false;
-            confirmDeleteSlug.value = '';
             try {
                 const loaded = await fetchWikiPage(slug);
                 if (seq !== selectSeq) return;
@@ -347,22 +296,12 @@ export default {
         function startCreate() {
             isCreating.value = true;
             isEditing.value = true;
-            editSlug.value = 'topics/new-page';
-            editTitle.value = '';
-            editKind.value = 'topic';
-            editSummary.value = '';
-            editBody.value = '';
         }
 
         function startEdit() {
             if (!activePage.value) return;
             isCreating.value = false;
             isEditing.value = true;
-            editSlug.value = activePage.value.slug;
-            editTitle.value = activePage.value.title;
-            editKind.value = activePage.value.page_kind;
-            editSummary.value = activePage.value.summary;
-            editBody.value = activePage.value.body_md;
         }
 
         function cancelEdit() {
@@ -370,18 +309,21 @@ export default {
             isCreating.value = false;
         }
 
-        async function submitSave() {
-            if (!editSlug.value.trim() || !editTitle.value.trim()) {
+        /**
+         * @param {import('./wiki/WikiPageEditor.js').WikiPageDraft} draft
+         */
+        async function submitSave(draft) {
+            if (!draft.slug.trim() || !draft.title.trim()) {
                 showToast('Slug and title are required', 'error');
                 return;
             }
             isBusy.value = true;
             try {
-                const saved = await saveWikiPage(editSlug.value.trim(), {
-                    title: editTitle.value.trim(),
-                    page_kind: editKind.value,
-                    summary: editSummary.value.trim(),
-                    body_md: editBody.value,
+                const saved = await saveWikiPage(draft.slug.trim(), {
+                    title: draft.title.trim(),
+                    page_kind: draft.page_kind,
+                    summary: draft.summary.trim(),
+                    body_md: draft.body_md,
                     claims: isCreating.value ? [] : activePage.value?.claims || [],
                     expected_version: isCreating.value ? 0 : activePage.value?.version,
                     change_summary: isCreating.value ? 'Created in Web UI' : 'Edited in Web UI',
@@ -413,13 +355,14 @@ export default {
             }
         }
 
-        async function handleDeleteConfirmed() {
-            if (!confirmDeleteSlug.value) return;
-            const deletedSlug = confirmDeleteSlug.value;
+        /**
+         * @param {string} deletedSlug
+         */
+        async function handleDeleteConfirmed(deletedSlug) {
+            if (!deletedSlug) return;
             isBusy.value = true;
             try {
                 await deleteWikiPage(deletedSlug);
-                confirmDeleteSlug.value = '';
                 activePage.value = null;
                 if (searchHits.value !== null) {
                     searchHits.value = searchHits.value.filter((h) => h.slug !== deletedSlug);
@@ -688,48 +631,6 @@ export default {
             }
         }
 
-        /**
-         * @param {import('../api/wiki.js').WikiSourceRef} ref
-         * @returns {boolean}
-         */
-        function isSourceClickable(ref) {
-            const info = formatSourceRef(ref);
-            if (!info.clickable) return false;
-            if (info.kind === 'task' && !isComponentRunning('schedule')) return false;
-            return true;
-        }
-
-        /**
-         * Open a notebook page or schedule task cited in the active wiki page's Sources footer.
-         *
-         * @param {import('../api/wiki.js').WikiSourceRef} ref
-         */
-        function handleOpenSource(ref) {
-            if (!isSourceClickable(ref)) return;
-            const info = formatSourceRef(ref);
-            if (info.kind === 'note' && info.fileId) {
-                emit('open-file', { id: info.fileId, pageIndex: info.pageIndex });
-            } else if (info.kind === 'task' && info.taskId) {
-                emit('open-task', { id: info.taskId, title: info.label });
-            }
-        }
-
-        /**
-         * Intercept clicks on rendered `[[wikilink]]` anchors to navigate in-place.
-         *
-         * @param {MouseEvent} event
-         */
-        function handleBodyClick(event) {
-            const target = /** @type {HTMLElement | null} */ (event.target);
-            const link = target?.closest?.('a[data-wiki-link]');
-            if (!link) return;
-            const slug = link.getAttribute('data-wiki-link');
-            if (slug) {
-                event.preventDefault();
-                selectSlug(slug);
-            }
-        }
-
         watch(
             () => props.initialSlug,
             (nextSlug) => {
@@ -792,8 +693,6 @@ export default {
             KIND_FILTERS,
             formatPageKindLabel,
             formatLintTypeLabel,
-            formatSourceRef,
-            isSourceClickable,
             isLoading,
             isDisabled,
             isBusy,
@@ -818,7 +717,6 @@ export default {
             toolsMenuRef,
             toolsMenuTriggerRef,
             handleToolsMenuFocusOut,
-            activePagePolicyLabel,
             isBackfillBannerVisible,
             isServerBackfilling,
             isBackfillActive,
@@ -827,13 +725,6 @@ export default {
             lastBackfillSummary,
             isEditing,
             isCreating,
-            confirmDeleteSlug,
-            editSlug,
-            editTitle,
-            editKind,
-            editSummary,
-            editBody,
-            renderedBodyHtml,
             backfillTotal,
             backfillRemaining,
             backfillTotalPages,
@@ -860,8 +751,7 @@ export default {
             handleRunAction,
             handleResolveIssue,
             handleExportZip,
-            handleOpenSource,
-            handleBodyClick,
+            emit,
         };
     },
     template: `
@@ -1194,134 +1084,22 @@ export default {
                     </div>
 
                     <!-- Editor Form -->
-                    <form v-if="isEditing" @submit.prevent="submitSave"
-                        class="bg-white border border-stone-200/80 rounded-xl p-5 shadow-sm space-y-3">
-                        <div class="flex items-center justify-between">
-                            <h3 class="text-sm font-semibold text-slate-900">{{ isCreating ? 'Create Wiki Page' : 'Edit Wiki Page' }}</h3>
-                            <button type="button" @click="cancelEdit" class="text-xs text-stone-500 hover:text-slate-900">Cancel</button>
-                        </div>
-                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                            <label class="block">
-                                <span class="text-[11px] font-medium text-stone-600">Slug</span>
-                                <input v-model="editSlug" :disabled="!isCreating" required
-                                    class="mt-1 w-full px-2.5 py-1.5 text-xs border border-stone-200 rounded-lg bg-stone-50 disabled:opacity-60" />
-                            </label>
-                            <label class="block">
-                                <span class="text-[11px] font-medium text-stone-600">Kind</span>
-                                <select v-model="editKind" class="mt-1 w-full px-2.5 py-1.5 text-xs border border-stone-200 rounded-lg bg-white">
-                                    <option value="project">project</option>
-                                    <option value="entity">entity</option>
-                                    <option value="topic">topic</option>
-                                    <option value="source_digest">source_digest</option>
-                                    <option value="index">index</option>
-                                    <option value="log">log</option>
-                                </select>
-                            </label>
-                        </div>
-                        <label class="block">
-                            <span class="text-[11px] font-medium text-stone-600">Title</span>
-                            <input v-model="editTitle" required
-                                class="mt-1 w-full px-2.5 py-1.5 text-xs border border-stone-200 rounded-lg" />
-                        </label>
-                        <label class="block">
-                            <span class="text-[11px] font-medium text-stone-600">Summary</span>
-                            <input v-model="editSummary"
-                                class="mt-1 w-full px-2.5 py-1.5 text-xs border border-stone-200 rounded-lg" />
-                        </label>
-                        <label class="block">
-                            <span class="text-[11px] font-medium text-stone-600">Markdown Body (supports [[slug]] wikilinks)</span>
-                            <textarea v-model="editBody" rows="12"
-                                class="mt-1 w-full px-3 py-2 text-xs font-mono border border-stone-200 rounded-lg"></textarea>
-                        </label>
-                        <div class="flex justify-end gap-2">
-                            <button type="button" @click="cancelEdit"
-                                class="px-3 py-1.5 text-xs rounded-lg border border-stone-200 text-stone-600 hover:bg-stone-50">Cancel</button>
-                            <button type="submit" :disabled="isBusy"
-                                class="px-3.5 py-1.5 text-xs font-medium rounded-lg bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50">
-                                Save Page
-                            </button>
-                        </div>
-                    </form>
+                    <WikiPageEditor v-if="isEditing"
+                        :is-creating="isCreating"
+                        :initial-page="activePage"
+                        :is-busy="isBusy"
+                        @save="submitSave"
+                        @cancel="cancelEdit" />
 
                     <!-- Reader Card -->
-                    <article v-else-if="activePage"
-                        class="bg-white border border-stone-200/80 rounded-xl p-5 shadow-sm space-y-4">
-                        <div class="flex flex-wrap items-start justify-between gap-3 border-b border-stone-100 pb-3">
-                            <div class="min-w-0">
-                                <div class="flex flex-wrap items-center gap-2 text-[11px] text-stone-500">
-                                    <span class="font-medium text-stone-600">{{ formatPageKindLabel(activePage.page_kind) }}</span>
-                                    <span class="text-stone-300">·</span>
-                                    <span class="font-mono break-all" :title="'Version ' + activePage.version">{{ activePage.slug }}</span>
-                                    <template v-if="activePagePolicyLabel">
-                                        <span class="text-stone-300">·</span>
-                                        <span class="text-stone-600 font-medium" :title="'Version ' + activePage.version">{{ activePagePolicyLabel }}</span>
-                                    </template>
-                                </div>
-                                <h1 class="text-lg font-semibold text-slate-900 mt-1.5">{{ activePage.title }}</h1>
-                                <p v-if="activePage.summary" class="text-xs text-stone-500 mt-0.5">{{ activePage.summary }}</p>
-                            </div>
-                            <div class="flex items-center gap-2">
-                                <button type="button" @click="startEdit"
-                                    class="px-2.5 py-1 text-xs font-medium rounded-lg border border-stone-200 text-slate-700 hover:bg-stone-50">
-                                    Edit
-                                </button>
-                                <button v-if="confirmDeleteSlug !== activePage.slug" type="button"
-                                    @click="confirmDeleteSlug = activePage.slug"
-                                    class="px-2.5 py-1 text-xs font-medium rounded-lg border border-red-200 text-red-600 hover:bg-red-50">
-                                    Delete
-                                </button>
-                                <button v-else type="button" @click="handleDeleteConfirmed" :disabled="isBusy"
-                                    class="px-2.5 py-1 text-xs font-medium rounded-lg bg-red-600 text-white hover:bg-red-700">
-                                    Confirm Delete
-                                </button>
-                            </div>
-                        </div>
-
-                        <div class="markdown-prose text-sm max-w-none text-slate-800" @click="handleBodyClick" v-html="renderedBodyHtml"></div>
-
-                        <!-- Metadata Footer: Backlinks & Sources -->
-                        <div v-if="activePage.backlinks.length || activePage.source_refs.length || activePage.aliases.length"
-                            class="border-t border-stone-100 pt-3 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                            <div v-if="activePage.backlinks.length">
-                                <div class="text-[11px] font-semibold text-stone-500 uppercase tracking-wide mb-1">Backlinks</div>
-                                <div class="flex flex-wrap gap-1.5">
-                                    <button v-for="bl in activePage.backlinks" :key="bl" type="button"
-                                        @click="selectSlug(bl)"
-                                        class="px-2 py-0.5 rounded bg-stone-100 hover:bg-stone-200 text-slate-700 font-mono text-[11px]">
-                                        {{ bl }}
-                                    </button>
-                                </div>
-                            </div>
-                            <div v-if="activePage.source_refs.length">
-                                <div class="text-[11px] font-semibold text-stone-500 uppercase tracking-wide mb-1">Sources</div>
-                                <div class="flex flex-wrap gap-1.5">
-                                    <template v-for="ref in activePage.source_refs" :key="ref.source_type + ':' + ref.source_key">
-                                        <button v-if="isSourceClickable(ref)" type="button"
-                                            @click="handleOpenSource(ref)"
-                                            :title="formatSourceRef(ref).tooltip"
-                                            class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-stone-100 hover:bg-stone-200 text-slate-700 hover:text-slate-900 text-[11px] font-medium transition-colors max-w-full">
-                                            <span class="truncate">{{ formatSourceRef(ref).label }}</span>
-                                        </button>
-                                        <span v-else
-                                            :title="formatSourceRef(ref).tooltip"
-                                            :class="ref.is_source_deleted ? 'bg-red-50 text-red-700 line-through' : 'bg-stone-100 text-stone-500'"
-                                            class="px-2 py-0.5 rounded text-[11px] max-w-full truncate">
-                                            {{ formatSourceRef(ref).label }}
-                                        </span>
-                                    </template>
-                                </div>
-                            </div>
-                            <div v-if="activePage.aliases.length" class="sm:col-span-2">
-                                <div class="text-[11px] font-semibold text-stone-500 uppercase tracking-wide mb-1">Aliases</div>
-                                <div class="flex flex-wrap gap-1.5">
-                                    <span v-for="alias in activePage.aliases" :key="alias"
-                                        class="px-2 py-0.5 rounded bg-stone-100 text-stone-600 text-[11px]">
-                                        {{ alias }}
-                                    </span>
-                                </div>
-                            </div>
-                        </div>
-                    </article>
+                    <WikiPageReader v-else-if="activePage"
+                        :page="activePage"
+                        :is-busy="isBusy"
+                        @edit="startEdit"
+                        @delete="handleDeleteConfirmed"
+                        @select-slug="selectSlug"
+                        @open-file="emit('open-file', $event)"
+                        @open-task="emit('open-task', $event)" />
 
                     <div v-else-if="isLoading"
                         class="bg-white border border-stone-200/80 rounded-xl p-10 text-center text-xs text-stone-400">
