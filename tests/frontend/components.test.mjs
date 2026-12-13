@@ -35,10 +35,11 @@ import {
 import ViewerOutlineList from '../../supernote/server/static/js/components/viewer/ViewerOutlineList.js';
 import ViewerSidePanel from '../../supernote/server/static/js/components/viewer/ViewerSidePanel.js';
 import ViewerToolbar from '../../supernote/server/static/js/components/viewer/ViewerToolbar.js';
-import {
+import WikiPageEditor from '../../supernote/server/static/js/components/wiki/WikiPageEditor.js';
+import WikiPageReader, {
     formatEditPolicyLabel,
     stripDuplicateLeadingHeading,
-} from '../../supernote/server/static/js/components/WikiPanel.js';
+} from '../../supernote/server/static/js/components/wiki/WikiPageReader.js';
 import {
     loadServerFeatures,
     resetServerFeatures,
@@ -466,7 +467,7 @@ test('ViewerOutlineList.js: records failed heading crop images', async () => {
     }
 });
 
-test('WikiPanel.js: strips duplicate leading H1 and maps edit_policy labels cleanly', () => {
+test('WikiPageReader.js: strips duplicate leading H1 and maps edit_policy labels cleanly', () => {
     assert.equal(
         stripDuplicateLeadingHeading('# Alex Chen\n\nIndustrial designer.', 'Alex Chen'),
         'Industrial designer.',
@@ -478,6 +479,104 @@ test('WikiPanel.js: strips duplicate leading H1 and maps edit_policy labels clea
     assert.equal(formatEditPolicyLabel('protected_prose'), 'Edited by you');
     assert.equal(formatEditPolicyLabel('locked'), 'Locked');
     assert.equal(formatEditPolicyLabel('auto'), null);
+});
+
+test('WikiPageReader.js: renders markdown, intercepts wikilinks, and opens note sources', () => {
+    /** @type {Array<[string, ...unknown[]]>} */
+    const emitted = [];
+    const page = {
+        slug: 'topics/optics',
+        title: 'Optics',
+        page_kind: 'topic',
+        summary: 'Lens notes',
+        body_md: '# Optics\n\nSee [[topics/lasers]].',
+        version: 2,
+        edit_policy: 'protected_prose',
+        aliases: [],
+        backlinks: [],
+        source_refs: [
+            {
+                source_type: 'note_page',
+                source_key: '42:0',
+                file_id: 42,
+                file_name: 'Lab.note',
+                page_index: 0,
+            },
+        ],
+        claims: [],
+    };
+    const state = WikiPageReader.setup(
+        { page, isBusy: false },
+        { emit: (event, ...args) => emitted.push([event, ...args]) },
+    );
+    assert.equal(state.policyLabel.value, 'Edited by you');
+    assert.ok(state.renderedBodyHtml.value.includes('data-wiki-link="topics/lasers"'));
+    assert.ok(!state.renderedBodyHtml.value.includes('<h1'));
+
+    let prevented = false;
+    state.handleBodyClick(
+        /** @type {any} */ ({
+            target: {
+                closest: () => ({ getAttribute: () => 'topics/lasers' }),
+            },
+            preventDefault() {
+                prevented = true;
+            },
+        }),
+    );
+    assert.equal(prevented, true);
+
+    state.handleOpenSource(page.source_refs[0]);
+    assert.deepEqual(emitted, [
+        ['select-slug', 'topics/lasers'],
+        ['open-file', { id: '42', pageIndex: 0 }],
+    ]);
+});
+
+test('WikiPageEditor.js: initializes create/edit drafts and emits save payload', () => {
+    /** @type {Array<[string, ...unknown[]]>} */
+    const emitted = [];
+    const page = {
+        slug: 'topics/optics',
+        title: 'Optics',
+        page_kind: 'topic',
+        summary: 'Lens notes',
+        body_md: 'Initial body',
+        version: 1,
+        edit_policy: 'auto',
+        aliases: [],
+        backlinks: [],
+        source_refs: [],
+        claims: [],
+    };
+    const state = WikiPageEditor.setup(
+        { isCreating: false, initialPage: page, isBusy: false },
+        { emit: (event, ...args) => emitted.push([event, ...args]) },
+    );
+    assert.equal(state.editSlug.value, 'topics/optics');
+    assert.equal(state.editTitle.value, 'Optics');
+    state.editBody.value = 'User edited body';
+    state.handleSubmit();
+    assert.deepEqual(emitted, [
+        [
+            'save',
+            {
+                slug: 'topics/optics',
+                title: 'Optics',
+                page_kind: 'topic',
+                summary: 'Lens notes',
+                body_md: 'User edited body',
+            },
+        ],
+    ]);
+
+    const createState = WikiPageEditor.setup(
+        { isCreating: true, initialPage: page, isBusy: false },
+        { emit: () => {} },
+    );
+    assert.equal(createState.editSlug.value, 'topics/new-page');
+    assert.equal(createState.editTitle.value, '');
+    assert.equal(createState.editKind.value, 'topic');
 });
 
 test('SystemPanel.js: loads read-only system components, active counts, and config summaries', async () => {
