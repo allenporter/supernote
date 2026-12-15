@@ -17,7 +17,7 @@ google-genai==3.9.0
 mcp==2.3.0
 
 # Server & MCP v2.0.0 dependencies
-pyyaml==6.0.4
+pyyaml==6.0.5
 PyJWT==2.15.1
 httpx2==2.18.1
 
