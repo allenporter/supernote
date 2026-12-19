@@ -61,7 +61,7 @@ jobs:
 
       - name: Static typing for frontend JS (tsc)
         run: |
-          npx --yes --package=typescript@7.0.2 -- tsc -p tsconfig.json --noEmit
+          npx --yes --package=typescript@7.1.2 -- tsc -p tsconfig.json --noEmit
 
       - name: Lint and format check frontend JS (biome)
         run: |

@@ -30,7 +30,7 @@ repos:
         entry: tsc -p tsconfig.json --noEmit
         language: node
         additional_dependencies:
-          - typescript@7.0.2
+          - typescript@7.1.2
         files: '^(tsconfig\.json|supernote/server/static/js/.*\.(js|d\.ts))$'
         pass_filenames: false
       - id: biome
