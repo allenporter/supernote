@@ -1,7 +1,10 @@
 import io
+import struct
 from pathlib import Path
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from supernote.notebook import (
     SupernoteMetadata,
@@ -368,3 +371,93 @@ def test_mark_pages_expose_document_page() -> None:
     assert pages(mark) == [1, 2]
     assert pages(sparse) == [1, 7]
     assert set(pages(note)) == {None}
+
+
+@settings(max_examples=100, deadline=None)
+@given(
+    data=st.binary(min_size=0, max_size=2048),
+    policy=st.sampled_from(["strict", "loose"]),
+)
+def test_parse_metadata_arbitrary_bytes_only_raises_supernote_exception(
+    data: bytes, policy: str
+) -> None:
+    """Untrusted binary inputs must never raise unhandled exceptions from `parse_metadata`."""
+    try:
+        parse_metadata(io.BytesIO(data), policy=policy)
+    except exceptions.SupernoteLibException:
+        pass
+
+
+@settings(max_examples=100, deadline=None)
+@given(
+    header_kv=st.dictionaries(
+        keys=st.sampled_from(["FILE_TYPE", "APPLY_EQUIPMENT", "FILE_ID"]),
+        values=st.text(alphabet="0123456789abcdef_-.: ", min_size=0, max_size=16),
+        max_size=3,
+    ),
+    page_kv=st.dictionaries(
+        keys=st.sampled_from(["PAGESTYLE", "LAYERSEQ", "TOTALPATH", "DATA", "PAGEID"]),
+        values=st.one_of(
+            st.integers(min_value=-10, max_value=5000).map(str),
+            st.text(alphabet="0123456789abcdef_-:,", min_size=0, max_size=16),
+        ),
+        max_size=4,
+    ),
+    layer_kv=st.dictionaries(
+        keys=st.sampled_from(
+            ["LAYERTYPE", "LAYERPROTOCOL", "LAYERNAME", "LAYERBITMAP"]
+        ),
+        values=st.one_of(
+            st.integers(min_value=-10, max_value=5000).map(str),
+            st.text(alphabet="0123456789abcdef_-:,", min_size=0, max_size=16),
+        ),
+        max_size=4,
+    ),
+    title_key=st.sampled_from(["TITLE_0001", "TITLE_0000", "TITLE_BAD"]),
+    wire_mainlayer=st.booleans(),
+    include_title=st.booleans(),
+)
+def test_parse_and_load_structured_x_notebook_crash_freedom(
+    header_kv: dict[str, str],
+    page_kv: dict[str, str],
+    layer_kv: dict[str, str],
+    title_key: str,
+    wire_mainlayer: bool,
+    include_title: bool,
+) -> None:
+    """Structure-aware X-series streams must either load or raise `SupernoteLibException`."""
+
+    def kv_bytes(kv: dict[str, str]) -> bytes:
+        return "".join(f"<{k}:{v}>" for k, v in kv.items()).encode("utf-8")
+
+    buf = bytearray(b"noteSN_FILE_VER_20230015")
+    header_addr = len(buf)
+    buf += _pack_block(kv_bytes(header_kv))
+    layer_addr = len(buf)
+    buf += _pack_block(kv_bytes(layer_kv))
+
+    p_kv = dict(page_kv)
+    if wire_mainlayer:
+        p_kv["MAINLAYER"] = str(layer_addr)
+    page_addr = len(buf)
+    buf += _pack_block(kv_bytes(p_kv))
+
+    footer_kv: dict[str, str] = {
+        "FILE_FEATURE": str(header_addr),
+        "PAGE1": str(page_addr),
+    }
+    if include_title:
+        title_addr = len(buf)
+        buf += _pack_block(b"<TITLEBITMAP:0>")
+        footer_kv[title_key] = str(title_addr)
+
+    footer_addr = len(buf)
+    buf += _pack_block(kv_bytes(footer_kv))
+    buf += struct.pack("<I", footer_addr)
+
+    raw = bytes(buf)
+    try:
+        meta = parse_metadata(io.BytesIO(raw), policy="strict")
+        load(io.BytesIO(raw), metadata=meta, policy="strict")
+    except exceptions.SupernoteLibException:
+        pass

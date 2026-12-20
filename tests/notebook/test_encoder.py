@@ -6,6 +6,8 @@ from io import BytesIO
 
 import numpy as np
 import pytest
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
 from PIL import Image
 
 from supernote.notebook import color, exceptions, fileformat
@@ -199,3 +201,71 @@ def test_png_encoder_resizes_and_matches_png_decoder() -> None:
 
     with Image.open(BytesIO(png_bytes)) as reloaded:
         assert reloaded.size == (pw, ph)
+
+
+@settings(max_examples=100, deadline=None)
+@given(
+    runs=st.lists(
+        st.tuples(
+            st.sampled_from([0x61, 0x62, 0x63, 0x64, 0x65]),
+            st.one_of(
+                st.integers(min_value=1, max_value=10),
+                st.sampled_from(
+                    [127, 128, 129, 130, 255, 256, 16383, 16384, 16385, 32768]
+                ),
+            ),
+        ),
+        min_size=1,
+        max_size=10,
+    ),
+)
+def test_ratta_rle_encode_decode_roundtrip_boundary_runs(
+    runs: list[tuple[int, int]],
+) -> None:
+    """Raw RLE code runs round-trip losslessly across 128 and 16,384 framing boundaries."""
+    codes = np.concatenate([np.full(n, c, dtype=np.uint8) for c, n in runs])
+    total = int(codes.size)
+    encoded = RattaRleEncoder._encode_codes(codes)
+
+    dec = RattaRleDecoder()
+    decoded_bytes, size, bpp = dec.decode(encoded, total, 1)
+    assert size == (total, 1)
+    assert bpp == 8
+
+    cmap = dec._create_colormap(color.DEFAULT_COLORPALETTE)
+    expected = bytes(cmap.get(int(c), int(c)) for c in codes)
+    assert decoded_bytes == expected
+
+
+@settings(max_examples=50, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+@given(
+    width=st.integers(min_value=1, max_value=24),
+    height=st.integers(min_value=1, max_value=24),
+    white_is_transparent=st.booleans(),
+    highres=st.booleans(),
+    mode=st.sampled_from(["L", "RGB", "RGBA"]),
+    data=st.data(),
+)
+def test_ratta_rle_x2_image_encode_decode_property(
+    width: int,
+    height: int,
+    white_is_transparent: bool,
+    highres: bool,
+    mode: str,
+    data: st.DataObject,
+) -> None:
+    """Arbitrary PIL images encode and decode to exact expected dimensions without error."""
+    channels = {"L": 1, "RGB": 3, "RGBA": 4}[mode]
+    raw = data.draw(
+        st.binary(
+            min_size=width * height * channels, max_size=width * height * channels
+        )
+    )
+    img = Image.frombytes(mode, (width, height), raw)
+    enc = RattaRleX2Encoder(highres_grayscale=highres)
+    dec = RattaRleX2Decoder()
+
+    rle = enc.encode(img, white_is_transparent=white_is_transparent)
+    decoded, size, bpp = dec.decode(rle, width, height)
+    assert size == (width, height)
+    assert len(decoded) == width * height * (bpp // 8)

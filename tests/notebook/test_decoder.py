@@ -5,6 +5,8 @@ import zlib
 
 import numpy as np
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 from PIL import Image
 
 from supernote.notebook import color, decoder, exceptions
@@ -241,3 +243,33 @@ def test_text_decoder_extracts_text_elements_with_vertical_positions() -> None:
         decoder.TextElement(label="First line", y=42),
         decoder.TextElement(label="No bbox", y=0),
     ]
+
+
+@settings(max_examples=100, deadline=None)
+@given(
+    data=st.binary(min_size=0, max_size=1024),
+    width=st.integers(min_value=1, max_value=64),
+    height=st.integers(min_value=1, max_value=64),
+    all_blank=st.booleans(),
+    horizontal=st.booleans(),
+    is_x2=st.booleans(),
+)
+def test_ratta_rle_decoder_arbitrary_bytes_crash_freedom(
+    data: bytes,
+    width: int,
+    height: int,
+    all_blank: bool,
+    horizontal: bool,
+    is_x2: bool,
+) -> None:
+    """Arbitrary RLE bytes either decode to exact expected size or raise `DecoderException`."""
+    dec = decoder.RattaRleX2Decoder() if is_x2 else decoder.RattaRleDecoder()
+    try:
+        raw, size, bpp = dec.decode(
+            data, width, height, all_blank=all_blank, horizontal=horizontal
+        )
+    except exceptions.DecoderException:
+        return
+    expected_size = (height, width) if horizontal else (width, height)
+    assert size == expected_size
+    assert len(raw) == width * height * (bpp // 8)

@@ -2,6 +2,8 @@ import uuid
 from unittest.mock import patch
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from supernote.server.utils.paths import (
     AI_SUMMARIES_GROUP_NAME,
@@ -100,8 +102,9 @@ def test_get_conversion_pdf_path() -> None:
     assert selection != get_conversion_pdf_path(1, 2, "md5hash", [2, 0])
     assert selection.startswith(get_conversion_pdf_prefix(1, 2, "md5hash"))
 
-    with pytest.raises(ValueError, match="file_md5"):
-        get_conversion_pdf_prefix(1, 2, "")
+    for bad_md5 in ("", "../etc", "a/b", "a.b"):
+        with pytest.raises(ValueError, match="file_md5"):
+            get_conversion_pdf_prefix(1, 2, bad_md5)
 
 
 def test_get_full_conversion_pdf_path() -> None:
@@ -127,6 +130,10 @@ def test_generate_inner_name() -> None:
             generate_inner_name("note.note", None)
             == "12345678-1234-5678-1234-567812345678-000.note"
         )
+        assert (
+            generate_inner_name("evil.\\bad", "../")
+            == "12345678-1234-5678-1234-567812345678-000"
+        )
 
 
 def test_get_summary_handwriting_prefix() -> None:
@@ -146,3 +153,44 @@ def test_get_summary_handwriting_prefix_of() -> None:
     assert get_summary_handwriting_prefix_of(f"{prefix}_page_10.png") == prefix
     assert get_summary_handwriting_prefix_of(f"{prefix}_page_x.png") is None
     assert get_summary_handwriting_prefix_of("conversions/1/2/note_md5.pdf") is None
+
+
+@settings(max_examples=100, deadline=None)
+@given(path=st.text(min_size=0, max_size=64))
+def test_flatten_vfs_path_property_no_edge_slashes(path: str) -> None:
+    flattened = flatten_vfs_path(path)
+    assert not flattened.startswith("/")
+    assert not flattened.endswith("/")
+
+
+@settings(max_examples=100, deadline=None)
+@given(
+    user_id=st.integers(min_value=1, max_value=10_000),
+    file_id=st.integers(min_value=1, max_value=10_000),
+    file_md5=st.text(min_size=0, max_size=64),
+)
+def test_conversion_pdf_prefix_property_no_path_traversal(
+    user_id: int, file_id: int, file_md5: str
+) -> None:
+    try:
+        prefix = get_conversion_pdf_prefix(user_id, file_id, file_md5)
+    except ValueError:
+        return
+    assert ".." not in prefix.split("/")
+    assert "\n" not in prefix
+    assert prefix.count("/") == 3
+
+
+@settings(max_examples=100, deadline=None)
+@given(
+    filename=st.text(min_size=0, max_size=64),
+    equipment_no=st.one_of(st.none(), st.text(min_size=0, max_size=32)),
+)
+def test_generate_inner_name_property_single_safe_segment(
+    filename: str, equipment_no: str | None
+) -> None:
+    name = generate_inner_name(filename, equipment_no)
+    assert "/" not in name
+    assert "\\" not in name
+    assert ".." not in name
+    assert "\n" not in name

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import ipaddress
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from aiohttp.resolver import DefaultResolver
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from supernote.server.utils.ssrf import (
     PrivateAddressError,
@@ -106,3 +109,26 @@ async def test_public_address_resolver_rejects_all_private_addresses() -> None:
     ):
         await resolver.resolve("metadata.internal", 443)
     await resolver.close()
+
+
+@settings(max_examples=200, deadline=None)
+@given(ip_int=st.integers(min_value=0, max_value=2**32 - 1))
+def test_ssrf_ipv4_and_ipv4_mapped_ipv6_property(ip_int: int) -> None:
+    """IPv4 and IPv4-mapped IPv6 addresses agree on publicity, and non-public IPs are rejected."""
+    v4 = ipaddress.IPv4Address(ip_int)
+    v6_mapped = ipaddress.IPv6Address(f"::ffff:{v4}")
+    assert is_public_address(str(v4)) == is_public_address(str(v6_mapped))
+
+    if (
+        v4.is_private
+        or v4.is_loopback
+        or v4.is_link_local
+        or v4.is_multicast
+        or v4.is_reserved
+        or v4.is_unspecified
+    ):
+        assert not is_public_address(str(v4))
+        with pytest.raises(PrivateAddressError):
+            validate_public_host(str(v4))
+        with pytest.raises(PrivateAddressError):
+            validate_public_host(f"[{v6_mapped}]")
