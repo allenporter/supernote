@@ -11,8 +11,6 @@ import {
     fetchWikiPage,
     fetchWikiPages,
     fetchWikiStatus,
-    formatLintTypeLabel,
-    formatPageKindLabel,
     formatWikiActionResult,
     resolveWikiLintIssue,
     saveWikiPage,
@@ -23,23 +21,19 @@ import { useModalEscape } from '../composables/useModalEscape.js';
 import { useToast } from '../composables/useToast.js';
 import { getErrorMessage } from '../utils/format.js';
 import WikiDiagnosticsPanel from './WikiDiagnosticsPanel.js';
+import WikiLintDrawer from './wiki/WikiLintDrawer.js';
 import WikiPageEditor from './wiki/WikiPageEditor.js';
 import WikiPageReader from './wiki/WikiPageReader.js';
-
-const KIND_FILTERS = [
-    { id: '', label: 'All' },
-    { id: 'project', label: 'Projects' },
-    { id: 'entity', label: 'Entities' },
-    { id: 'topic', label: 'Topics' },
-    { id: 'source_digest', label: 'Sources' },
-];
+import WikiSidebar from './wiki/WikiSidebar.js';
 
 export default {
     name: 'WikiPanel',
     components: {
         WikiDiagnosticsPanel,
+        WikiLintDrawer,
         WikiPageEditor,
         WikiPageReader,
+        WikiSidebar,
     },
     props: {
         initialSlug: {
@@ -79,8 +73,6 @@ export default {
         /** @type {import('vue').Ref<import('../api/wiki.js').WikiLintIssue[]>} */
         const lintIssues = ref([]);
 
-        const selectedKind = ref('');
-        const searchQuery = ref('');
         const showLintPanel = ref(false);
         const showBackfillPanel = ref(false);
         const showDiagnosticsPanel = ref(false);
@@ -112,12 +104,6 @@ export default {
         /** @type {ReturnType<typeof setInterval> | null} */
         let backfillPollTimer = null;
         let backfillPollInFlight = false;
-
-        const filteredPages = computed(() => {
-            const source = searchHits.value !== null ? searchHits.value : pages.value;
-            if (!selectedKind.value) return source;
-            return source.filter((p) => p.page_kind === selectedKind.value);
-        });
 
         const backfillTotal = computed(() => status.value?.backfill_total_files ?? 0);
         const backfillRemaining = computed(() => status.value?.backfill_remaining_files ?? 0);
@@ -267,12 +253,14 @@ export default {
         }
 
         function clearSearch() {
-            searchQuery.value = '';
             searchHits.value = null;
         }
 
-        async function handleSearch() {
-            const q = searchQuery.value.trim();
+        /**
+         * @param {string} query
+         */
+        async function handleSearch(query) {
+            const q = query.trim();
             if (!q) {
                 searchHits.value = null;
                 return;
@@ -690,9 +678,6 @@ export default {
         });
 
         return {
-            KIND_FILTERS,
-            formatPageKindLabel,
-            formatLintTypeLabel,
             isLoading,
             isDisabled,
             isBusy,
@@ -700,15 +685,12 @@ export default {
             error,
             pages,
             searchHits,
-            filteredPages,
             activePage,
             status,
             lintIssues,
             warnLintCount,
             hasOnlySourceDigests,
             pageTitleBySlug,
-            selectedKind,
-            searchQuery,
             clearSearch,
             showLintPanel,
             showBackfillPanel,
@@ -1004,84 +986,26 @@ export default {
             <!-- Main Two-Pane Workspace -->
             <div v-else class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
                 <!-- Left Navigation Sidebar -->
-                <aside class="lg:col-span-4 bg-white border border-stone-200/80 rounded-xl p-3 shadow-sm space-y-3">
-                    <form @submit.prevent="handleSearch" class="flex gap-1.5">
-                        <input v-model="searchQuery" type="search" placeholder="Search wiki pages or aliases..."
-                            class="flex-1 min-w-0 px-2.5 py-1.5 text-xs bg-stone-50 border border-stone-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-300" />
-                        <button type="submit" :disabled="isBusy"
-                            class="px-2.5 py-1.5 text-xs font-medium bg-stone-100 hover:bg-stone-200 text-slate-700 rounded-lg transition-colors">
-                            Go
-                        </button>
-                        <button v-if="searchHits !== null" type="button" @click="clearSearch"
-                            class="px-2 py-1.5 text-xs text-stone-500 hover:text-slate-800 rounded-lg transition-colors"
-                            title="Clear search">
-                            &times;
-                        </button>
-                    </form>
-
-                    <div class="flex flex-wrap gap-1">
-                        <button v-for="k in KIND_FILTERS" :key="k.id" type="button"
-                            @click="selectedKind = k.id"
-                            :class="selectedKind === k.id ? 'bg-slate-900 text-white' : 'bg-stone-100 text-stone-600 hover:bg-stone-200'"
-                            class="px-2 py-1 rounded-md text-[11px] font-medium transition-colors">
-                            {{ k.label }}
-                        </button>
-                    </div>
-
-                    <div v-if="isLoading" class="py-8 text-center text-xs text-stone-400">Loading pages...</div>
-                    <div v-else-if="filteredPages.length === 0" class="py-8 text-center text-xs text-stone-400">
-                        <template v-if="searchHits !== null || selectedKind">No matching wiki pages.</template>
-                        <template v-else>No wiki pages yet.</template>
-                    </div>
-                    <ul v-else class="divide-y divide-stone-100 max-h-[62vh] overflow-y-auto">
-                        <li v-for="p in filteredPages" :key="p.slug">
-                            <button type="button" @click="selectSlug(p.slug)"
-                                :class="activePage?.slug === p.slug ? 'bg-stone-100/90' : 'hover:bg-stone-50'"
-                                class="w-full text-left px-2.5 py-2 rounded-lg transition-colors">
-                                <div class="flex items-center justify-between gap-2">
-                                    <span class="text-xs font-semibold text-slate-900 truncate">{{ p.title }}</span>
-                                    <span class="text-[10px] px-1.5 py-0.5 rounded bg-stone-100 text-stone-600 shrink-0">{{ formatPageKindLabel(p.page_kind) }}</span>
-                                </div>
-                                <div class="text-[11px] text-stone-500 truncate mt-0.5">{{ p.summary || p.slug }}</div>
-                            </button>
-                        </li>
-                    </ul>
-                </aside>
+                <WikiSidebar
+                    :pages="pages"
+                    :search-hits="searchHits"
+                    :active-slug="activePage?.slug || ''"
+                    :is-loading="isLoading"
+                    :is-busy="isBusy"
+                    @search="handleSearch"
+                    @clear-search="clearSearch"
+                    @select-slug="selectSlug" />
 
                 <!-- Right Reader / Editor Pane -->
                 <section class="lg:col-span-8 space-y-4">
                     <!-- Lint Triage Drawer -->
-                    <div v-if="showLintPanel" class="bg-white border border-stone-200/80 rounded-xl p-4 shadow-sm space-y-2.5">
-                        <div class="flex items-center justify-between">
-                            <h3 class="text-xs font-semibold text-slate-900">Open Lint Issues ({{ lintIssues.length }})</h3>
-                            <button type="button" @click="handleRunAction('lint')" :disabled="isBusy"
-                                class="text-[11px] font-medium text-slate-600 hover:text-slate-900 disabled:opacity-50">
-                                {{ runningAction === 'lint' ? 'Linting…' : 'Run Lint Now' }}
-                            </button>
-                        </div>
-                        <div v-if="backfillRemaining > 0 && lintIssues.length > 0"
-                            class="rounded-lg bg-stone-50 border border-stone-200/80 px-3 py-2 text-[11px] text-stone-600">
-                            Backfill is still in progress ({{ backfillRemaining }} {{ backfillRemaining === 1 ? 'notebook' : 'notebooks' }} left). Orphan pages and unresolved links are normal until remaining notebooks are compiled.
-                        </div>
-                        <div v-if="lintIssues.length === 0" class="text-xs text-stone-500">All clear — zero open lint issues.</div>
-                        <div v-for="issue in lintIssues" :key="issue.issue_id"
-                            class="flex items-start justify-between gap-3 p-2.5 rounded-lg bg-stone-50 border border-stone-200/60">
-                            <div class="min-w-0">
-                                <span
-                                    :class="issue.severity === 'info' ? 'text-stone-500' : issue.severity === 'error' ? 'text-red-700' : 'text-amber-700'"
-                                    class="text-[10px] font-semibold uppercase tracking-wide">
-                                    {{ issue.severity }} · {{ formatLintTypeLabel(issue.issue_type) }}
-                                </span>
-                                <p class="text-xs text-slate-700 mt-0.5 break-words">{{ issue.description }}</p>
-                            </div>
-                            <div class="flex items-center gap-1.5 shrink-0">
-                                <button type="button" @click="handleResolveIssue(issue.issue_id, 'resolved')"
-                                    class="px-2 py-1 text-[11px] rounded bg-emerald-50 text-emerald-700 hover:bg-emerald-100">Resolve</button>
-                                <button type="button" @click="handleResolveIssue(issue.issue_id, 'dismissed')"
-                                    class="px-2 py-1 text-[11px] rounded bg-stone-200/70 text-stone-700 hover:bg-stone-200">Dismiss</button>
-                            </div>
-                        </div>
-                    </div>
+                    <WikiLintDrawer v-if="showLintPanel"
+                        :issues="lintIssues"
+                        :is-busy="isBusy"
+                        :is-linting="runningAction === 'lint'"
+                        :backfill-remaining="backfillRemaining"
+                        @run-lint="handleRunAction('lint')"
+                        @resolve="handleResolveIssue($event.issueId, $event.resolution)" />
 
                     <!-- Editor Form -->
                     <WikiPageEditor v-if="isEditing"
