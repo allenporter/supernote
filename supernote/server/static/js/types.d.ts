@@ -175,6 +175,9 @@ interface FileItem {
     updatedAt?: number | string;
     extension?: string | null;
     pageIndex?: number;
+    isPdfMarked?: boolean;
+    pdfMarkFileId?: string;
+    sourceIds?: string[];
 }
 
 type DocumentFormat = 'epub' | 'pdf' | 'note' | 'raw';

@@ -314,6 +314,12 @@ class ServerConfig(DataClassYAMLMixin):
 
     # TODO(#403): Revisit per-format image_* config fields alongside declarative
     # path/extension processing and prompt routing so both share one config model.
+    enable_pdf_processing: bool = field(
+        default=False,
+        metadata={"component": ("processor", "enable_pdf_processing")},
+    )
+    """Whether paired `.pdf` files are processed by the background OCR, embedding, and summary stages (`.note` processing is unaffected)."""
+
     enable_image_processing: bool = field(
         default=True,
         metadata={"component": ("processor", "enable_image_processing")},

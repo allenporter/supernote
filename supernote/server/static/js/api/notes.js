@@ -168,7 +168,30 @@ export async function exportNoteToPdf(fileId) {
 }
 
 /**
- * Fetch a lightweight single-page cover preview URL (page 0) for a notebook.
+ * Convert a paired PDF and `.pdf.mark` sidecar to a merged PDF URL.
+ * @param {string | number} fileId
+ * @returns {Promise<string>}
+ */
+export async function fetchPdfMarkPdfUrl(fileId) {
+    const data = await apiRequest('/api/file/pdf/mark/to/pdf', {
+        body: { id: String(fileId) },
+        errorPrefix: 'Annotated PDF export failed',
+    });
+    if (!data?.url) throw new Error('No annotated PDF URL returned');
+    return data.url;
+}
+
+/**
+ * Download a merged PDF and `.pdf.mark` sidecar.
+ * @param {string | number} fileId
+ */
+export async function downloadPdfMarkPdf(fileId) {
+    const url = await fetchPdfMarkPdfUrl(fileId);
+    triggerBrowserDownload(url);
+}
+
+/**
+ * Fetch a lightweight single-page cover preview URL (page 0) for a notebook or PDF.
  * @param {string | number} fileId
  * @returns {Promise<string | null>}
  */

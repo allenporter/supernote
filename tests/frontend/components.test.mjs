@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { ref } from 'vue';
 import { logout, setToken } from '../../supernote/server/static/js/api/http.js';
 import { normalizeTitleTranscripts } from '../../supernote/server/static/js/api/notes.js';
 import ActivityPanel from '../../supernote/server/static/js/components/ActivityPanel.js';
@@ -9,6 +10,7 @@ import DigestCard from '../../supernote/server/static/js/components/digests/Dige
 import FileBrowserPanel, {
     compareItems,
 } from '../../supernote/server/static/js/components/FileBrowserPanel.js';
+import FileViewer from '../../supernote/server/static/js/components/FileViewer.js';
 import NewDocumentModal, {
     resolveDefaultDirectoryPath,
     titleFromFilename,
@@ -46,6 +48,10 @@ import {
     loadServerFeatures,
     resetServerFeatures,
 } from '../../supernote/server/static/js/composables/useServerFeatures.js';
+import {
+    expandPdfMarkSourceIds,
+    groupPdfMarkFiles,
+} from '../../supernote/server/static/js/utils/pdfMark.js';
 import { mountComposable } from './helpers/vue_test_scope.mjs';
 
 test('noteMeta.js: parseSafeHttpUrl, categories, page styles, link labels, and merged transcript pages', () => {
@@ -189,6 +195,338 @@ test('FileBrowserPanel.js: compareItems groups folders first across name, size, 
     );
 });
 
+test('pdfMark.js: pairs only exact PDF sidecars and expands logical selections', () => {
+    const files = [
+        { id: '1', name: 'Paper.pdf', isDirectory: false },
+        { id: '2', name: 'Paper.pdf.mark', isDirectory: false },
+        { id: '3', name: 'Loose.pdf.mark', isDirectory: false },
+        { id: '4', name: 'Folder', isDirectory: true },
+        { id: '5', name: 'Case.PDF', isDirectory: false },
+        { id: '6', name: 'Case.PDF.mark', isDirectory: false },
+    ];
+
+    const grouped = groupPdfMarkFiles(files);
+    assert.deepEqual(
+        grouped.map((file) => file.name),
+        ['Paper.pdf', 'Loose.pdf.mark', 'Folder', 'Case.PDF'],
+    );
+    assert.equal(grouped[0].isPdfMarked, true);
+    assert.equal(grouped[0].pdfMarkFileId, '2');
+    assert.deepEqual(expandPdfMarkSourceIds(grouped, ['1', '3', '4']), ['1', '2', '3', '4']);
+});
+
+test('FileViewer.js: reloads content when a PDF gains its .pdf.mark pairing in place', async () => {
+    const origFetch = globalThis.fetch;
+    const origWindow = globalThis.window;
+    const markUrls = [];
+    // Emulate Vue's automatic prop unwrapping: the component reads `props.file`
+    // as the reactive file object itself, which the router swaps in place on refresh.
+    const fileRef = ref({ id: '788898670727660012', name: 'Paper.pdf', isDirectory: false });
+    const props = /** @type {any} */ ({});
+    Object.defineProperty(props, 'file', {
+        get: () => fileRef.value,
+        set: (next) => {
+            fileRef.value = next;
+        },
+    });
+    props.initialPage = null;
+    props.pageJumpSeq = 0;
+    props.parentFolderName = 'Files';
+
+    globalThis.window = /** @type {any} */ ({
+        addEventListener() {},
+        removeEventListener() {},
+        innerWidth: 1360,
+    });
+    setToken('tok-pdfmark');
+    globalThis.fetch = async (url, init) => {
+        const body = init?.body ? JSON.parse(init.body) : {};
+        if (url === '/api/file/download/url') {
+            return new Response(JSON.stringify({ url: 'http://localhost/plain.pdf' }), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+            });
+        }
+        if (url === '/api/file/pdf/mark/to/pdf') {
+            markUrls.push(String(body.id));
+            return new Response(JSON.stringify({ url: 'http://localhost/annotated.pdf' }), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+            });
+        }
+        return new Response(JSON.stringify({ success: true }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+        });
+    };
+
+    const scope = await mountComposable(() => FileViewer.setup(props, { emit() {} }));
+    try {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        assert.equal(markUrls.length, 0, 'unpaired PDF must not request the annotated PDF');
+        assert.equal(scope.result.previewUrl?.value, 'http://localhost/plain.pdf?inline=1');
+
+        // The router swaps in the grouped file object (same id, now annotated) on refresh.
+        fileRef.value = { ...fileRef.value, isPdfMarked: true, pdfMarkFileId: '2' };
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        assert.equal(markUrls.length, 1, 'annotated pairing must reload the preview');
+        assert.equal(scope.result.previewUrl?.value, 'http://localhost/annotated.pdf?inline=1');
+    } finally {
+        scope.unmount();
+        globalThis.fetch = origFetch;
+        globalThis.window = origWindow;
+        await logout({ reload: false });
+    }
+});
+
+/**
+ * Mount FileViewer with endpoint-capturing fetch and a document mock for
+ * browser downloads. Returns the mounted scope plus capture arrays, including
+ * `fileRef` so tests can swap the file in place (as the router does); callers
+ * must restore globals in a finally block (see callers).
+ */
+async function mountMarkedPdfViewer() {
+    /** @type {Array<{ url: string, body: Record<string, any> }>} */
+    const requests = [];
+    /** @type {Array<{ href: string, clicked: boolean }>} */
+    const createdLinks = [];
+    const fileRef = ref({
+        id: '788898670727660012',
+        name: 'Paper.pdf',
+        isDirectory: false,
+        isPdfMarked: true,
+        pdfMarkFileId: '2',
+    });
+    const props = /** @type {any} */ ({});
+    Object.defineProperty(props, 'file', {
+        get: () => fileRef.value,
+        set: (next) => {
+            fileRef.value = next;
+        },
+    });
+    props.initialPage = null;
+    props.pageJumpSeq = 0;
+    props.parentFolderName = 'Files';
+
+    globalThis.window = /** @type {any} */ ({
+        addEventListener() {},
+        removeEventListener() {},
+        innerWidth: 1360,
+    });
+    globalThis.document = /** @type {any} */ ({
+        createElement(tag) {
+            assert.equal(tag, 'a');
+            const link = { href: '', rel: '', clicked: false };
+            createdLinks.push(link);
+            return link;
+        },
+        body: {
+            appendChild() {},
+            removeChild() {},
+        },
+    });
+    setToken('tok-pdfmark-toggle');
+    globalThis.fetch = async (url, init) => {
+        const body = init?.body ? JSON.parse(init.body) : {};
+        requests.push({ url: String(url), body });
+        if (url === '/api/file/download/url') {
+            return new Response(JSON.stringify({ url: 'http://localhost/plain.pdf' }), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+            });
+        }
+        if (url === '/api/file/pdf/mark/to/pdf') {
+            return new Response(JSON.stringify({ url: 'http://localhost/annotated.pdf' }), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+            });
+        }
+        return new Response(JSON.stringify({ success: true }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+        });
+    };
+
+    const scope = await mountComposable(() => FileViewer.setup(props, { emit() {} }));
+    // Let the initial onMounted load settle.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    return { scope, fileRef, requests, createdLinks };
+}
+
+function restoreViewerGlobals(origFetch, origWindow, origDocument) {
+    return async () => {
+        globalThis.fetch = origFetch;
+        globalThis.window = origWindow;
+        globalThis.document = origDocument;
+        await logout({ reload: false });
+    };
+}
+
+test('FileViewer.js: marked PDF toggle switches preview between annotated and original', async () => {
+    const origFetch = globalThis.fetch;
+    const origWindow = globalThis.window;
+    const origDocument = globalThis.document;
+    const restore = restoreViewerGlobals(origFetch, origWindow, origDocument);
+
+    let scope;
+    let fileRef;
+    let requests;
+    try {
+        ({ scope, fileRef, requests } = await mountMarkedPdfViewer());
+        assert.equal(scope.result.canToggleOriginalPdf?.value, true);
+        assert.equal(scope.result.showOriginalPdf?.value, false);
+        assert.equal(
+            scope.result.previewUrl?.value,
+            'http://localhost/annotated.pdf?inline=1',
+            'marked PDF must default to the annotated preview',
+        );
+
+        // Toggle to original: preview swaps to the base PDF's signed URL.
+        await scope.result.handleToggleOriginalPdf();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        assert.equal(scope.result.showOriginalPdf?.value, true);
+        assert.equal(
+            scope.result.previewUrl?.value,
+            'http://localhost/plain.pdf?inline=1',
+            'original mode must preview the base PDF',
+        );
+
+        // Toggle back to annotated.
+        await scope.result.handleToggleOriginalPdf();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        assert.equal(scope.result.showOriginalPdf?.value, false);
+        assert.equal(
+            scope.result.previewUrl?.value,
+            'http://localhost/annotated.pdf?inline=1',
+            'toggling back must restore the annotated preview',
+        );
+
+        // Download in original mode hits the plain download endpoint only.
+        const before = requests.filter((r) => r.url === '/api/file/pdf/mark/to/pdf').length;
+        await scope.result.handleToggleOriginalPdf();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        await scope.result.handleDownload();
+        assert.equal(
+            requests.filter((r) => r.url === '/api/file/pdf/mark/to/pdf').length,
+            before,
+            'original-mode download must not request the merged PDF',
+        );
+        const lastPlain = [...requests].reverse().find((r) => r.url === '/api/file/download/url');
+        assert.equal(lastPlain?.body?.id, '788898670727660012');
+
+        // Annotated-mode download requests the merged PDF again.
+        await scope.result.handleToggleOriginalPdf();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        await scope.result.handleDownload();
+        const markRequests = requests.filter((r) => r.url === '/api/file/pdf/mark/to/pdf');
+        assert.equal(
+            markRequests.at(-1)?.body?.id,
+            '788898670727660012',
+            'annotated-mode download must request the merged PDF for the base id',
+        );
+
+        // Switching files resets to annotated mode.
+        fileRef.value = {
+            id: '788898670727660099',
+            name: 'Other.pdf',
+            isDirectory: false,
+            isPdfMarked: true,
+            pdfMarkFileId: '3',
+        };
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        assert.equal(
+            scope.result.showOriginalPdf?.value,
+            false,
+            'switching files must reset to the annotated view',
+        );
+        assert.equal(
+            scope.result.previewUrl?.value,
+            'http://localhost/annotated.pdf?inline=1',
+            'the new file must preview annotated',
+        );
+    } finally {
+        scope?.unmount();
+        await restore();
+    }
+});
+
+test('FileViewer.js: sidecar download requests the paired .pdf.mark id, not the merged PDF', async () => {
+    const origFetch = globalThis.fetch;
+    const origWindow = globalThis.window;
+    const origDocument = globalThis.document;
+    const restore = restoreViewerGlobals(origFetch, origWindow, origDocument);
+
+    let scope;
+    let requests;
+    let createdLinks;
+    try {
+        ({ scope, requests, createdLinks } = await mountMarkedPdfViewer());
+        const mergedBefore = requests.filter((r) => r.url === '/api/file/pdf/mark/to/pdf').length;
+
+        await scope.result.handleDownloadSidecar();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+
+        const sidecarRequests = requests.filter(
+            (r) => r.url === '/api/file/download/url' && String(r.body?.id) === '2',
+        );
+        assert.equal(sidecarRequests.length, 1, 'sidecar download must fetch the mark file id');
+        assert.equal(
+            createdLinks.at(-1)?.href,
+            'http://localhost/plain.pdf',
+            'sidecar download must stream the signed URL to the browser',
+        );
+        assert.equal(
+            requests.filter((r) => r.url === '/api/file/pdf/mark/to/pdf').length,
+            mergedBefore,
+            'sidecar download must never request the merged PDF',
+        );
+    } finally {
+        scope?.unmount();
+        await restore();
+    }
+});
+
+test('FileBrowserPanel.js: move and delete paired PDFs as a unit', async () => {
+    const calls = [];
+    const noop = async () => {};
+    const panel = await mountComposable(() =>
+        FileBrowserPanel.setup(
+            {
+                files: [
+                    { id: 'pdf-1', name: 'Paper.pdf', isDirectory: false },
+                    { id: 'mark-1', name: 'Paper.pdf.mark', isDirectory: false },
+                ],
+                currentDirectoryId: '0',
+                breadcrumbs: [{ id: '0', name: 'Cloud' }],
+                isLoading: false,
+                error: null,
+                processingStatuses: {},
+                selectedIds: ['pdf-1'],
+                createFolder: noop,
+                uploadFiles: noop,
+                publishDocument: noop,
+                deleteItems: async (ids) => calls.push(['delete', ids]),
+                deletePdfMarkPair: async (...ids) => calls.push(['delete-pair', ...ids]),
+                moveItems: async (ids, target) => calls.push(['move', ids, target]),
+                movePdfMarkPair: async (...args) => calls.push(['move-pair', ...args]),
+                renameItem: async () => {},
+            },
+            { emit() {} },
+        ),
+    );
+
+    try {
+        await panel.result.onConfirmMove('destination');
+        await panel.result.confirmDeleteSelected();
+        assert.deepEqual(calls, [
+            ['move-pair', 'pdf-1', 'mark-1', 'destination'],
+            ['delete-pair', 'pdf-1', 'mark-1'],
+        ]);
+    } finally {
+        panel.unmount();
+    }
+});
+
 test('FileBrowserPanel.js: + New menu actions close the menu and open target modals', async () => {
     const noop = async () => {};
     const panel = await mountComposable(() =>
@@ -205,7 +543,9 @@ test('FileBrowserPanel.js: + New menu actions close the menu and open target mod
                 uploadFiles: noop,
                 publishDocument: noop,
                 deleteItems: noop,
+                deletePdfMarkPair: noop,
                 moveItems: noop,
+                movePdfMarkPair: noop,
                 renameItem: noop,
             },
             { emit() {} },
@@ -240,7 +580,7 @@ test('ViewerSidePanel.js: renders standalone image OCR & scene description as sa
                 isOpenMobile: false,
                 activeTab: 'transcription',
                 activePageIndex: 0,
-                hasCanvasPages: false,
+                canNavigatePages: false,
                 isLoadingTranscript: false,
                 transcriptPages: [
                     {
@@ -281,7 +621,7 @@ test('ViewerSidePanel.js: hides image HTML on whitespace-only text and keeps not
                 isOpenMobile: false,
                 activeTab: 'transcription',
                 activePageIndex: 0,
-                hasCanvasPages: false,
+                canNavigatePages: false,
                 isLoadingTranscript: false,
                 transcriptPages: [{ pageIndex: 0, pageId: 'img', text: '   \n  ' }],
                 displayTranscriptPages: [],
@@ -309,7 +649,7 @@ test('ViewerSidePanel.js: hides image HTML on whitespace-only text and keeps not
                 isOpenMobile: false,
                 activeTab: 'transcription',
                 activePageIndex: 0,
-                hasCanvasPages: true,
+                canNavigatePages: true,
                 isLoadingTranscript: false,
                 transcriptPages: [{ pageIndex: 0, pageId: 'p1', text: 'Hello' }],
                 displayTranscriptPages: [],
@@ -338,7 +678,7 @@ test('ViewerSidePanel.js: hides image HTML on whitespace-only text and keeps not
                 isOpenMobile: false,
                 activeTab: 'outline',
                 activePageIndex: 1,
-                hasCanvasPages: true,
+                canNavigatePages: true,
                 isLoadingTranscript: false,
                 transcriptPages: [],
                 displayTranscriptPages: [],
@@ -383,7 +723,7 @@ test('ViewerSidePanel.js: explains transcript gaps by disabled component, OCR se
                     isOpenMobile: false,
                     activeTab: 'transcription',
                     activePageIndex: 0,
-                    hasCanvasPages: true,
+                    canNavigatePages: true,
                     isLoadingTranscript: false,
                     transcriptPages: [],
                     displayTranscriptPages: [],

@@ -129,6 +129,17 @@ def get_conversion_pdf_path(
     return f"{prefix}_pages_{digest}.pdf"
 
 
+def get_pdf_mark_conversion_path(
+    user_id: int,
+    file_id: int,
+    pdf_md5: str,
+    mark_md5: str,
+) -> str:
+    """Generate a cache path for a merged PDF keyed by both source revisions."""
+    digest = hashlib.sha256(f"{pdf_md5}:{mark_md5}".encode()).hexdigest()
+    return f"conversions/{user_id}/{file_id}/marked_{digest}.pdf"
+
+
 def get_summary_conversion_prefix(user_id: int, summary_id: int) -> str:
     """Return the key prefix shared by every cached render of a summary."""
     return f"conversions/{user_id}/summary_{summary_id}/"
