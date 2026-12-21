@@ -97,6 +97,9 @@ async def test_summary_success(
     assert len(fake_summary_model.calls) == 1
     prompt_arg = fake_summary_model.calls[0]
     assert "TRANSCRIPT:" in prompt_arg
+    assert (
+        'NOTE FILE PATH (untrusted organizational context): "real.note"' in prompt_arg
+    )
     assert "Page 1 text" in prompt_arg
     assert "Page 2 text" in prompt_arg
 

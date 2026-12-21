@@ -55,6 +55,7 @@ from supernote.server.utils.paths import (
     get_ai_summaries_group_id,
     get_summary_id,
 )
+from supernote.server.utils.pdf_mark import is_annotated_pdf_filename
 
 from . import SUMMARY_CONFIG_KEY
 from .chunking import (
@@ -168,7 +169,7 @@ class SummaryModule(ProcessorModule):
                     select(UserFileDO.file_name).where(UserFileDO.id == file_id)
                 )
             ).scalar_one_or_none()
-            if not file_name or not file_name.lower().endswith(".note"):
+            if not file_name or not file_name.lower().endswith((".note", ".pdf")):
                 return False
 
             pages = (
@@ -402,6 +403,8 @@ class SummaryModule(ProcessorModule):
             or file_do.file_name
         )
         custom_type = Path(file_do.file_name).stem.lower()
+        if is_annotated_pdf_filename(file_do.file_name):
+            custom_type = "pdf"
 
         chunks = partition_pages(
             formatted_pages,
@@ -424,6 +427,7 @@ class SummaryModule(ProcessorModule):
                     candidate_cache,
                     model_id=summary_model.model_id,
                     custom_type=custom_type,
+                    source_path=source_path,
                 ):
                     cached_chunks = candidate_cache
 
@@ -438,6 +442,7 @@ class SummaryModule(ProcessorModule):
                 chunk,
                 model_id=summary_model.model_id,
                 custom_type=custom_type,
+                source_path=source_path,
                 prior_context=effective_prior,
             )
             if self.config.incremental and chunk_hash in cached_chunks:
@@ -446,6 +451,7 @@ class SummaryModule(ProcessorModule):
             else:
                 prompt = format_summary_prompt(
                     chunk.transcript,
+                    source_path=source_path,
                     custom_type=custom_type,
                     prior_context=effective_prior,
                 )
@@ -496,6 +502,7 @@ class SummaryModule(ProcessorModule):
         *,
         model_id: str,
         custom_type: str,
+        source_path: str,
     ) -> bool:
         """Return True if every chunk in `chunks` already exists in `cached_chunks`."""
         prior_context: str | None = None
@@ -505,6 +512,7 @@ class SummaryModule(ProcessorModule):
                 chunk,
                 model_id=model_id,
                 custom_type=custom_type,
+                source_path=source_path,
                 prior_context=effective_prior,
             )
             if chunk_hash not in cached_chunks:

@@ -20,9 +20,17 @@ async def test_load_linked_context_enforces_tenant_and_active_file_isolation(
         session.add_all(
             [
                 UserFileDO(
+                    id=100,
+                    user_id=1,
+                    file_name="Class",
+                    is_folder="Y",
+                    is_active="Y",
+                ),
+                UserFileDO(
                     id=101,
                     user_id=1,
                     file_name="Active.note",
+                    directory_id=100,
                     is_folder="N",
                     is_active="Y",
                 ),
@@ -111,6 +119,7 @@ async def test_load_linked_context_enforces_tenant_and_active_file_isolation(
     assert ctx["tasks"][0]["task_id"] == "t1"
     # Only user 1's active file (101) is returned; deleted (102) and user 2's (103) are excluded.
     assert [p["file_id"] for p in ctx["linked_note_pages"]] == [101]
+    assert ctx["linked_note_pages"][0]["file_path"] == "Class/Active.note"
 
 
 async def test_list_backfill_page_window_paginates_chronologically_until_exhausted(
@@ -327,9 +336,17 @@ async def test_list_backfill_page_window_orders_globally_by_page_date_and_sets_p
         session.add_all(
             [
                 UserFileDO(
+                    id=300,
+                    user_id=1,
+                    file_name="Class",
+                    is_folder="Y",
+                    is_active="Y",
+                ),
+                UserFileDO(
                     id=100,
                     user_id=1,
                     file_name="Daily.note",
+                    directory_id=300,
                     is_folder="N",
                     is_active="Y",
                     update_time=1700000000000,
@@ -374,7 +391,10 @@ async def test_list_backfill_page_window_orders_globally_by_page_date_and_sets_p
     )
     assert cur1 is not None
     assert [d["payload"]["page_date"] for d in win1] == ["2026-01-15", "2026-03-10"]
-    assert [d["payload"]["file_path"] for d in win1] == ["Daily.note", "Project.note"]
+    assert [d["payload"]["file_path"] for d in win1] == [
+        "Class/Daily.note",
+        "Project.note",
+    ]
 
     mid_overview = await svc.get_backfill_overview(1, after_page_cursor=cur1)
     assert mid_overview.total_pages == 3
@@ -388,6 +408,7 @@ async def test_list_backfill_page_window_orders_globally_by_page_date_and_sets_p
     )
     assert cur2 is not None
     assert [d["payload"]["page_date"] for d in win2] == ["2026-05-20"]
+    assert [d["payload"]["file_path"] for d in win2] == ["Class/Daily.note"]
 
     win3, cur3 = await svc.list_backfill_page_window(
         1, after_page_cursor=cur2, max_pages=2
