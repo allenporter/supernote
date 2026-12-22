@@ -41,6 +41,9 @@ from supernote.models.file_web import (
     FolderListQueryDTO,
     FolderListQueryVO,
     FolderVO,
+    PdfMarkDeleteDTO,
+    PdfMarkMoveDTO,
+    PdfMarkRenameDTO,
     RecycleFileDTO,
     RecycleFileListDTO,
     RecycleFileListVO,
@@ -528,6 +531,53 @@ async def handle_file_rename_web(request: web.Request) -> web.Response:
 
     req_data = await parse_json_dto(request, FileReNameDTO)
     await file_service.rename_item(user_email, req_data.id, req_data.new_name)
+    return web.json_response(BaseResponse(success=True).to_dict())
+
+
+@routes.post("/api/file/pdf/mark/rename")
+async def handle_pdf_mark_rename_web(request: web.Request) -> web.Response:
+    """Rename a PDF and its sidecar together without exposing an intermediate unpaired state."""
+    user_email = request[REQUEST_USER_KEY]
+    file_service: FileService = request.app[FILE_SERVICE_KEY]
+
+    req_data = await parse_json_dto(request, PdfMarkRenameDTO)
+    await file_service.rename_pdf_mark_pair(
+        user_email,
+        req_data.pdf_id,
+        req_data.mark_file_id,
+        req_data.new_name,
+    )
+    return web.json_response(BaseResponse(success=True).to_dict())
+
+
+@routes.post("/api/file/pdf/mark/move")
+async def handle_pdf_mark_move_web(request: web.Request) -> web.Response:
+    """Move a PDF and its sidecar together."""
+    user_email = request[REQUEST_USER_KEY]
+    file_service: FileService = request.app[FILE_SERVICE_KEY]
+
+    req_data = await parse_json_dto(request, PdfMarkMoveDTO)
+    await file_service.move_pdf_mark_pair(
+        user_email,
+        req_data.pdf_id,
+        req_data.mark_file_id,
+        req_data.target_directory_id,
+    )
+    return web.json_response(BaseResponse(success=True).to_dict())
+
+
+@routes.post("/api/file/pdf/mark/delete")
+async def handle_pdf_mark_delete_web(request: web.Request) -> web.Response:
+    """Move a PDF and its sidecar to the recycle bin together."""
+    user_email = request[REQUEST_USER_KEY]
+    file_service: FileService = request.app[FILE_SERVICE_KEY]
+
+    req_data = await parse_json_dto(request, PdfMarkDeleteDTO)
+    await file_service.delete_pdf_mark_pair(
+        user_email,
+        req_data.pdf_id,
+        req_data.mark_file_id,
+    )
     return web.json_response(BaseResponse(success=True).to_dict())
 
 

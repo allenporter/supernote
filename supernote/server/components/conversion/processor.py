@@ -37,6 +37,12 @@ from supernote.server.utils.image import (
     normalize_image_to_png,
 )
 from supernote.server.utils.paths import get_page_png_path
+from supernote.server.utils.pdf_mark import (
+    get_pdf_mark_files,
+    is_pdf_filename,
+    render_pdf_marked_page,
+    render_pdf_page,
+)
 
 from .service import CONVERSION_SERVICE_KEY
 
@@ -204,9 +210,37 @@ class PngConversionModule(ProcessorModule):
                 ),
             )
         else:
-            png_data = await loop.run_in_executor(
-                None, partial(_convert_helper, str(abs_path), page_index)
-            )
+            if is_pdf_filename(file_name):
+                user_id = kwargs.get("user_id")
+                if not isinstance(user_id, int):
+                    raise ValueError("user_id is required for marked PDF conversion")
+                pair = await get_pdf_mark_files(
+                    session_manager,
+                    self.file_service.blob_storage,
+                    file_id=file_id,
+                    user_id=user_id,
+                )
+                if pair is None:
+                    png_data = await loop.run_in_executor(
+                        None,
+                        partial(render_pdf_page, str(abs_path), page_index),
+                    )
+                else:
+                    mark_path = str(pair.mark_path)
+                    pdf_path = str(pair.pdf_path)
+                    png_data = await loop.run_in_executor(
+                        None,
+                        partial(
+                            render_pdf_marked_page,
+                            pdf_path,
+                            mark_path,
+                            page_index,
+                        ),
+                    )
+            else:
+                png_data = await loop.run_in_executor(
+                    None, partial(_convert_helper, str(abs_path), page_index)
+                )
 
         # Upload to Blob Storage
         blob_path = get_page_png_path(file_id, page_id)

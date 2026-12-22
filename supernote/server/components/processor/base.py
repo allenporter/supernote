@@ -335,6 +335,16 @@ class ProcessorModule(abc.ABC):
         return True
 
     @property
+    def supports_pdfs(self) -> bool:
+        """Whether this module applies to paired `.pdf` document files.
+
+        Modules returning `False` are skipped for PDFs during recovery scans, while
+        on-demand preview conversions (which target `PNG_CONVERSION` directly) remain
+        unaffected.
+        """
+        return True
+
+    @property
     def version(self) -> str | None:
         """Optional version or model identifier for the module's output."""
         return None

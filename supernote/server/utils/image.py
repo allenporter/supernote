@@ -63,8 +63,11 @@ def is_image_filename(file_name: str) -> bool:
 
 
 def is_processable_filename(file_name: str) -> bool:
-    """Return True when ``file_name`` is a `.note` notebook or supported standalone image."""
-    return file_name.lower().endswith(".note") or is_image_filename(file_name)
+    """Return whether an upload can affect notebook, image, or paired-PDF processing."""
+    lowered = file_name.lower()
+    return lowered.endswith((".note", ".pdf", ".pdf.mark")) or is_image_filename(
+        file_name
+    )
 
 
 def _matches_vfs_glob(normalized_path: str, pattern: str) -> bool:
