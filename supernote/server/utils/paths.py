@@ -34,6 +34,7 @@ from supernote.server.constants import CATEGORY_CONTAINERS, SYSTEM_ROOT_DIRECTOR
 
 CHUNK_PATTERN = re.compile(r"^(.+)\.part\.(\d+)$")
 SAFE_PAGE_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
+SAFE_EXT_PATTERN = re.compile(r"^\.[A-Za-z0-9_-]+$")
 PDF_SELECTION_PATTERN = re.compile(r"^(conversions/.+)_pages_[0-9a-f]{16}\.pdf$")
 SUMMARY_RENDER_PATTERN = re.compile(
     r"^(conversions/\d+/summary_\d+/handwrite_[A-Za-z0-9_-]+?)(?:\.pdf|_page_\d+\.png)$"
@@ -108,8 +109,8 @@ def get_ai_summaries_group_id(user_id: int) -> str:
 
 def get_conversion_pdf_prefix(user_id: int, file_id: int, file_md5: str) -> str:
     """Return the key prefix shared by every PDF converted from one note version."""
-    if not file_md5:
-        raise ValueError("file_md5 must not be empty")
+    if not SAFE_PAGE_ID_PATTERN.fullmatch(file_md5):
+        raise ValueError(f"Invalid file_md5: {file_md5!r}")
     return f"conversions/{user_id}/{file_id}/note_{file_md5}"
 
 
@@ -164,14 +165,16 @@ def generate_inner_name(filename: str, equipment_no: str | None) -> str:
 
     Format: {UUID}-{Tail}.{Ext}
     - UUID: Random UUID
-    - Tail: Last 3 chars of equipment number (or full if short, default '000')
+    - Tail: Last 3 safe characters of equipment number (default '000')
     """
     req_uuid = uuid.uuid4()
-    ext = os.path.splitext(filename)[1]
+    raw_ext = os.path.splitext(filename)[1]
+    ext = raw_ext if SAFE_EXT_PATTERN.fullmatch(raw_ext) else ""
 
-    # Determine tail
     tail = "000"
     if equipment_no:
-        tail = equipment_no[-3:] if len(equipment_no) >= 3 else equipment_no
+        safe_equipment = re.sub(r"[^A-Za-z0-9_-]", "", equipment_no)
+        if safe_equipment:
+            tail = safe_equipment[-3:]
 
     return f"{req_uuid}-{tail}{ext}"
