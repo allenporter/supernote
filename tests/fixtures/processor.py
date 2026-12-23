@@ -18,6 +18,7 @@ class StubProcessorModule(ProcessorModule):
         depends_on: tuple[str, ...] = (),
         enabled: bool = True,
         supports_standalone_images: bool = True,
+        supports_pdfs: bool = True,
         should_fail: bool = False,
     ) -> None:
         self._task_type = task_type
@@ -27,6 +28,7 @@ class StubProcessorModule(ProcessorModule):
         self._depends_on = depends_on
         self._enabled = enabled
         self._supports_standalone_images = supports_standalone_images
+        self._supports_pdfs = supports_pdfs
         self._should_fail = should_fail
         self.calls: list[tuple[int, int | None, str | None]] = []
 
@@ -57,6 +59,10 @@ class StubProcessorModule(ProcessorModule):
     @property
     def supports_standalone_images(self) -> bool:
         return self._supports_standalone_images
+
+    @property
+    def supports_pdfs(self) -> bool:
+        return self._supports_pdfs
 
     async def process(
         self,

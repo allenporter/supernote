@@ -67,6 +67,7 @@ async def clear_reprocess_targets(
     file_id: int | None = None,
     *,
     cascade: bool = False,
+    enable_pdf_processing: bool = True,
     enable_image_processing: bool = True,
     image_include_patterns: Sequence[str] = (),
     image_exclude_patterns: Sequence[str] = DEFAULT_IMAGE_EXCLUDE_PATTERNS,
@@ -101,7 +102,10 @@ async def clear_reprocess_targets(
             file_stmt = select(
                 UserFileDO.id, UserFileDO.user_id, UserFileDO.file_name
             ).where(
-                processable_name_filter(enable_image_processing),
+                processable_name_filter(
+                    enable_image_processing,
+                    include_pdfs=enable_pdf_processing,
+                ),
                 UserFileDO.is_active == "Y",
                 UserFileDO.is_folder == "N",
             )
@@ -113,6 +117,7 @@ async def clear_reprocess_targets(
             fpath = await file_service.get_full_path_by_node(uid, fid)
             if not should_process_file_path(
                 fpath,
+                enable_pdf_processing=enable_pdf_processing,
                 enable_image_processing=enable_image_processing,
                 image_include_patterns=image_include_patterns,
                 image_exclude_patterns=image_exclude_patterns,

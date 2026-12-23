@@ -270,6 +270,21 @@
     'width': 1404,
   })
 # ---
+# name: test_notebook_metadata_snapshot[Picture test.note]
+  dict({
+    'height': 1872,
+    'keywords': list([
+    ]),
+    'links': list([
+    ]),
+    'signature': 'SN_FILE_VER_20260016',
+    'titles': list([
+    ]),
+    'total_pages': 1,
+    'type': 'note',
+    'width': 1404,
+  })
+# ---
 # name: test_notebook_metadata_snapshot[a5x-2.14.28.note]
   dict({
     'height': 1872,
@@ -364,6 +379,21 @@
     'total_pages': 3,
     'type': 'note',
     'width': 1920,
+  })
+# ---
+# name: test_notebook_metadata_snapshot[highlightinfo test.pdf.mark]
+  dict({
+    'height': 1872,
+    'keywords': list([
+    ]),
+    'links': list([
+    ]),
+    'signature': 'SN_FILE_VER_20260016',
+    'titles': list([
+    ]),
+    'total_pages': 1,
+    'type': 'mark',
+    'width': 1404,
   })
 # ---
 # name: test_notebook_metadata_snapshot[horizontal_1090.note]
@@ -555,6 +585,36 @@
     'width': 1404,
   })
 # ---
+# name: test_notebook_metadata_snapshot[test white image alpha.pdf.mark]
+  dict({
+    'height': 1872,
+    'keywords': list([
+    ]),
+    'links': list([
+    ]),
+    'signature': 'SN_FILE_VER_20260016',
+    'titles': list([
+    ]),
+    'total_pages': 1,
+    'type': 'mark',
+    'width': 1404,
+  })
+# ---
+# name: test_notebook_metadata_snapshot[test-document.pdf.mark]
+  dict({
+    'height': 1872,
+    'keywords': list([
+    ]),
+    'links': list([
+    ]),
+    'signature': 'SN_FILE_VER_20260016',
+    'titles': list([
+    ]),
+    'total_pages': 1,
+    'type': 'mark',
+    'width': 1404,
+  })
+# ---
 # name: test_notebook_metadata_snapshot[test.note]
   dict({
     'height': 1872,
@@ -674,6 +734,10 @@
   dict({
   })
 # ---
+# name: test_notebook_text_snapshots[Picture test.note]
+  dict({
+  })
+# ---
 # name: test_notebook_text_snapshots[a5x-2.14.28.note]
   dict({
     'page_0': '''
@@ -701,6 +765,10 @@
     ''',
     'page_1': None,
     'page_2': None,
+  })
+# ---
+# name: test_notebook_text_snapshots[highlightinfo test.pdf.mark]
+  dict({
   })
 # ---
 # name: test_notebook_text_snapshots[horizontal_1090.note]
@@ -754,6 +822,14 @@
   })
 # ---
 # name: test_notebook_text_snapshots[stroller.note]
+  dict({
+  })
+# ---
+# name: test_notebook_text_snapshots[test white image alpha.pdf.mark]
+  dict({
+  })
+# ---
+# name: test_notebook_text_snapshots[test-document.pdf.mark]
   dict({
   })
 # ---

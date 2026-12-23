@@ -46,6 +46,13 @@ from supernote.server.utils.paths import (
     get_title_png_prefix,
     is_valid_page_id,
 )
+from supernote.server.utils.pdf_mark import (
+    get_pdf_mark_files,
+    is_pdf_filename,
+    pdf_mark_page_identities,
+)
+
+from ..processor.page_hashing import pdf_plain_page_identities
 
 __all__ = [
     "NoteMetadataModule",
@@ -265,6 +272,36 @@ class NoteMetadataModule(ProcessorModule):
             logger.error(f"File {abs_path} does not exist on disk")
             raise FileNotFoundError(f"File {abs_path} does not exist on disk")
 
+        if is_pdf_filename(user_file.file_name):
+            pair = await get_pdf_mark_files(
+                session_manager,
+                self.file_service.blob_storage,
+                file_id=file_id,
+                user_id=user_id,
+            )
+            if pair is None:
+                # Unpaired PDFs still sync minimal synthetic metadata so page
+                # previews and thumbnails can resolve a page identity.
+                page_identities = await asyncio.to_thread(
+                    pdf_plain_page_identities,
+                    str(abs_path),
+                    pdf_md5=user_file.md5 or user_file.storage_key or "",
+                )
+            else:
+                page_identities = await asyncio.to_thread(
+                    pdf_mark_page_identities,
+                    pair.pdf_path,
+                    pdf_md5=pair.pdf_md5,
+                    mark_md5=pair.mark_md5,
+                )
+            await self._sync_pdf_metadata(
+                session_manager,
+                user_id=user_id,
+                file_id=file_id,
+                page_identities=page_identities,
+            )
+            return
+
         loop = asyncio.get_running_loop()
         notebook, page_identities, page_has_ink = await loop.run_in_executor(
             None,
@@ -298,6 +335,70 @@ class NoteMetadataModule(ProcessorModule):
                 unchanged=legacy_diff.unchanged,
                 deleted=legacy_diff.deleted,
             )
+
+    async def _sync_pdf_metadata(
+        self,
+        session_manager: DatabaseSessionManager,
+        *,
+        user_id: int,
+        file_id: int,
+        page_identities: Sequence[tuple[str, str]],
+    ) -> None:
+        """Persist synthetic page metadata so paired PDF pages use the shared OCR stages."""
+        async with session_manager.session() as session:
+            metadata = await session.get(NoteMetadataDO, (user_id, file_id))
+            if metadata is None:
+                metadata = NoteMetadataDO(user_id=user_id, file_id=file_id)
+                session.add(metadata)
+            metadata.native_file_id = None
+            metadata.file_type = "pdf"
+            metadata.signature = None
+            metadata.total_pages = len(page_identities)
+            metadata.header_json = json.dumps({"file_type": "pdf"})
+            metadata.footer_json = "{}"
+
+            existing_rows = (
+                (
+                    await session.execute(
+                        select(NotePageMetadataDO).where(
+                            NotePageMetadataDO.user_id == user_id,
+                            NotePageMetadataDO.file_id == file_id,
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            existing = {row.page_index: row for row in existing_rows}
+
+            for page_index, (page_id, content_hash) in enumerate(page_identities):
+                row = existing.pop(page_index, None)
+                if row is None:
+                    row = NotePageMetadataDO(
+                        user_id=user_id,
+                        file_id=file_id,
+                        page_index=page_index,
+                    )
+                    session.add(row)
+                row.page_id = page_id
+                row.content_hash = content_hash
+                row.page_style = None
+                row.has_ink = False
+                row.has_drawables = True
+                row.page_json = json.dumps({"page_index": page_index})
+                row.keywords_json = "[]"
+                row.titles_json = "[]"
+                row.links_json = "[]"
+
+            for stale in existing.values():
+                await session.delete(stale)
+            await session.execute(
+                delete(NoteTitleDO).where(
+                    NoteTitleDO.user_id == user_id,
+                    NoteTitleDO.file_id == file_id,
+                )
+            )
+            await session.commit()
 
     async def _sync_note_and_page_metadata(
         self,

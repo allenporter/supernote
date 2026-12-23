@@ -58,7 +58,7 @@ async def handle_extended_note_cover(request: web.Request) -> web.Response:
         return web.json_response(WebNoteCoverVO(url=None).to_dict())
 
     url_signer: UrlSigner = request.app[URL_SIGNER_KEY]
-    page_numbers = await conversion_service.convert_note_to_png(
+    page_numbers = await conversion_service.convert_file_cover_to_png(
         user_email, req_dto.file_id, page_indices={0}
     )
     if not page_numbers:
@@ -119,6 +119,21 @@ async def handle_note_to_pdf(request: web.Request) -> web.Response:
     base_url = get_request_base_url(request)
     download_url = f"{base_url}{signed_path}"
 
+    return web.json_response(PdfVO(url=download_url).to_dict())
+
+
+@routes.post("/api/file/pdf/mark/to/pdf")
+async def handle_pdf_mark_to_pdf(request: web.Request) -> web.Response:
+    """Merge a PDF with its `.pdf.mark` sidecar and return a signed download URL."""
+    req_data = await parse_json_dto(request, PdfDTO)
+    user_email = request[REQUEST_USER_KEY]
+    conversion_service: ConversionService = request.app[CONVERSION_SERVICE_KEY]
+    await conversion_service.convert_pdf_mark_to_pdf(user_email, req_data.id)
+
+    url_signer: UrlSigner = request.app[URL_SIGNER_KEY]
+    path_to_sign = f"/api/oss/pdf-mark/{req_data.id}"
+    signed_path = await url_signer.sign(path_to_sign, user=user_email, single_use=False)
+    download_url = f"{get_request_base_url(request)}{signed_path}"
     return web.json_response(PdfVO(url=download_url).to_dict())
 
 
@@ -201,6 +216,28 @@ async def handle_oss_pdf_download(request: web.Request) -> web.StreamResponse:
         request,
         resolve_blob=conversion_service.get_note_pdf(user_email, file_id, page_no_list),
         not_found_message="Note PDF not found",
+        kind=OSSTransferKind.PDF_EXPORT,
+    )
+
+
+@routes.get("/api/oss/pdf-mark/{file_id}")
+@public_route
+async def handle_oss_pdf_mark_download(request: web.Request) -> web.StreamResponse:
+    """Handle a merged PDF plus `.pdf.mark` overlay download."""
+    user_email = await verify_signed_user(request)
+    try:
+        file_id = int(request.match_info["file_id"])
+    except (KeyError, ValueError):
+        return web.json_response(
+            create_error_response("Invalid file_id").to_dict(),
+            status=HTTPStatus.BAD_REQUEST,
+        )
+
+    conversion_service: ConversionService = request.app[CONVERSION_SERVICE_KEY]
+    return await _stream_cached_note_render(
+        request,
+        resolve_blob=conversion_service.get_pdf_marked_pdf(user_email, file_id),
+        not_found_message="Marked PDF not found",
         kind=OSSTransferKind.PDF_EXPORT,
     )
 

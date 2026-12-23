@@ -28,6 +28,8 @@ from supernote.server.db.models.schedule import ScheduleTaskDO
 from supernote.server.db.models.wiki import WikiPageDO, WikiSourceRefDO
 from supernote.server.db.session import DatabaseSessionManager
 from supernote.server.events import DomainEventRecorded
+from supernote.server.services.vfs import VirtualFileSystem
+from supernote.server.utils.paths import flatten_vfs_path
 
 __all__ = [
     "BackfillOverview",
@@ -38,6 +40,18 @@ __all__ = [
 ]
 
 _PAGE_ID_TS_RE = re.compile(r"^P(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})")
+
+
+async def _resolve_file_paths(
+    session: AsyncSession, user_id: int, file_ids: set[int]
+) -> dict[int, str]:
+    vfs = VirtualFileSystem(session)
+    paths: dict[int, str] = {}
+    for file_id in file_ids:
+        path = await vfs.get_full_path(user_id, file_id)
+        if path:
+            paths[file_id] = flatten_vfs_path(path)
+    return paths
 
 
 def extract_page_timestamp_ms(page_id: str, fallback_ms: int) -> int:
@@ -171,11 +185,15 @@ class WikiSourceService:
                     .scalars()
                     .all()
                 )
+                file_paths = await _resolve_file_paths(
+                    session, user_id, {int(p.file_id) for p in page_rows}
+                )
                 pages_ctx = [
                     {
                         "file_id": p.file_id,
                         "page_id": p.page_id,
                         "page_index": p.page_index,
+                        "file_path": file_paths.get(p.file_id),
                         "text_content": (p.text_content or "")[:1500],
                     }
                     for p in page_rows
@@ -336,6 +354,9 @@ class WikiSourceService:
             )
         ).all()
         text_by_id = {int(rid): str(txt or "") for rid, txt in text_rows}
+        file_paths = await _resolve_file_paths(
+            session, user_id, {e.file_id for e in window}
+        )
         return [
             {
                 "event_type": "backfill.note_page",
@@ -343,7 +364,7 @@ class WikiSourceService:
                 "related_file_id": e.file_id,
                 "payload": {
                     "file_id": str(e.file_id),
-                    "file_path": e.file_name,
+                    "file_path": file_paths.get(e.file_id, e.file_name),
                     "page_id": e.page_id,
                     "page_index": e.page_index,
                     "page_date": format_page_date(e.page_ts_ms),

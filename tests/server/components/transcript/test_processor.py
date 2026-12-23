@@ -89,6 +89,7 @@ async def test_process_ocr_success(
     assert called_png == png_content
     assert "--- Page 1 ---" in called_prompt
     assert "Notebook Filename: real.note" in called_prompt
+    assert 'Notebook Path: "real.note"' in called_prompt
     assert "Page ID: p0" in called_prompt
 
     # Verify DB Updates

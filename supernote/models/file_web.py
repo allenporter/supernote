@@ -217,6 +217,43 @@ class FileReNameDTO(DataClassJSONMixin):
 
 
 @dataclass
+class PdfMarkRenameDTO(DataClassJSONMixin):
+    """Request model for renaming a PDF and its `.pdf.mark` sidecar together."""
+
+    pdf_id: int = field(metadata=field_options(alias="pdfId"))
+    mark_file_id: int = field(metadata=field_options(alias="markFileId"))
+    new_name: str = field(metadata=field_options(alias="newName"))
+
+    class Config(BaseConfig):
+        serialize_by_alias = True
+
+
+@dataclass
+class PdfMarkMoveDTO(DataClassJSONMixin):
+    """Request model for moving a PDF and its `.pdf.mark` sidecar together."""
+
+    pdf_id: int = field(metadata=field_options(alias="pdfId"))
+    mark_file_id: int = field(metadata=field_options(alias="markFileId"))
+    target_directory_id: int = field(
+        metadata=field_options(alias="targetDirectoryId")
+    )
+
+    class Config(BaseConfig):
+        serialize_by_alias = True
+
+
+@dataclass
+class PdfMarkDeleteDTO(DataClassJSONMixin):
+    """Request model for deleting a PDF and its `.pdf.mark` sidecar together."""
+
+    pdf_id: int = field(metadata=field_options(alias="pdfId"))
+    mark_file_id: int = field(metadata=field_options(alias="markFileId"))
+
+    class Config(BaseConfig):
+        serialize_by_alias = True
+
+
+@dataclass
 class FileListSearchDTO(DataClassJSONMixin):
     """Request model for searching files.
 

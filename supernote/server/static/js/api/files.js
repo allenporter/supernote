@@ -165,6 +165,51 @@ export async function renameItem(id, newName) {
 }
 
 /**
+ * Rename a PDF and its `.pdf.mark` sidecar as one operation.
+ * @param {string | number} pdfId
+ * @param {string | number} markFileId
+ * @param {string} newName
+ * @returns {Promise<void>}
+ */
+export async function renamePdfMarkPair(pdfId, markFileId, newName) {
+    await apiRequest('/api/file/pdf/mark/rename', {
+        body: { pdfId: String(pdfId), markFileId: String(markFileId), newName },
+        errorPrefix: 'Failed to rename annotated PDF',
+    });
+}
+
+/**
+ * Move a PDF and its `.pdf.mark` sidecar together.
+ * @param {string | number} pdfId
+ * @param {string | number} markFileId
+ * @param {string | number} targetDirectoryId
+ * @returns {Promise<void>}
+ */
+export async function movePdfMarkPair(pdfId, markFileId, targetDirectoryId) {
+    await apiRequest('/api/file/pdf/mark/move', {
+        body: {
+            pdfId: String(pdfId),
+            markFileId: String(markFileId),
+            targetDirectoryId: String(targetDirectoryId),
+        },
+        errorPrefix: 'Failed to move annotated PDF',
+    });
+}
+
+/**
+ * Delete a PDF and its `.pdf.mark` sidecar together.
+ * @param {string | number} pdfId
+ * @param {string | number} markFileId
+ * @returns {Promise<void>}
+ */
+export async function deletePdfMarkPair(pdfId, markFileId) {
+    await apiRequest('/api/file/pdf/mark/delete', {
+        body: { pdfId: String(pdfId), markFileId: String(markFileId) },
+        errorPrefix: 'Failed to delete annotated PDF',
+    });
+}
+
+/**
  * File Upload: Apply for signed OSS upload URL.
  * @param {string | number} directoryId
  * @param {string} fileName

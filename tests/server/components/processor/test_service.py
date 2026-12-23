@@ -211,6 +211,47 @@ async def test_processor_deduplication(processor_service: ProcessorService) -> N
     )
 
 
+async def test_processor_requeues_update_received_during_processing(
+    processor_service: ProcessorService,
+) -> None:
+    started = asyncio.Event()
+    release_first_run = asyncio.Event()
+    second_run_started = asyncio.Event()
+
+    class GatedModule(SlowModule):
+        async def process(
+            self,
+            file_id: int,
+            session_manager: DatabaseSessionManager,
+            page_index: int | None = None,
+            page_id: str | None = None,
+            **kwargs: object,
+        ) -> None:
+            self.calls.append((file_id, page_index, page_id))
+            if len(self.calls) == 1:
+                started.set()
+                await release_first_run.wait()
+            else:
+                second_run_started.set()
+
+    module = GatedModule("Hashing", 0.0)
+    processor_service.set_modules([module])
+    await processor_service.start()
+    event = NoteUpdatedEvent(file_id=123, user_id=1, file_path="test.note")
+
+    try:
+        await processor_service.handle_note_updated(event)
+        await asyncio.wait_for(started.wait(), timeout=1)
+        await processor_service.handle_note_updated(event)
+        release_first_run.set()
+        await asyncio.wait_for(second_run_started.wait(), timeout=1)
+        await asyncio.wait_for(processor_service.queue.join(), timeout=1)
+
+        assert module.calls == [(123, None, None), (123, None, None)]
+    finally:
+        await processor_service.stop()
+
+
 async def test_handle_note_deleted_cleanup(
     component_core: ServerCore,
     load_components: LoadComponents,
@@ -1540,6 +1581,97 @@ async def test_handle_note_deleted_removes_note_and_page_metadata(
         assert await session.get(NoteMetadataDO, (test_user_id, 602)) is not None
         assert await session.get(NotePageMetadataDO, (test_user_id, 602, 0)) is not None
         assert await session.get(NoteTitleDO, (test_user_id, 602, 0)) is not None
+
+
+async def test_handle_purged_pdf_mark_cleans_paired_pdf_artifacts(
+    component_core: ServerCore,
+    load_components: LoadComponents,
+    session_manager: DatabaseSessionManager,
+    test_user_id: int,
+) -> None:
+    """Purging a .pdf.mark sidecar redirects cleanup to the paired PDF's file_id.
+
+    Mirrors the real purge order: the sidecar's VFS row is already gone when the
+    event fires, but the paired PDF row remains active until purged separately.
+    """
+    await load_components("processor", "note_metadata", start=False)
+    processor_service = component_core.app[PROCESSOR_SERVICE_KEY]
+
+    pdf_id = 701
+    async with session_manager.session() as session:
+        session.add_all(
+            [
+                UserFileDO(
+                    id=pdf_id,
+                    user_id=test_user_id,
+                    file_name="document.pdf",
+                    directory_id=0,
+                    is_active="Y",
+                    is_folder="N",
+                ),
+                NoteMetadataDO(
+                    user_id=test_user_id, file_id=pdf_id, file_type="pdf"
+                ),
+                NotePageMetadataDO(
+                    user_id=test_user_id, file_id=pdf_id, page_index=0, page_id="pdf1"
+                ),
+                NotePageContentDO(
+                    file_id=pdf_id,
+                    page_index=0,
+                    page_id="pdf1",
+                    content_hash="h1",
+                    text_content="printed text",
+                ),
+                SystemTaskDO(
+                    user_id=test_user_id,
+                    entity_id=pdf_id,
+                    entity_type=TaskEntityType.FILE.value,
+                    task_type=TaskType.PAGE_HASHING,
+                    key="global",
+                    status=ProcessingStatus.COMPLETED,
+                ),
+            ]
+        )
+        await session.commit()
+
+    await processor_service.handle_vfs_item_purged(
+        VfsItemPurgedEvent(
+            item_id=pdf_id + 1,
+            user_id=test_user_id,
+            name="document.pdf.mark",
+        )
+    )
+
+    async with session_manager.session() as session:
+        assert await session.get(NoteMetadataDO, (test_user_id, pdf_id)) is None
+        assert (
+            await session.get(NotePageMetadataDO, (test_user_id, pdf_id, 0)) is None
+        )
+        content_rows = (
+            (
+                await session.execute(
+                    select(NotePageContentDO).where(
+                        NotePageContentDO.file_id == pdf_id
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert content_rows == []
+        task_rows = (
+            (
+                await session.execute(
+                    select(SystemTaskDO).where(
+                        SystemTaskDO.user_id == test_user_id,
+                        SystemTaskDO.entity_id == pdf_id,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert task_rows == []
 
 
 async def test_recover_missing_tasks_enqueues_legacy_hashing_version(

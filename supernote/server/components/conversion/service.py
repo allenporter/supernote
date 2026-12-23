@@ -59,10 +59,16 @@ from supernote.server.utils.paths import (
     get_conversion_pdf_path,
     get_conversion_pdf_prefix,
     get_page_png_path,
+    get_pdf_mark_conversion_path,
     get_summary_conversion_prefix,
     get_summary_handwriting_prefix,
     get_summary_handwriting_prefix_of,
     is_valid_page_id,
+)
+from supernote.server.utils.pdf_mark import (
+    get_pdf_mark_files,
+    is_pdf_filename,
+    merge_pdf_marked_document,
 )
 
 if TYPE_CHECKING:
@@ -274,6 +280,60 @@ class ConversionService:
                 stmt = stmt.where(NotePageContentDO.page_index.in_(page_indices))
             return list((await session.execute(stmt)).scalars().all())
 
+    async def convert_file_cover_to_png(
+        self,
+        user: str,
+        file_id: int,
+        page_indices: set[int] | None = None,
+    ) -> list[int]:
+        """Ensure cover pages of a note or PDF are converted to PNG and return page numbers.
+
+        Runs only the lightweight preview stages (`PAGE_HASHING` + `PNG_CONVERSION`),
+        so it never triggers OCR or summary processing. For PDFs without a matching
+        `.pdf.mark` sidecar, plain first-page renders are produced instead.
+        """
+        user_id = await self.user_service.get_user_id(user)
+
+        async with self.session_manager.session() as session:
+            file_name = (
+                await session.execute(
+                    select(UserFileDO.file_name).where(
+                        UserFileDO.id == file_id,
+                        UserFileDO.user_id == user_id,
+                        UserFileDO.is_active == "Y",
+                        UserFileDO.is_folder == "N",
+                    )
+                )
+            ).scalar_one_or_none()
+        if file_name is None:
+            raise FileNotFound(f"Note file {file_id} not found")
+
+        task_types = {TaskType.PAGE_HASHING, TaskType.PNG_CONVERSION}
+        if is_pdf_filename(file_name):
+            # Plain PDF metadata sync needs NOTE_METADATA to persist page identities.
+            task_types.add(TaskType.NOTE_METADATA)
+
+        if not await self.processor_service.process_file(
+            file_id,
+            user_id=user_id,
+            task_types=task_types,
+            page_indices=page_indices,
+        ):
+            raise FileError(f"Failed to convert file {file_id} to PNG")
+
+        async with self.session_manager.session() as session:
+            stmt = (
+                select(NotePageContentDO.page_index)
+                .where(
+                    NotePageContentDO.file_id == file_id,
+                    NotePageContentDO.page_id != "",
+                )
+                .order_by(NotePageContentDO.page_index)
+            )
+            if page_indices is not None:
+                stmt = stmt.where(NotePageContentDO.page_index.in_(page_indices))
+            return list((await session.execute(stmt)).scalars().all())
+
     async def get_note_png_page(
         self, user: str, file_id: int, page_no: int
     ) -> ConvertedBlob | None:
@@ -388,6 +448,73 @@ class ConversionService:
             page_no_list=page_no_list,
         )
         await self.blob_storage.put(CACHE_BUCKET, pdf_storage_key, pdf_bytes)
+
+    async def convert_pdf_mark_to_pdf(self, user: str, file_id: int) -> None:
+        """Merge a PDF with its `.pdf.mark` sidecar and cache the searchable export.
+
+        Re-renders only when the current (pdf_md5, mark_md5) revision is not
+        already cached, so repeat views of unchanged files skip the merge.
+        """
+        user_id = await self.user_service.get_user_id(user)
+        pair = await get_pdf_mark_files(
+            self.session_manager,
+            self.blob_storage,
+            file_id=file_id,
+            user_id=user_id,
+        )
+        if pair is None:
+            raise FileNotFound(f"Paired PDF and mark file {file_id} not found")
+        storage_key = get_pdf_mark_conversion_path(
+            user_id,
+            file_id,
+            pair.pdf_md5,
+            pair.mark_md5,
+        )
+        if await self.blob_storage.exists(CACHE_BUCKET, storage_key):
+            return
+        pdf_bytes = await asyncio.to_thread(
+            merge_pdf_marked_document,
+            pair.pdf_path,
+            pair.mark_path,
+        )
+        await self.blob_storage.put(CACHE_BUCKET, storage_key, pdf_bytes)
+
+    async def get_pdf_marked_pdf(self, user: str, file_id: int) -> ConvertedBlob | None:
+        """Resolve the current marked-PDF export cache and its download filename."""
+        try:
+            user_id = await self.user_service.get_user_id(user)
+        except ValueError:
+            return None
+        pair = await get_pdf_mark_files(
+            self.session_manager,
+            self.blob_storage,
+            file_id=file_id,
+            user_id=user_id,
+        )
+        if pair is None:
+            return None
+        storage_key = get_pdf_mark_conversion_path(
+            user_id,
+            file_id,
+            pair.pdf_md5,
+            pair.mark_md5,
+        )
+        if not await self.blob_storage.exists(CACHE_BUCKET, storage_key):
+            return None
+        async with self.session_manager.session() as session:
+            file_name = (
+                await session.execute(
+                    select(UserFileDO.file_name).where(
+                        UserFileDO.id == file_id,
+                        UserFileDO.user_id == user_id,
+                    )
+                )
+            ).scalar_one_or_none()
+        stem = Path(file_name).stem if file_name else f"document_{file_id}"
+        return ConvertedBlob(
+            storage_key=storage_key,
+            file_name=f"{stem}-annotated.pdf",
+        )
 
     async def get_note_pdf(
         self, user: str, file_id: int, page_no_list: list[int] | None = None
@@ -634,6 +761,51 @@ class ConversionService:
         except FileNotFoundError:
             return None
 
+    async def _load_pdf_page_png(
+        self,
+        *,
+        user_id: int,
+        file_id: int,
+        page_index: int,
+    ) -> tuple[str, bytes] | None:
+        """Resolve or generate a composite PNG for a paired PDF page."""
+        page_id = await self._get_page_id(file_id, page_index)
+        if page_id is not None:
+            png_key = get_page_png_path(file_id, page_id)
+            try:
+                return page_id, await self.blob_storage.get_bytes(
+                    CACHE_BUCKET,
+                    png_key,
+                    max_bytes=MAX_SOURCE_IMAGE_BYTES,
+                )
+            except FileNotFoundError:
+                pass
+
+        rendered = await self.processor_service.process_file(
+            file_id,
+            user_id=user_id,
+            task_types={
+                TaskType.PAGE_HASHING,
+                TaskType.NOTE_METADATA,
+                TaskType.PNG_CONVERSION,
+            },
+            page_indices={page_index},
+        )
+        if not rendered:
+            return None
+        page_id = await self._get_page_id(file_id, page_index)
+        if page_id is None:
+            return None
+        png_key = get_page_png_path(file_id, page_id)
+        try:
+            return page_id, await self.blob_storage.get_bytes(
+                CACHE_BUCKET,
+                png_key,
+                max_bytes=MAX_SOURCE_IMAGE_BYTES,
+            )
+        except FileNotFoundError:
+            return None
+
     async def _load_standalone_image_bytes(
         self,
         *,
@@ -674,7 +846,7 @@ class ConversionService:
         page_index: int = 0,
         max_dimension: int = DEFAULT_MAX_IMAGE_DIMENSION,
     ) -> PageImage | None:
-        """Return a normalized PNG `PageImage` for a `.note` page or standalone image.
+        """Return a normalized PNG `PageImage` for a `.note`/PDF page or standalone image.
 
         Returns `None` when the file or page is not accessible or does not exist.
 
@@ -707,8 +879,9 @@ class ConversionService:
             return None
 
         is_note = file_do.file_name.lower().endswith(".note")
+        is_pdf = is_pdf_filename(file_do.file_name)
         is_image = is_image_filename(file_do.file_name)
-        if not is_note and not is_image:
+        if not is_note and not is_image and not is_pdf:
             raise ValueError(
                 f"Unsupported file type for get_page_image: '{file_do.file_name}'."
             )
@@ -716,7 +889,14 @@ class ConversionService:
         if is_image and page_index != 0:
             return None
 
-        if is_note:
+        loaded: tuple[str, bytes] | None
+        if is_pdf:
+            loaded = await self._load_pdf_page_png(
+                user_id=user_id,
+                file_id=file_id,
+                page_index=page_index,
+            )
+        elif is_note:
             loaded = await self._load_note_page_png(
                 user_id=user_id,
                 file_id=file_id,

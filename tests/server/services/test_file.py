@@ -1559,9 +1559,10 @@ async def test_rename_item_to_same_name_is_noop(
         user, "same.note", "", md5, "same_name_blob"
     )
 
-    moved_events: list[Event] = []
+    moved_events: list[VfsItemMovedEvent] = []
 
     async def capture(event: Event) -> None:
+        assert isinstance(event, VfsItemMovedEvent)
         moved_events.append(event)
 
     event_bus.subscribe(VfsItemMovedEvent, capture)
@@ -1594,6 +1595,119 @@ async def test_rename_item_colliding_with_sibling_raises(
     assert first is not None
     with pytest.raises(FileAlreadyExists):
         await file_service.rename_item(user, first.id, "second.note")
+
+
+async def test_rename_pdf_mark_pair_is_atomic_and_publishes_both_moves(
+    file_service: FileService,
+    blob_storage: BlobStorage,
+    event_bus: LocalEventBus,
+    create_test_user: None,
+    test_users: list[str],
+) -> None:
+    """A paired PDF rename updates both VFS names together and emits both move events."""
+    user = test_users[0]
+    entities = []
+    for name, key, content in (
+        ("paper.pdf", "paper_pdf_blob", b"pdf"),
+        ("paper.pdf.mark", "paper_mark_blob", b"mark"),
+        ("taken.pdf.mark", "taken_mark_blob", b"orphan mark"),
+    ):
+        md5 = hashlib.md5(content).hexdigest()
+        await blob_storage.put(USER_DATA_BUCKET, key, content)
+        entities.append(await file_service.finish_upload(user, name, "", md5, key))
+    pdf, mark, _ = entities
+
+    moved_events: list[VfsItemMovedEvent] = []
+
+    async def capture(event: Event) -> None:
+        assert isinstance(event, VfsItemMovedEvent)
+        moved_events.append(event)
+
+    event_bus.subscribe(VfsItemMovedEvent, capture)
+
+    with pytest.raises(FileAlreadyExists):
+        await file_service.rename_pdf_mark_pair(user, pdf.id, mark.id, "taken.pdf")
+
+    unchanged_pdf = await file_service.get_file_info_by_id(user, pdf.id)
+    unchanged_mark = await file_service.get_file_info_by_id(user, mark.id)
+    assert unchanged_pdf is not None and unchanged_pdf.name == "paper.pdf"
+    assert unchanged_mark is not None and unchanged_mark.name == "paper.pdf.mark"
+
+    await file_service.rename_pdf_mark_pair(user, pdf.id, mark.id, "renamed.pdf")
+    await asyncio.sleep(0.05)
+
+    renamed_pdf = await file_service.get_file_info_by_id(user, pdf.id)
+    renamed_mark = await file_service.get_file_info_by_id(user, mark.id)
+    assert renamed_pdf is not None and renamed_pdf.name == "renamed.pdf"
+    assert renamed_mark is not None and renamed_mark.name == "renamed.pdf.mark"
+    assert [event.item_id for event in moved_events] == [pdf.id, mark.id]
+    assert [event.new_name for event in moved_events] == [
+        "renamed.pdf",
+        "renamed.pdf.mark",
+    ]
+
+
+async def test_move_pdf_mark_pair_keeps_names_matched_when_only_sidecar_collides(
+    file_service: FileService,
+    blob_storage: BlobStorage,
+    create_test_user: None,
+    test_users: list[str],
+) -> None:
+    """A sidecar-only destination collision autorenames both members consistently."""
+    user = test_users[0]
+    destination = await file_service.create_directory(user, "Destination")
+    for name, key, content, path in (
+        ("paper.pdf", "move_pdf_blob", b"pdf", ""),
+        ("paper.pdf.mark", "move_mark_blob", b"mark", ""),
+        (
+            "paper.pdf.mark",
+            "destination_orphan_mark_blob",
+            b"existing sidecar",
+            "Destination",
+        ),
+    ):
+        md5 = hashlib.md5(content).hexdigest()
+        await blob_storage.put(USER_DATA_BUCKET, key, content)
+        await file_service.finish_upload(user, name, path, md5, key)
+
+    pdf = await file_service.get_file_info(user, "paper.pdf")
+    mark = await file_service.get_file_info(user, "paper.pdf.mark")
+    assert pdf is not None and mark is not None
+
+    await file_service.move_pdf_mark_pair(user, pdf.id, mark.id, destination.id)
+
+    moved_pdf = await file_service.get_file_info(user, "Destination/paper (1).pdf")
+    moved_mark = await file_service.get_file_info(
+        user, "Destination/paper (1).pdf.mark"
+    )
+    assert moved_pdf is not None
+    assert moved_mark is not None
+
+
+async def test_delete_pdf_mark_pair_recycles_both_files_together(
+    file_service: FileService,
+    blob_storage: BlobStorage,
+    create_test_user: None,
+    test_users: list[str],
+) -> None:
+    """Deleting a paired PDF places both original files in the recycle bin."""
+    user = test_users[0]
+    entities = []
+    for name, key, content in (
+        ("delete.pdf", "delete_pdf_blob", b"pdf"),
+        ("delete.pdf.mark", "delete_mark_blob", b"mark"),
+    ):
+        md5 = hashlib.md5(content).hexdigest()
+        await blob_storage.put(USER_DATA_BUCKET, key, content)
+        entities.append(await file_service.finish_upload(user, name, "", md5, key))
+    pdf, mark = entities
+
+    await file_service.delete_pdf_mark_pair(user, pdf.id, mark.id)
+
+    assert await file_service.get_file_info(user, "delete.pdf") is None
+    assert await file_service.get_file_info(user, "delete.pdf.mark") is None
+    recycled = await file_service.list_recycle(user)
+    assert {item.name for item in recycled} == {"delete.pdf", "delete.pdf.mark"}
 
 
 async def test_get_path_info_resolves_nested_path(

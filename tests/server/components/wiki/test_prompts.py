@@ -291,6 +291,7 @@ def test_build_compile_prompt_assigns_short_handles_and_hides_raw_ids() -> None:
                 "file_id": 769734329608700452,
                 "page_id": "P20250826075655209501EC105Re539dD",
                 "page_index": 0,
+                "file_path": "Classes/Research/Daily.note",
                 "text_content": "Duplicate ref reuses page01.",
             }
         ],
@@ -313,6 +314,7 @@ def test_build_compile_prompt_assigns_short_handles_and_hides_raw_ids() -> None:
     assert "task-uuid-delta" not in built.prompt
     assert "task-uuid-9999" not in built.prompt
     assert '"source_id": "page01"' in built.prompt
+    assert '"file_path": "Classes/Research/Daily.note"' in built.prompt
     assert '"source_id": "task01"' in built.prompt
     assert '"source_id": "task02"' in built.prompt
 

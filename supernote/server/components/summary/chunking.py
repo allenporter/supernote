@@ -135,6 +135,7 @@ def compute_chunk_hash(
     *,
     model_id: str,
     custom_type: str,
+    source_path: str | None = None,
     prior_context: str | None = None,
 ) -> str:
     """Compute a deterministic cache fingerprint for one `PageChunk`."""
@@ -142,6 +143,7 @@ def compute_chunk_hash(
         "v": CHUNK_CACHE_VERSION,
         "model_id": model_id,
         "custom_type": custom_type,
+        "source_path": source_path or "",
         "prior_context": prior_context or "",
         "pages": [[p.page_index, p.page_id, p.formatted_text] for p in chunk.pages],
     }

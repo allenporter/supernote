@@ -1,6 +1,6 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { downloadFile, fetchDownloadUrl } from '../api/files.js';
-import { fetchNoteCover } from '../api/notes.js';
+import { downloadPdfMarkPdf, fetchNoteCover } from '../api/notes.js';
 import { isComponentRunning } from '../composables/useServerFeatures.js';
 import { showToast } from '../composables/useToast.js';
 import { formatShortDate, formatSize, getErrorMessage, resolveFileExt } from '../utils/format.js';
@@ -51,7 +51,11 @@ export default {
             if (downloading.value) return;
             downloading.value = true;
             try {
-                await downloadFile(props.file.id);
+                if (props.file.isPdfMarked) {
+                    await downloadPdfMarkPdf(props.file.id);
+                } else {
+                    await downloadFile(props.file.id);
+                }
             } catch (e) {
                 showToast(`Failed to download: ${getErrorMessage(e)}`);
             } finally {
@@ -73,11 +77,12 @@ export default {
                 return;
             }
             const ext = fileExt.value;
-            if (ext !== 'note' && !IMAGE_EXTENSIONS.has(ext)) {
+            const isPdf = ext === 'pdf';
+            if (ext !== 'note' && ext !== 'pdf' && !IMAGE_EXTENSIONS.has(ext)) {
                 coverUrl.value = null;
                 return;
             }
-            if (ext === 'note' && !isComponentRunning('conversion')) {
+            if ((ext === 'note' || isPdf) && !isComponentRunning('conversion')) {
                 coverUrl.value = null;
                 return;
             }
@@ -86,7 +91,7 @@ export default {
             const targetId = props.file.id;
             try {
                 const resolvedUrl =
-                    ext === 'note'
+                    ext === 'note' || isPdf
                         ? await fetchNoteCover(targetId)
                         : await fetchDownloadUrl(targetId);
                 if (seq === activeCoverSeq && String(props.file?.id) === String(targetId)) {
@@ -192,6 +197,7 @@ export default {
             <div class="min-w-0 flex-1">
                 <div class="flex items-center gap-2 min-w-0">
                     <h3 class="font-semibold text-slate-900 truncate text-xs sm:text-sm" :title="file.name">{{ file.name }}</h3>
+                    <span v-if="file.isPdfMarked" class="px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-100 text-[9px] font-semibold text-indigo-700 uppercase shrink-0">Annotated</span>
                     <span v-if="processingStatus && processingStatus !== 'COMPLETED' && processingStatus !== 'NONE'"
                         class="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-[10px] font-mono font-semibold text-amber-700 uppercase shrink-0">
                         {{ processingStatus }}
@@ -350,6 +356,7 @@ export default {
         <div class="p-3 bg-white flex justify-between items-start gap-2">
             <div class="min-w-0 flex-1">
                 <h3 class="font-semibold text-slate-900 line-clamp-2 break-words text-xs sm:text-[13px] leading-snug" :title="file.name">{{ file.name }}</h3>
+                <span v-if="file.isPdfMarked" class="inline-flex mt-1 px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-100 text-[9px] font-semibold text-indigo-700 uppercase">Annotated PDF</span>
                 <p class="text-[11px] font-mono text-stone-500 mt-1 truncate tabular-nums" :title="formattedDate || undefined">
                     <template v-if="formattedSize && compactDate">{{ formattedSize }}<span class="hidden sm:inline"> · {{ compactDate }}</span></template>
                     <template v-else-if="formattedSize">{{ formattedSize }}</template>

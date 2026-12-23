@@ -2,9 +2,12 @@ import { ref } from 'vue';
 import {
     createFolder,
     deleteItems,
+    deletePdfMarkPair as deletePdfMarkPairRequest,
     fetchFiles,
     moveItems,
+    movePdfMarkPair as movePdfMarkPairRequest,
     renameItem,
+    renamePdfMarkPair as renamePdfMarkPairRequest,
     uploadDocument,
     uploadFile,
 } from '../api/files.js';
@@ -125,6 +128,19 @@ export function useFileSystem() {
     }
 
     /**
+     * @param {string | number} pdfId
+     * @param {string | number} markFileId
+     */
+    async function deletePdfMarkPairItem(pdfId, markFileId) {
+        const sourceDirId = String(currentDirectoryId.value);
+        await runMutation(
+            () => deletePdfMarkPairRequest(pdfId, markFileId),
+            'Failed to delete annotated PDF',
+            [sourceDirId],
+        );
+    }
+
+    /**
      * @param {string[]} itemIds
      * @param {string} targetDirId
      */
@@ -134,6 +150,21 @@ export function useFileSystem() {
             sourceDirId,
             String(targetDirId),
         ]);
+    }
+
+    /**
+     * @param {string | number} pdfId
+     * @param {string | number} markFileId
+     * @param {string} targetDirId
+     */
+    async function movePdfMarkPairItem(pdfId, markFileId, targetDirId) {
+        const sourceDirId = String(currentDirectoryId.value);
+        const destinationDirId = String(targetDirId);
+        await runMutation(
+            () => movePdfMarkPairRequest(pdfId, markFileId, destinationDirId),
+            'Failed to move annotated PDF',
+            [sourceDirId, destinationDirId],
+        );
     }
 
     /**
@@ -163,6 +194,20 @@ export function useFileSystem() {
     }
 
     /**
+     * @param {string | number} pdfId
+     * @param {string | number} markFileId
+     * @param {string} newName
+     */
+    async function renamePdfMarkPairItem(pdfId, markFileId, newName) {
+        const sourceDirId = String(currentDirectoryId.value);
+        await runMutation(
+            () => renamePdfMarkPairRequest(pdfId, markFileId, newName),
+            'Failed to rename annotated PDF',
+            [sourceDirId],
+        );
+    }
+
+    /**
      * Publish Markdown or UTF-8 text as EPUB, PDF, `.note`, or raw file, refreshing the
      * active directory when the created item lands in it (or at root where `/INBOX` may be created).
      * @param {UploadDocumentRequest} options
@@ -189,9 +234,12 @@ export function useFileSystem() {
         loadDirectory,
         createNewFolder,
         deleteSelectedItems,
+        deletePdfMarkPairItem,
         moveSelectedItems,
+        movePdfMarkPairItem,
         uploadFiles,
         renameSelectedItem,
+        renamePdfMarkPairItem,
         publishDocument,
         resetFileSystem,
     };

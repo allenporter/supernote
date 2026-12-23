@@ -1,8 +1,21 @@
 # Handwriting OCR & Multimodal Workflows
 
-On-device handwriting recognition drains battery and often misses dense cursive, Bullet Journal symbols, tables, and hand-drawn diagrams. If you configure an optional Vision AI provider, Open Private Cloud runs a background pipeline that turns your synced `.note` notebooks and standalone images into searchable Markdown, rendered diagrams, summaries, and visual context for AI assistants.
+On-device handwriting recognition drains battery and often misses dense cursive, Bullet Journal symbols, tables, and hand-drawn diagrams. If you configure an optional Vision AI provider, Open Private Cloud runs a background pipeline that turns your synced `.note` notebooks, PDFs with Supernote annotation sidecars, and standalone images into searchable Markdown, rendered diagrams, summaries, and visual context for AI assistants.
 
 Nothing in this pipeline is required. Unchanged and blank pages are skipped automatically, and if you leave AI unconfigured, your server still syncs files and renders notebook pages with no AI overhead.
+
+## PDFs with Supernote annotations
+
+When a PDF and its same-folder `document.pdf.mark` sidecar are synced, the server composes each PDF page with its Supernote ink and highlight/underline annotations for the normal OCR, transcript, summary, embedding, and search pipeline. The pair is treated as one document end to end:
+
+- **Paired processing**: A changed PDF or mark sidecar refreshes the paired pages. Unpaired files are skipped—neither a lone PDF nor a lone `.pdf.mark` sidecar enters the pipeline on its own, so there are no orphan transcripts. OCR requires a configured vision model.
+- **Opt-in AI processing**: Because OCR and summarizing whole documents can be expensive, background AI processing of PDFs is off by default and independent from `.note` processing. Enable it with `enable_pdf_processing: true` under the `processor:` block (or via admin component settings); a server restart is required. Merged annotated-PDF viewing and first-page thumbnails in the file browser work either way.
+- **One entry in the Web UI**: Paired files appear as a single file card (badged **Annotated PDF**), and the viewer previews the merged PDF-with-annotations render. Rename, move, and delete act on both files at once so the pair never gets orphaned.
+- **Prompt routing**: Annotated pairs route through the built-in `pdf/` OCR and summary prompts (see [Customizing prompts by filename or stationery](#customizing-prompts-by-filename-or-stationery) and [Annotated PDF summaries](#annotated-pdf-summaries) below).
+
+To download a merged copy, call `POST /api/file/pdf/mark/to/pdf` with `{"id": <file_id>}`. The response contains a signed URL at `/api/oss/pdf-mark/{file_id}`. The original PDF remains the bottom layer in the export, preserving its selectable embedded text; Supernote annotations are rasterized above it. This export requires the matching `.pdf.mark` sidecar.
+
+Ink is composited as translucent multiply-style ink over the PDF, so gray strokes tint the document beneath them like a highlighter. Device white marker is the exception: it is tracked separately and painted back as opaque white, covering the underlying content just like it does on the device (the decoder marks white-stroke pixels at native resolution via `MarkPage.white_ink_mask`).
 
 <p align="center">
   <img src="../static-assets/web-notebook-viewer.png" alt="Handwritten Notebook Viewer side-by-side with AI Markdown OCR Transcript" width="840">
@@ -12,7 +25,7 @@ Nothing in this pipeline is required. Unchanged and blank pages are skipped auto
 
 When a `.note` file syncs, modified pages are transcribed into Markdown and shown side-by-side with your handwriting in the Web UI.
 
-The default OCR prompt preserves Bullet Journal Rapid Logging symbols (`•`, `X`, `>`, `<`, `o`, `-`, `*`), nested indentation, and `~~strikethroughs~~`. It also handles tables and hand-drawn diagrams: tabular notes become GitHub-Flavored Markdown tables, and flowcharts or architecture sketches are transcribed as interactive diagrams using Mermaid syntax (` ```mermaid ` blocks).
+The default OCR prompt preserves Bullet Journal Rapid Logging symbols (`•`, `X`, `>`, `<`, `o`, `-`, `*`), nested indentation, and `~~strikethroughs~~`. It marks clearly grey-highlighted, noticeably thicker, or underlined writing as `**important text**`; notebook summaries use these markers as signals to prioritize that content. It also handles tables and hand-drawn diagrams: tabular notes become GitHub-Flavored Markdown tables, and flowcharts or architecture sketches are transcribed as interactive diagrams using Mermaid syntax (` ```mermaid ` blocks).
 
 In the Web UI, those Mermaid blocks render directly as diagrams inside the transcript panel, with a toggle to view the raw source.
 
@@ -77,9 +90,11 @@ config/prompts/
 │   ├── common/                    # Always prepended to every OCR prompt
 │   ├── default/                   # Fallback when no filename or page-style folder matches
 │   ├── daily/prompt.md            # Matches Daily.note, daily_log.note, etc.
+│   ├── pdf/context.md             # Matches annotated PDF pairs (document.pdf + .pdf.mark)
 │   └── cornell/prompt.md          # Matches pages using Cornell stationery (style_cornell)
 ├── summary/
 │   ├── common/                    # Always prepended to every summary prompt
+│   ├── pdf/prompt.md              # Annotation-first summary format for annotated PDF pairs
 │   └── meeting_notes/prompt.md    # Custom summary format for meeting notebooks
 ├── title/
 │   └── default/prompt.md          # Custom single-line prompt for notebook headings
@@ -92,6 +107,8 @@ For each page, OCR prompts resolve in order: notebook filename stem (`Daily.note
 > [!NOTE]
 > When customizing `summary/` prompts, keep the structured JSON output format intact so the server can parse date ranges and page references. See the [Async Note Processing Pipeline](../architecture/note_processing_design.md) for the expected schema.
 
-## Picking a vision model
+## Annotated PDF summaries
+
+When a paired `document.pdf` + `document.pdf.mark` file is processed, both the OCR and summary stages route through the built-in `pdf/` prompt category: add `ocr/pdf/context.md` or `summary/pdf/prompt.md` in your prompts dir to override them. The built-in OCR context tells the vision model that each page mixes two authors—printed document text and the reader's handwritten annotations—so it transcribes printed text verbatim while keeping the reader's margin notes as separate lines and wrapping the reader's highlighter/underline/thick-pen emphasis in `**double asterisks**`. The built-in summary prompt then tells the summarizer that those `**markers**` signal what the reader considered important, that the reader's handwritten margin notes are the highest-signal content, and that the printed document text is context — so the summary stays centered on your annotations rather than restating the document. Notebooks named `PDF.note` will also pick up these prompts (filename routing is case-insensitive); use a custom prompts dir override if you want them treated as a journal instead.
 
 See [Choosing an AI Provider](./ai_providers.md) for the full OCR and search benchmarks, local Ollama/vLLM examples, and API data-retention policies. For full provider settings, see the [Configuration Reference](../reference/configuration.md); for agent setup, see the [MCP Guide](./mcp.md); and for internal queue details, see the [Async Note Processing Pipeline](../architecture/note_processing_design.md).

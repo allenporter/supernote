@@ -7,6 +7,7 @@ This document describes the architecture of the asynchronous, multi-stage `.note
 ## Core Principles
 
 - **Incremental & Page-Atomic**: The **Page** (identified by its stable `.note` `PAGEID`) is the unit of processing. Only modified or newly added pages trigger expensive operations (PNG rendering, LLM OCR, and vector embedding generation).
+- **Paired-Only PDF Processing**: When a PDF and its same-folder `.pdf.mark` annotation sidecar sync together (`document.pdf` + `document.pdf.mark`), `PageHashingModule` treats them as one document: page identities are synthetic and keyed by the pair's PDF/mark MD5 revision (`supernote.server.utils.pdf_mark`), `PngConversionModule` renders each PDF page composited with its Supernote ink overlay, and OCR/summary stages force the built-in `pdf` prompt category. An unpaired PDF or lone `.pdf.mark` sidecar never enters the pipeline, and a `NoteUpdatedEvent` for either file resolves to the paired PDF file ID.
 - **Blank Page Short-Circuiting**: `PageHashingModule` inspects each changed page's foreground layers (`has_drawables`). Blank pages (`has_drawables == False`) skip the OCR LLM call, vector embedding generation, and summary synthesis automatically.
 - **Hierarchical Knowledge**: Intelligence is captured at three levels:
   1. **Binary Structural Metadata** (`NoteMetadataDO` and `NotePageMetadataDO`) for native `.note` headers, `PAGESTYLE` templates, keywords (`PAGE_KEYWORDS`), titles (`PAGE_TITLES`), links (`PAGE_LINKS`), and ink presence.
@@ -167,6 +168,7 @@ Stores per-page change hashes, extracted OCR text, and vector embeddings:
 
 1. **`PageHashingModule` (`TaskType.PAGE_HASHING`, Global Pre-Module, `version="v2"`)**:
    - Parses `.note` metadata once via `supernote.notebook.parse_metadata` and inspects existing `NotePageMetadataDO` rows.
+   - **Annotated PDF pairing**: for `.pdf` files, resolves the same-folder `.pdf.mark` sidecar via `supernote.server.utils.pdf_mark.get_pdf_mark_files` and derives synthetic page identities with `pdf_mark_page_identities` (keyed by the pair's PDF/mark MD5 revision); unpaired PDFs are skipped. `NoteUpdatedEvent` handling resolves `.pdf.mark` events to their paired PDF's `file_id` before enqueueing, so a pair is always processed as one document.
    - For pages whose `content_hash` matches the existing `NotePageMetadataDO` row, reuses the cached `(has_ink, has_drawables)` flags without re-decoding binary layer streams. For new or modified pages, calls `supernote.notebook.load(stream, metadata=metadata, policy="loose", page_number=i)` in a worker thread to compute `page_has_ink` and `page_has_drawables`.
    - Upserts `NoteMetadataDO` (`f_note_metadata`) and `NotePageMetadataDO` (`f_note_page_metadata`, including `page_style`, `keywords_json`, `titles_json`, `links_json`).
    - Compares each page's `PAGEID` and `content_hash` against `NotePageContentDO`:
@@ -181,7 +183,8 @@ Stores per-page change hashes, extracted OCR text, and vector embeddings:
    - Checks `NotePageMetadataDO.has_drawables` first: if `has_drawables is False` (blank page), `run_if_needed()` does not require a cached PNG, and `process()` immediately sets `NotePageContentDO.text_content = ""` without invoking the OCR LLM (emitting `NotePageTranscribedEvent` with `previous_text` when clearing a previously transcribed page).
    - For non-blank pages, verifies that `ocr_model` is configured and the page PNG exists in `CACHE_BUCKET`.
    - Loads `NotePageMetadataDO` (`page_style` and `keyword_texts`) into `supernote.server.utils.note_content.PageMetadata` and formats the prompt via `supernote.server.ai.prompts.format_ocr_prompt`:
-     - **Prompt Routing Precedence**: Resolves custom prompts in `prompts_dir` (`supernote.server.utils.prompt_loader.PromptLoader`) by checking `file_name_basis` (lowercase notebook stem, e.g. `Daily.note` -> `daily`) -> `page_style_basis` (`normalize_page_style_type`, e.g. `user_Daily` -> `daily`, `style_h_8mm_ruled_line_a5x2` -> `8mm_ruled_line`) -> `default`.
+     - **Prompt Routing Precedence**: Resolves custom prompts in `prompts_dir` (`supernote.server.utils.prompt_loader.PromptLoader`) by checking `file_name_basis` (lowercase notebook stem, e.g. `Daily.note` -> `daily`) -> `page_style_basis` (`normalize_page_style_type`, e.g. `user_Daily` -> `daily`, `style_h_8mm_ruled_line_a5x2` -> `8mm_ruled_line`) -> `default`. Annotated PDF pairs override filename/page-style routing and always select the `pdf` prompt category (`format_ocr_prompt(force_type="pdf")`), falling back to `common` + `default` when absent.
+     - **Notebook Path Context**: Includes the notebook's full VFS path (as quoted, untrusted organizational context) in the page metadata header so the model can disambiguate handwritten names or terms.
      - **Page Keywords Injection**: Injects `Page Keywords: <kw1>, <kw2>` into the page metadata header block when native `.note` keywords exist on the page.
    - Calls `ocr_model.extract_text(png_data, prompt)`, stores the Markdown transcript in `NotePageContentDO.text_content`, and emits `NotePageTranscribedEvent` with `previous_text`.
 4. **`EmbeddingModule` (`TaskType.EMBEDDING_GENERATION`, Page Module)**:
@@ -190,6 +193,7 @@ Stores per-page change hashes, extracted OCR text, and vector embeddings:
 5. **`SummaryModule` (`TaskType.SUMMARY_GENERATION`, Global Post-Module)**:
    - Verifies that `summary_model` is configured and every page in `NotePageContentDO` for `file_id` has completed OCR (`text_content is not None`).
    - Filters out blank pages (`not p.is_blank`), formats each non-blank page in memory with `format_page_metadata` (including `Page Keywords:`), and upserts the segmented AI synthesis `SummaryDO` under the shared `"AI Summaries"` category (skipping the LLM call if all pages in the notebook are blank, and preserving manual Partner App category reassignments).
+   - **Prompt type & path-aware caching**: the prompt category follows the filename stem (lowercased), with annotated PDF pairs forced to the `pdf` category. The full source VFS path is injected into the summary prompt and included in the incremental chunk cache fingerprint, so moving or renaming a notebook correctly invalidates cached chunks when folder context changes.
 
 ---
 

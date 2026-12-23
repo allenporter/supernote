@@ -10,11 +10,14 @@ See `supernote.guides.note_processing_design`.
 """
 
 import asyncio
+import hashlib
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import partial
+from pathlib import Path
 
+from pypdf import PdfReader
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import undefer
@@ -34,6 +37,12 @@ from supernote.server.services.file import FileService
 from supernote.server.utils.hashing import get_md5_hash
 from supernote.server.utils.image import STANDALONE_IMAGE_PAGE_ID, is_image_filename
 from supernote.server.utils.paths import get_page_png_path, is_valid_page_id
+from supernote.server.utils.pdf_mark import (
+    _validate_pdf_reader,
+    get_pdf_mark_files,
+    is_pdf_filename,
+    pdf_mark_page_identities,
+)
 
 from .base import ProcessorModule, TaskScope
 
@@ -54,6 +63,26 @@ class _PageDiffCounts:
     moved_pages: tuple[str, ...] = ()
     deleted_pages: tuple[str, ...] = ()
     deleted_page_texts: tuple[tuple[str, str], ...] = ()
+
+
+def pdf_plain_page_identities(
+    pdf_path: str | Path,
+    *,
+    pdf_md5: str,
+) -> list[tuple[str, str]]:
+    """Return stable synthetic page IDs for a plain (unpaired) PDF revision."""
+    reader = PdfReader(pdf_path, strict=False)
+    _validate_pdf_reader(reader)
+    return [
+        (
+            f"pdf{page_index + 1}",
+            hashlib.md5(
+                pdf_md5.encode() + b":" + str(page_index).encode(),
+                usedforsecurity=False,
+            ).hexdigest(),
+        )
+        for page_index in range(len(reader.pages))
+    ]
 
 
 def _extract_page_identities(path: str) -> list[tuple[str, str]]:
@@ -197,10 +226,39 @@ class PageHashingModule(ProcessorModule):
             raise FileNotFoundError(f"File {abs_path} does not exist on disk")
 
         loop = asyncio.get_running_loop()
-        page_identities = await loop.run_in_executor(
-            None,
-            partial(_extract_page_identities, str(abs_path)),
-        )
+        if is_pdf_filename(file_name):
+            pair = await get_pdf_mark_files(
+                session_manager,
+                self.file_service.blob_storage,
+                file_id=file_id,
+                user_id=user_id,
+            )
+            if pair is None:
+                # Plain (unpaired) PDFs still need page identities so first-page
+                # thumbnails and page previews work without a `.pdf.mark` sidecar.
+                page_identities = await loop.run_in_executor(
+                    None,
+                    partial(
+                        pdf_plain_page_identities,
+                        str(abs_path),
+                        pdf_md5=file_md5 or storage_key,
+                    ),
+                )
+            else:
+                page_identities = await loop.run_in_executor(
+                    None,
+                    partial(
+                        pdf_mark_page_identities,
+                        pair.pdf_path,
+                        pdf_md5=pair.pdf_md5,
+                        mark_md5=pair.mark_md5,
+                    ),
+                )
+        else:
+            page_identities = await loop.run_in_executor(
+                None,
+                partial(_extract_page_identities, str(abs_path)),
+            )
 
         async with session_manager.session() as session:
             content_diff = await self._sync_page_content_hashes(

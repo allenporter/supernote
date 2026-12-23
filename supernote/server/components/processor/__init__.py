@@ -106,6 +106,7 @@ class ProcessorComponent:
             session_manager=core.session_manager,
             file_service=core.file_service,
             coordination_service=core.coordination,
+            enable_pdf_processing=cfg.enable_pdf_processing,
             enable_image_processing=cfg.enable_image_processing,
             image_include_patterns=cfg.image_include_patterns,
             image_exclude_patterns=cfg.image_exclude_patterns,

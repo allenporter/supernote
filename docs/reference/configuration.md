@@ -74,6 +74,9 @@ ai:
     provider: gemini
     model: gemini-embedding-2  # see evals/search/RESULTS.md
     max_concurrency: 5
+
+processor:
+  enable_pdf_processing: true  # Also OCR/summarize paired PDFs (off by default)
 ```
 
 ### Example 3: Local AI & Named OpenAI-Compatible Providers (`ollama` + `llamacpp`)
@@ -190,6 +193,7 @@ webhooks:
 | `mcp_base_url` *(`mcp.base_url`)* | `SUPERNOTE_MCP_BASE_URL` | `str \| None` | `None` *(falls back to `http://<host>:<mcp_port>`)* | Publicly reachable base URL of the MCP server (port `8081`). Used in RFC 9728 Protected Resource metadata (`/.well-known/oauth-protected-resource`). |
 | `storage_dir` | `SUPERNOTE_STORAGE_DIR` | `str` | `"storage"` *(`"/data"` in Docker)* | Root directory for SQLite (`system/supernote.db`), trace logs, user file blobs (`supernote-user-data/`), and PNG/PDF cache (`supernote-cache/`). |
 | `default_user_quota` | `SUPERNOTE_DEFAULT_USER_QUOTA` | `int` | `0` | Default per-user storage quota in bytes (`0` = uncapped per-user quota, bounded by storage volume free space). Individual users can override this via `UserDO.total_capacity` (`supernote admin user set-quota`). |
+| `enable_pdf_processing` *(`processor.enable_pdf_processing`)* | — *(YAML / DB)* | `bool` | `false` | Enables background OCR, embedding, and summary generation for paired `.pdf` files (PDFs with a same-directory `.pdf.mark` annotation sidecar). `.note` processing is unaffected. On-demand annotated-PDF rendering and first-page thumbnails always stay available regardless of this setting. Changing this requires a server restart to take effect. |
 | `enable_image_processing` *(`processor.enable_image_processing`)* | — *(YAML / DB)* | `bool` | `true` | Enables background OCR and indexing for standalone raster images (`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.bmp`). |
 | `image_include_patterns` *(`processor.image_include_patterns`)* | — *(YAML / DB)* | `list[str]` | `[]` | Optional VFS path globs restricting standalone image indexing (empty allows all paths not excluded). |
 | `image_exclude_patterns` *(`processor.image_exclude_patterns`)* | — *(YAML / DB)* | `list[str]` | `["MyStyle/**", "EXPORT/**"]` | VFS path globs excluded from standalone image indexing. |
