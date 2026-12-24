@@ -19,7 +19,7 @@ mcp==2.4.0
 # Server & MCP v2.0.0 dependencies
 pyyaml==6.0.5
 PyJWT==2.15.1
-httpx2==2.18.1
+httpx2==2.18.2
 
 # Developer dependencies
 hypothesis==6.170.29
