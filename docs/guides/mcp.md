@@ -76,6 +76,15 @@ If you prefer a static API key in `claude_desktop_config.json`, use `mcp-remote`
 
 See the [Configuration Reference](../reference/configuration.md) for `mcp_port`, `mcp_base_url`, `base_url`, and reverse-proxy headers.
 
+## Notebook prompts
+
+In a client that supports MCP prompts, choose one of these workflows. The server returns instructions for your assistant. It does not read your notes or call a model when you request the prompt. Review the tool calls in your client before sharing notebook content with a model.
+
+- `summarize_meeting_notes(file_id)` — Provide the numeric `fileId` of a notebook. The assistant reads its transcript and groups participants, decisions, action items and open questions, with page references.
+- `synthesize_recent_notes(days=7)` — Give a positive number of days, or omit it for the past week. The assistant selects notebooks by their last modification time and summarizes progress, risks and next steps across them. An older page can appear in a recently edited notebook.
+
+Both prompts require `get_notebook_transcript`. The digest also requires `list_notebooks`. A prompt appears only when its tools are enabled.
+
 ## Available MCP tools
 
 All tools scope queries strictly to the authenticated user's account.

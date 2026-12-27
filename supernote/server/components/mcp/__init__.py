@@ -21,6 +21,7 @@ from supernote.server.components.mcp.metrics import (
     init_mcp_metrics,
     track_mcp_tool_call,
 )
+from supernote.server.components.mcp.prompts import register_prompts
 from supernote.server.core import ServerCore
 from supernote.server.events import bind_event_actor
 
@@ -128,7 +129,7 @@ class McpRegistrar:
         return tuple(self._tools)
 
     def apply_to_server(self, mcp: MCPServer) -> None:
-        """Idempotently initialize metrics and mount registered tools onto ``mcp``."""
+        """Mount registered tools and the prompts they enable once."""
         pending = [
             (tool_name, handler)
             for tool_name, handler in self._tools.items()
@@ -140,6 +141,7 @@ class McpRegistrar:
         for tool_name, handler in pending:
             mcp.tool(name=tool_name)(handler)
             self._applied.add(tool_name)
+        register_prompts(mcp, self._applied, {name for name, _ in pending})
 
 
 class McpComponent:
