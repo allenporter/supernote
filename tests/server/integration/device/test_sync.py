@@ -188,6 +188,84 @@ async def test_sync_lock(
     assert SYNC_LOCK_TIMEOUT == 300
 
 
+async def test_sync_lock_concurrent_start_grants_single_lock(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    coordination_service: CoordinationService,
+    user_service: UserService,
+) -> None:
+    """Verify concurrent synchronous/start calls from two devices grant only one lock."""
+    user_id = await user_service.get_user_id("test@example.com")
+    lock_key = f"{SYNC_LOCK_KEY_PREFIX}{user_id}"
+
+    resp_a, resp_b = await asyncio.gather(
+        client.post(
+            "/api/file/2/files/synchronous/start",
+            json={"equipmentNo": "SN_A"},
+            headers=auth_headers,
+        ),
+        client.post(
+            "/api/file/2/files/synchronous/start",
+            json={"equipmentNo": "SN_B"},
+            headers=auth_headers,
+        ),
+    )
+    assert sorted([resp_a.status, resp_b.status]) == [200, 409]
+    winner = "SN_A" if resp_a.status == 200 else "SN_B"
+    assert await coordination_service.get_value(lock_key) == winner
+
+
+async def test_sync_lock_non_owner_end_preserves_lock_and_same_owner_reenters(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    coordination_service: CoordinationService,
+    user_service: UserService,
+) -> None:
+    """Verify non-owner sync_end does not release a lock and same-owner start re-enters."""
+    user_id = await user_service.get_user_id("test@example.com")
+    lock_key = f"{SYNC_LOCK_KEY_PREFIX}{user_id}"
+
+    resp = await client.post(
+        "/api/file/2/files/synchronous/start",
+        json={"equipmentNo": "SN_A"},
+        headers=auth_headers,
+    )
+    assert resp.status == 200
+
+    # Non-owner end must not release SN_A's lock
+    resp_end_other = await client.post(
+        "/api/file/2/files/synchronous/end",
+        json={"equipmentNo": "SN_B", "flag": "N"},
+        headers=auth_headers,
+    )
+    assert resp_end_other.status == 200
+    assert await coordination_service.get_value(lock_key) == "SN_A"
+
+    # Same-owner re-entry succeeds while other device still conflicts
+    resp_reenter = await client.post(
+        "/api/file/2/files/synchronous/start",
+        json={"equipmentNo": "SN_A"},
+        headers=auth_headers,
+    )
+    assert resp_reenter.status == 200
+
+    resp_conflict = await client.post(
+        "/api/file/2/files/synchronous/start",
+        json={"equipmentNo": "SN_B"},
+        headers=auth_headers,
+    )
+    assert resp_conflict.status == 409
+
+    # Owner end releases lock
+    resp_end_owner = await client.post(
+        "/api/file/2/files/synchronous/end",
+        json={"equipmentNo": "SN_A", "flag": "N"},
+        headers=auth_headers,
+    )
+    assert resp_end_owner.status == 200
+    assert await coordination_service.get_value(lock_key) is None
+
+
 async def test_sync_end_opportunistic_recycle_cleanup(
     client: TestClient,
     device_client: DeviceClient,

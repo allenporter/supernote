@@ -55,6 +55,14 @@ class CoordinationService(ABC):
     async def increment(self, key: str, amount: int = 1, ttl: int | None = None) -> int:
         """Atomically increment a value. Returns new value."""
 
+    @abstractmethod
+    async def acquire_lock(self, key: str, owner: str, ttl: int) -> bool:
+        """Atomically acquire or renew a lock if unowned, expired, or held by owner."""
+
+    @abstractmethod
+    async def release_lock(self, key: str, owner: str) -> bool:
+        """Atomically release a lock only if currently held by owner."""
+
 
 class SqliteCoordinationService(CoordinationService):
     """SQLite-backed implementation for distributed locks and key-value state."""
@@ -64,71 +72,42 @@ class SqliteCoordinationService(CoordinationService):
 
     async def set_value(self, key: str, value: str, ttl: int | None = None) -> None:
         """Set a key-value pair with optional TTL."""
+        now = time.time()
+        expiry = now + (ttl if ttl else DEFAULT_TTL)
         async with self._session_manager.session() as session:
-            now = time.time()
-            expiry = now + (ttl if ttl else DEFAULT_TTL)
-
-            await session.execute(delete(KeyValueDO).where(KeyValueDO.expiry < now))
-
-            # Upsert
-            stmt = select(KeyValueDO).where(KeyValueDO.key == key)
-            result = await session.execute(stmt)
-            existing = result.scalar_one_or_none()
-
-            if existing:
-                existing.value = value
-                existing.expiry = expiry
-            else:
-                new_kv = KeyValueDO(key=key, value=value, expiry=expiry)
-                session.add(new_kv)
-
+            sql = text("""
+                INSERT INTO key_values (key, value, expiry)
+                VALUES (:key, :value, :expiry)
+                ON CONFLICT(key) DO UPDATE SET
+                    value = excluded.value,
+                    expiry = excluded.expiry
+            """)
+            await session.execute(sql, {"key": key, "value": value, "expiry": expiry})
             await session.commit()
 
     async def get_value(self, key: str) -> str | None:
         """Get a value by key."""
+        now = time.time()
         async with self._session_manager.session() as session:
-            stmt = select(KeyValueDO).where(KeyValueDO.key == key)
+            stmt = select(KeyValueDO.value).where(
+                KeyValueDO.key == key,
+                KeyValueDO.expiry >= now,
+            )
             result = await session.execute(stmt)
-            kv = result.scalar_one_or_none()
-
-            if not kv:
-                return None
-
-            if time.time() > kv.expiry:
-                # Lazy delete
-                await session.execute(delete(KeyValueDO).where(KeyValueDO.key == key))
-                await session.commit()
-                return None
-
-            return kv.value
+            return result.scalar_one_or_none()
 
     async def get_values_by_prefix(self, prefix: str) -> dict[str, str]:
         """Get all non-expired key-value pairs starting with the given prefix."""
         if not prefix:
             return {}
+        now = time.time()
         async with self._session_manager.session() as session:
-            stmt = select(KeyValueDO.key, KeyValueDO.value, KeyValueDO.expiry).where(
-                KeyValueDO.key.startswith(prefix, autoescape=True)
+            stmt = select(KeyValueDO.key, KeyValueDO.value).where(
+                KeyValueDO.key.startswith(prefix, autoescape=True),
+                KeyValueDO.expiry >= now,
             )
             result = await session.execute(stmt)
-            rows = result.all()
-
-            now = time.time()
-            active: dict[str, str] = {}
-            expired_keys: list[str] = []
-            for key, value, expiry in rows:
-                if now > expiry:
-                    expired_keys.append(key)
-                else:
-                    active[key] = value
-
-            if expired_keys:
-                await session.execute(
-                    delete(KeyValueDO).where(KeyValueDO.key.in_(expired_keys))
-                )
-                await session.commit()
-
-            return active
+            return {key: value for key, value in result.all()}
 
     async def delete_value(self, key: str) -> None:
         """Delete a key."""
@@ -171,34 +150,28 @@ class SqliteCoordinationService(CoordinationService):
     async def increment(self, key: str, amount: int = 1, ttl: int | None = None) -> int:
         """Atomically increment a value. Returns the new value.
 
-        If key does not exist, it is created with value `amount`.
-        If key exists, its value is incremented.
-        TTL is effective only if a new key is created.
+        If key does not exist or is expired, it is set to `amount` with a fresh TTL.
+        If key exists and is active, its value is incremented without extending TTL.
         """
+        now = time.time()
+        expiry = now + (ttl if ttl else DEFAULT_TTL)
         async with self._session_manager.session() as session:
-            now = time.time()
-            expiry = now + (ttl if ttl else DEFAULT_TTL)
-
-            # 1. Cleanup expired key if any (enforce fresh start if expired)
-            stmt_del_expired = (
-                delete(KeyValueDO)
-                .where(KeyValueDO.key == key)
-                .where(KeyValueDO.expiry < now)
-            )
-            await session.execute(stmt_del_expired)
-
-            # 2. Upsert with RETURNING
-            # DB stores value as String. We cast to int for math, then back to string.
-            # On Conflict (key exists), we update value. We DO NOT update expiry (Redis behavior).
-
+            # DB stores value as String. Cast to integer for math, then back to text.
+            # On conflict, reset value and expiry if expired; otherwise preserve fixed-window TTL.
             sql = text("""
                 INSERT INTO key_values (key, value, expiry)
                 VALUES (:key, :initial_val, :expiry)
                 ON CONFLICT(key) DO UPDATE SET
-                    value = CAST(CAST(value AS INTEGER) + :amount AS TEXT)
+                    value = CASE
+                        WHEN key_values.expiry < :now THEN :initial_val
+                        ELSE CAST(CAST(value AS INTEGER) + :amount AS TEXT)
+                    END,
+                    expiry = CASE
+                        WHEN key_values.expiry < :now THEN :expiry
+                        ELSE key_values.expiry
+                    END
                 RETURNING value
             """)
-
             result = await session.execute(
                 sql,
                 {
@@ -206,6 +179,7 @@ class SqliteCoordinationService(CoordinationService):
                     "initial_val": str(amount),
                     "expiry": expiry,
                     "amount": amount,
+                    "now": now,
                 },
             )
             row = result.first()
@@ -214,3 +188,38 @@ class SqliteCoordinationService(CoordinationService):
             if row:
                 return int(row[0])
             return amount  # Should not happen with RETURNING
+
+    async def acquire_lock(self, key: str, owner: str, ttl: int) -> bool:
+        """Atomically acquire or renew a lock if unowned, expired, or held by owner."""
+        now = time.time()
+        expiry = now + ttl
+        async with self._session_manager.session() as session:
+            sql = text("""
+                INSERT INTO key_values (key, value, expiry)
+                VALUES (:key, :owner, :expiry)
+                ON CONFLICT(key) DO UPDATE SET
+                    value = excluded.value,
+                    expiry = excluded.expiry
+                WHERE key_values.expiry < :now OR key_values.value = :owner
+                RETURNING value
+            """)
+            result = await session.execute(
+                sql,
+                {"key": key, "owner": owner, "expiry": expiry, "now": now},
+            )
+            row = result.first()
+            await session.commit()
+            return row is not None
+
+    async def release_lock(self, key: str, owner: str) -> bool:
+        """Atomically release a lock only if currently held by owner."""
+        async with self._session_manager.session() as session:
+            sql = text("""
+                DELETE FROM key_values
+                WHERE key = :key AND value = :owner
+                RETURNING key
+            """)
+            result = await session.execute(sql, {"key": key, "owner": owner})
+            row = result.first()
+            await session.commit()
+            return row is not None

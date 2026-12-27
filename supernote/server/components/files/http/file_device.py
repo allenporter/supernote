@@ -123,9 +123,12 @@ async def handle_sync_start(request: web.Request) -> web.Response:
         syn_type = (await coordination_service.get_value(sync_init_key)) == "1"
 
     lock_key = _sync_lock_key(user_id)
-    owner_eq = await coordination_service.get_value(lock_key)
-    if owner_eq and owner_eq != equipment_no:
-        logger.info(f"Sync conflict: user {user_email} already syncing from {owner_eq}")
+    if not await coordination_service.acquire_lock(
+        lock_key, equipment_no, ttl=SYNC_LOCK_TIMEOUT
+    ):
+        logger.info(
+            "Sync conflict: user %s already syncing on another device", user_email
+        )
         return web.json_response(
             create_error_response(
                 error_msg="Another device is synchronizing",
@@ -133,8 +136,6 @@ async def handle_sync_start(request: web.Request) -> web.Response:
             ).to_dict(),
             status=409,
         )
-
-    await coordination_service.set_value(lock_key, equipment_no, ttl=SYNC_LOCK_TIMEOUT)
 
     return web.json_response(
         SynchronousStartLocalVO(
@@ -156,9 +157,7 @@ async def handle_sync_end(request: web.Request) -> web.Response:
 
     # Release lock if held by this equipment
     lock_key = _sync_lock_key(user_id)
-    owner_eq = await coordination_service.get_value(lock_key)
-    if owner_eq == (req_data.equipment_no or ""):
-        await coordination_service.delete_value(lock_key)
+    await coordination_service.release_lock(lock_key, req_data.equipment_no or "")
 
     if req_data.flag != SYNC_FAILED_FLAG:
         await coordination_service.set_value(
