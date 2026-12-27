@@ -259,23 +259,26 @@ class OcrModule(ProcessorModule):
             user_id = file_do.user_id
             file_name = file_do.file_name
             saved_page_index = int(content.page_index)
-            key = self.get_task_key(page_index, page_id)
-            task = await get_task(
-                session_manager,
-                user_id,
-                file_id,
-                self.task_type,
-                key,
-                entity_type=self.entity_type,
-            )
+            if "prior_status" in kwargs:
+                prior_status = kwargs["prior_status"]
+            else:
+                key = self.get_task_key(page_index, page_id)
+                task = await get_task(
+                    session_manager,
+                    user_id,
+                    file_id,
+                    self.task_type,
+                    key,
+                    entity_type=self.entity_type,
+                )
+                prior_status = task.status if task is not None else None
             # Fast path when a page is already completed and transcribed (e.g.
             # version upgrade backfill or footer-only title edit): skip fetching
             # the cached page PNG and avoid a redundant full-page LLM call; only
             # OCR any missing title crops. Explicit reprocessing clears the task
-            # row so `task` is None and full-page OCR still runs.
+            # row so `prior_status` is None and full-page OCR still runs.
             title_only = (
-                task is not None
-                and task.status == ProcessingStatus.COMPLETED
+                prior_status == ProcessingStatus.COMPLETED
                 and content.text_content is not None
             )
             page_meta = (
