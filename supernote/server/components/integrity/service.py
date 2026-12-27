@@ -325,7 +325,7 @@ class IntegrityService:
             report.scanned += 1
             detail = (
                 f"NotePageContent {page.id} (page_id={page.page_id}) "
-                f"references missing or inactive file_id={page.file_id}"
+                f"references missing or non-file file_id={page.file_id}"
             )
             logger.error(f"Integrity Fail: {detail}")
             report.issues.append(
@@ -341,7 +341,7 @@ class IntegrityService:
             report.scanned += 1
             detail = (
                 f"SystemTask {task.id} ({task.task_type}, {task.key}) "
-                f"references missing or inactive file_id={task.entity_id}"
+                f"references missing or non-file file_id={task.entity_id}"
             )
             logger.error(f"Integrity Fail: {detail}")
             report.issues.append(
@@ -918,14 +918,13 @@ class IntegrityService:
     async def _query_orphan_page_contents(
         self, session: AsyncSession
     ) -> list[NotePageContentDO]:
-        """Query NotePageContentDO rows whose file_id does not reference an active non-folder UserFileDO."""
+        """Query NotePageContentDO rows whose file_id does not reference an existing non-folder UserFileDO."""
         stmt = (
             select(NotePageContentDO)
             .outerjoin(
                 UserFileDO,
                 and_(
                     UserFileDO.id == NotePageContentDO.file_id,
-                    UserFileDO.is_active == "Y",
                     UserFileDO.is_folder == "N",
                 ),
             )
@@ -937,7 +936,7 @@ class IntegrityService:
     async def _query_orphan_system_tasks(
         self, session: AsyncSession
     ) -> list[SystemTaskDO]:
-        """Query file-scoped SystemTaskDO rows whose entity_id does not reference an active non-folder UserFileDO."""
+        """Query file-scoped SystemTaskDO rows whose entity_id does not reference an existing non-folder UserFileDO."""
         stmt = (
             select(SystemTaskDO)
             .outerjoin(
@@ -945,7 +944,6 @@ class IntegrityService:
                 and_(
                     UserFileDO.id == SystemTaskDO.entity_id,
                     UserFileDO.user_id == SystemTaskDO.user_id,
-                    UserFileDO.is_active == "Y",
                     UserFileDO.is_folder == "N",
                 ),
             )
@@ -974,14 +972,13 @@ class IntegrityService:
         return file_keys | summary_keys
 
     async def _query_referenced_cache_keys(self, session: AsyncSession) -> set[str]:
-        """Return logical CACHE_BUCKET keys (and summary render prefixes) referenced by active rows."""
+        """Return logical CACHE_BUCKET keys (and summary render prefixes) referenced by DB rows."""
         referenced: set[str] = set()
 
         page_stmt = select(NotePageContentDO.file_id, NotePageContentDO.page_id).join(
             UserFileDO,
             and_(
                 UserFileDO.id == NotePageContentDO.file_id,
-                UserFileDO.is_active == "Y",
                 UserFileDO.is_folder == "N",
             ),
         )
@@ -996,7 +993,6 @@ class IntegrityService:
                 and_(
                     UserFileDO.id == SystemTaskDO.entity_id,
                     UserFileDO.user_id == SystemTaskDO.user_id,
-                    UserFileDO.is_active == "Y",
                     UserFileDO.is_folder == "N",
                 ),
             )
@@ -1015,7 +1011,7 @@ class IntegrityService:
             and_(
                 UserFileDO.id == NoteTitleDO.file_id,
                 UserFileDO.user_id == NoteTitleDO.user_id,
-                UserFileDO.is_active == "Y",
+                UserFileDO.is_folder == "N",
             ),
         )
         for fid, bitmap_md5 in (await session.execute(title_stmt)).all():
@@ -1023,7 +1019,6 @@ class IntegrityService:
                 referenced.add(get_title_png_path(fid, bitmap_md5))
 
         conv_stmt = select(UserFileDO.user_id, UserFileDO.id, UserFileDO.md5).where(
-            UserFileDO.is_active == "Y",
             UserFileDO.is_folder == "N",
             UserFileDO.md5.is_not(None),
         )
