@@ -10,7 +10,7 @@ from datetime import datetime
 from typing import Any
 
 from supernote.client import Supernote
-from supernote.client.auth import ConstantAuth, FileCacheAuth
+from supernote.client.auth import DEFAULT_CACHE_PATH, ConstantAuth, FileCacheAuth
 from supernote.client.exceptions import SmsVerificationRequired, SupernoteException
 
 from .session import create_session, run_cloud, setup_logging
@@ -73,7 +73,7 @@ async def async_cloud_login(
             )
             print()
 
-            cache_path = os.path.expanduser("~/.cache/supernote.pkl")
+            cache_path = os.path.expanduser(DEFAULT_CACHE_PATH)
             print(f"Saving credentials to {cache_path}...")
             auth = FileCacheAuth(cache_path)
             auth.save_credentials(access_token, url)

@@ -233,13 +233,13 @@ All `supernote cloud` commands resolve credentials and the target server URL in 
 
 1. **CLI Flags (`--url` and `--api-key`)**: Pass `--url <URL>` and/or `--api-key <sn_...>` either right after `supernote cloud` or after any subcommand (e.g., `supernote cloud ls --url http://127.0.0.1:8080 --api-key sn_...`).
 2. **Environment Variables (`SUPERNOTE_URL` and `SUPERNOTE_API_KEY`)**: Ideal for CI, headless scripts, and AI agents without writing files to disk.
-3. **Cached Session (`~/.cache/supernote.pkl`)**: Created by `supernote cloud login` via `supernote.client.auth.FileCacheAuth`. Subsequent `supernote cloud ...` and `supernote admin ...` commands automatically use the cached token and server URL when no override is set.
+3. **Cached Session (`~/.cache/supernote.json`)**: Created by `supernote cloud login` via `supernote.client.auth.FileCacheAuth`. Subsequent `supernote cloud ...` and `supernote admin ...` commands automatically use the cached token and server URL when no override is set.
 
 ---
 
 ### `supernote cloud login`
 
-Authenticate with an Open Private Cloud for Supernote server using the challenge-response SHA-256/MD5 handshake, save credentials to `~/.cache/supernote.pkl`, and run sanity checks (`query_user` and `list_folder("/")`). If the server requires SMS verification, the CLI interactively prompts for the verification code.
+Authenticate with an Open Private Cloud for Supernote server using the challenge-response SHA-256/MD5 handshake, save credentials to `~/.cache/supernote.json`, and run sanity checks (`query_user` and `list_folder("/")`). If the server requires SMS verification, the CLI interactively prompts for the verification code.
 
 ```bash
 supernote cloud login <email> --url <URL> [--password PASSWORD] [-v]
@@ -547,7 +547,7 @@ supernote cloud seed \
 
 ## Admin Commands
 
-Implemented in `supernote.cli.admin` using `supernote.client.admin.AdminClient`. Admin commands use the cached credentials in `~/.cache/supernote.pkl` (or `SUPERNOTE_URL` / `SUPERNOTE_API_KEY`). You can pass `--url <URL>` at any position—after `supernote admin`, after the command group (`user`, `queue`), or after the leaf subcommand. Note that the first user registered on a fresh server is automatically granted admin privileges.
+Implemented in `supernote.cli.admin` using `supernote.client.admin.AdminClient`. Admin commands use the cached credentials in `~/.cache/supernote.json` (or `SUPERNOTE_URL` / `SUPERNOTE_API_KEY`). You can pass `--url <URL>` at any position—after `supernote admin`, after the command group (`user`, `queue`), or after the leaf subcommand. Note that the first user registered on a fresh server is automatically granted admin privileges.
 
 ```bash
 supernote admin [--url URL] <subcommand> [--url URL] ...

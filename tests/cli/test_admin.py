@@ -233,7 +233,7 @@ def test_admin_url_flag_overrides_cached_url(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """The `admin --url` flag reaches the session in both leading and trailing positions."""
-    FileCacheAuth(os.path.expanduser("~/.cache/supernote.pkl")).save_credentials(
+    FileCacheAuth(os.path.expanduser("~/.cache/supernote.json")).save_credentials(
         "token", "http://cached.invalid"
     )
     parser = argparse.ArgumentParser()

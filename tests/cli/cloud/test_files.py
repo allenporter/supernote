@@ -60,7 +60,7 @@ async def test_async_cloud_ls_error(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Connection errors during ls exit cleanly with code 1."""
-    cache_path = os.path.expanduser("~/.cache/supernote.pkl")
+    cache_path = os.path.expanduser("~/.cache/supernote.json")
     FileCacheAuth(cache_path).save_credentials("token", "http://127.0.0.1:1")
 
     with pytest.raises(SystemExit) as exc_info:
