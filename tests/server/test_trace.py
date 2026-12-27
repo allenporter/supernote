@@ -1,17 +1,23 @@
-"""Unit tests for HTTP trace redaction helpers and SanitizedAccessLogger."""
+"""Unit tests for HTTP trace redaction helpers, rotation, and SanitizedAccessLogger."""
 
+import asyncio
+import json
 import logging
+import stat
 from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from aiohttp import web
-from aiohttp.test_utils import TestClient, TestServer
+from aiohttp import StreamReader, web
+from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 
 from supernote.server.config import ServerConfig
 from supernote.server.keys import CONFIG_KEY
 from supernote.server.trace import (
     ACCESS_LOG_FORMAT,
+    TRUNCATE_BODY_LOG,
     SanitizedAccessLogger,
+    _capture_request_body,
     is_binary_content_type,
     redact_url,
     sanitize_body,
@@ -271,3 +277,261 @@ async def test_trace_redacts_static_sn_api_keys_across_response_bodies_and_prese
     disk_contents = trace_file.read_text(encoding="utf-8")
     assert raw_api_key not in disk_contents
     assert '"key": "***"' in disk_contents
+
+
+def test_sanitize_body_redacts_api_keys_and_webhook_secrets() -> None:
+    """Verify sanitize_body redacts api_key, apiKey, secret, secret_key, and webhook_secret."""
+    payload = {
+        "providers": {
+            "gemini": {"api_key": "AIzaSy-secret-gemini-key"},
+            "openai": {
+                "apiKey": "sk-proj-secret-openai-key",
+                "base_url": "https://api.openai.com/v1",
+            },
+        },
+        "webhooks": {
+            "endpoints": [
+                {
+                    "url": "https://hooks.example.com/sn",
+                    "secret": "whsec_hmac_secret",
+                    "webhook_secret": "whsec_alt_secret",
+                }
+            ]
+        },
+        "auth": {"secret_key": "jwt_signing_secret"},
+    }
+    assert sanitize_body(payload) == {
+        "providers": {
+            "gemini": {"api_key": "***"},
+            "openai": {"apiKey": "***", "base_url": "https://api.openai.com/v1"},
+        },
+        "webhooks": {
+            "endpoints": [
+                {
+                    "url": "https://hooks.example.com/sn",
+                    "secret": "***",
+                    "webhook_secret": "***",
+                }
+            ]
+        },
+        "auth": {"secret_key": "***"},
+    }
+    assert (
+        sanitize_body('{"api_key": "sk-raw", "webhook_secret": "hmac-raw"')
+        == '{"api_key": "***", "webhook_secret": "***"'
+    )
+    assert (
+        sanitize_body("provider=gemini&api_key=raw_key&secret=raw_hmac")
+        == "provider=gemini&api_key=***&secret=***"
+    )
+
+
+@pytest.mark.parametrize("trace_log_file", [None, ""])
+async def test_trace_middleware_disabled_fast_path(trace_log_file: str | None) -> None:
+    """Verify trace_middleware skips body capture and disk writes when trace_log_file is unset or empty."""
+    config = ServerConfig(trace_log_file=trace_log_file)
+    app = web.Application(middlewares=[trace_middleware])
+    app[CONFIG_KEY] = config
+
+    async def echo_handler(request: web.Request) -> web.Response:
+        data = await request.json()
+        return web.json_response({"echo": data})
+
+    app.router.add_post("/api/echo", echo_handler)
+
+    with (
+        patch(
+            "supernote.server.trace._capture_request_body", new_callable=AsyncMock
+        ) as capture_mock,
+        patch(
+            "supernote.server.trace._write_trace_log", new_callable=AsyncMock
+        ) as write_mock,
+    ):
+        server = TestServer(app)
+        await server.start_server()
+        try:
+            async with TestClient(server) as test_client:
+                resp = await test_client.post("/api/echo", json={"hello": "world"})
+                assert resp.status == 200
+                assert await resp.json() == {"echo": {"hello": "world"}}
+        finally:
+            await server.close()
+
+    capture_mock.assert_not_awaited()
+    write_mock.assert_not_awaited()
+
+
+async def test_trace_middleware_skips_static_and_metrics_paths(tmp_path: Path) -> None:
+    """Verify /static/*, /metrics, and custom metrics_path are excluded from trace logs."""
+    trace_file = tmp_path / "trace.log"
+    config = ServerConfig(
+        trace_log_file=str(trace_file),
+        metrics_path="/custom-metrics",
+    )
+    app = web.Application(middlewares=[trace_middleware])
+    app[CONFIG_KEY] = config
+
+    async def ok_handler(_request: web.Request) -> web.Response:
+        return web.Response(text="ok")
+
+    app.router.add_get("/static/js/app.js", ok_handler)
+    app.router.add_get("/metrics", ok_handler)
+    app.router.add_get("/custom-metrics", ok_handler)
+    app.router.add_get("/api/ping", ok_handler)
+
+    server = TestServer(app)
+    await server.start_server()
+    try:
+        async with TestClient(server) as test_client:
+            assert (await test_client.get("/static/js/app.js")).status == 200
+            assert (await test_client.get("/metrics")).status == 200
+            assert (await test_client.get("/custom-metrics")).status == 200
+            assert not trace_file.exists()
+
+            assert (await test_client.get("/api/ping")).status == 200
+    finally:
+        await server.close()
+
+    lines = trace_file.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1
+    entry = json.loads(lines[0])
+    assert entry["request"]["url"].endswith("/api/ping")
+    assert entry["response"]["status"] == 200
+
+
+def _make_stream_payload(data: bytes = b"", *, eof: bool = True) -> StreamReader:
+    """Create a real aiohttp StreamReader payload for request body tests."""
+    reader = StreamReader(MagicMock(), limit=2**16, loop=asyncio.get_running_loop())
+    if data:
+        reader.feed_data(data)
+    if eof:
+        reader.feed_eof()
+    return reader
+
+
+async def test_capture_request_body_omits_oversized_binary_and_unread_chunked() -> None:
+    """Verify _capture_request_body omits oversized, binary, and unread chunked bodies without calling read()."""
+    oversized_len = TRUNCATE_BODY_LOG + 512
+    oversized_req = make_mocked_request(
+        "POST",
+        "/api/large",
+        headers={
+            "Content-Type": "application/json",
+            "Content-Length": str(oversized_len),
+        },
+        payload=_make_stream_payload(b'{"a": 1}', eof=False),
+    )
+    with patch.object(oversized_req, "read", new_callable=AsyncMock) as read_mock:
+        result = await _capture_request_body(oversized_req)
+    assert result == f"<Binary or large body omitted: {oversized_len} bytes>"
+    read_mock.assert_not_awaited()
+
+    binary_req = make_mocked_request(
+        "POST",
+        "/api/blob",
+        headers={
+            "Content-Type": "application/octet-stream",
+            "Content-Length": "128",
+        },
+        payload=_make_stream_payload(b"\x00\x01\x02", eof=True),
+    )
+    with patch.object(binary_req, "read", new_callable=AsyncMock) as read_mock:
+        result = await _capture_request_body(binary_req)
+    assert result == "<Binary or large body omitted: 128 bytes>"
+    read_mock.assert_not_awaited()
+
+    chunked_req = make_mocked_request(
+        "POST",
+        "/api/stream",
+        headers={
+            "Content-Type": "application/json",
+            "Transfer-Encoding": "chunked",
+        },
+        payload=_make_stream_payload(b'{"chunk": 1}', eof=False),
+    )
+    with patch.object(chunked_req, "read", new_callable=AsyncMock) as read_mock:
+        result = await _capture_request_body(chunked_req)
+    assert result == "<Binary or large body omitted: unknown size>"
+    read_mock.assert_not_awaited()
+
+
+async def test_trace_log_jsonl_permissions_and_recreation(tmp_path: Path) -> None:
+    """Verify trace files use single-line JSONL, 0o600 permissions, and recover after deletion."""
+    trace_file = tmp_path / "nested" / "trace.log"
+    config = ServerConfig(trace_log_file=str(trace_file))
+    app = web.Application(middlewares=[trace_middleware])
+    app[CONFIG_KEY] = config
+
+    async def ping_handler(request: web.Request) -> web.Response:
+        return web.json_response({"seq": request.query["seq"]})
+
+    app.router.add_get("/api/ping", ping_handler)
+
+    server = TestServer(app)
+    await server.start_server()
+    try:
+        async with TestClient(server) as test_client:
+            assert (await test_client.get("/api/ping?seq=1")).status == 200
+            assert (await test_client.get("/api/ping?seq=2")).status == 200
+
+            assert stat.S_IMODE(trace_file.stat().st_mode) == 0o600
+            lines = trace_file.read_text(encoding="utf-8").splitlines()
+            assert len(lines) == 2
+            assert [json.loads(line)["response"]["body"]["seq"] for line in lines] == [
+                "1",
+                "2",
+            ]
+
+            trace_file.unlink()
+            assert (await test_client.get("/api/ping?seq=3")).status == 200
+    finally:
+        await server.close()
+
+    assert stat.S_IMODE(trace_file.stat().st_mode) == 0o600
+    recreated_lines = trace_file.read_text(encoding="utf-8").splitlines()
+    assert len(recreated_lines) == 1
+    assert json.loads(recreated_lines[0])["response"]["body"] == {"seq": "3"}
+
+
+async def test_trace_log_rotation_and_concurrent_writes(tmp_path: Path) -> None:
+    """Verify locked rotation caps backups at TRACE_LOG_BACKUP_COUNT and keeps JSONL lines intact."""
+    trace_file = tmp_path / "trace.log"
+    config = ServerConfig(trace_log_file=str(trace_file))
+    app = web.Application(middlewares=[trace_middleware])
+    app[CONFIG_KEY] = config
+
+    async def echo_handler(request: web.Request) -> web.Response:
+        return web.json_response({"seq": request.query["seq"], "pad": "x" * 120})
+
+    app.router.add_get("/api/echo", echo_handler)
+
+    with (
+        patch("supernote.server.trace.TRACE_LOG_MAX_BYTES", 500),
+        patch("supernote.server.trace.TRACE_LOG_BACKUP_COUNT", 3),
+    ):
+        server = TestServer(app)
+        await server.start_server()
+        try:
+            async with TestClient(server) as test_client:
+                responses = await asyncio.gather(
+                    *(test_client.get(f"/api/echo?seq={i}") for i in range(12))
+                )
+                assert all(resp.status == 200 for resp in responses)
+        finally:
+            await server.close()
+
+    rotated_files = [
+        trace_file,
+        trace_file.with_name("trace.log.1"),
+        trace_file.with_name("trace.log.2"),
+        trace_file.with_name("trace.log.3"),
+    ]
+    assert all(path.exists() for path in rotated_files)
+    assert not trace_file.with_name("trace.log.4").exists()
+
+    parsed_entries = []
+    for path in rotated_files:
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        for line in path.read_text(encoding="utf-8").splitlines():
+            parsed_entries.append(json.loads(line))
+    assert len(parsed_entries) >= 4

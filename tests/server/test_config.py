@@ -34,6 +34,7 @@ def test_server_config_defaults(tmp_path: Path) -> None:
     assert config.auth.secret_key == ""
     assert config.auth.expiration_hours == 24
     assert config.auth.remember_me_expiration_hours == 720
+    assert config.trace_log_file is None
     assert not (config_dir / "config.yaml").exists()
 
 
@@ -445,12 +446,23 @@ def test_model_config_validation() -> None:
 
 
 def test_server_config_trace_log_flags(tmp_path: Path) -> None:
-    """Verify trace_log_file and trace_log_unsafe defaults and env overrides."""
+    """Verify trace_log_file defaults to disabled (None) and supports YAML/env opt-in."""
     config = ServerConfig()
+    assert config.trace_log_file is None
     assert config.trace_log_unsafe is False
     assert config.log_level == "INFO"
 
     config_dir = tmp_path / "config"
+    assert ServerConfig.load(config_dir).trace_log_file is None
+
+    yaml_dir = tmp_path / "config_yaml_trace"
+    yaml_dir.mkdir()
+    yaml_trace = str(tmp_path / "yaml_trace.log")
+    with open(yaml_dir / "config.yaml", "w") as f:
+        yaml.safe_dump({"trace_log_file": yaml_trace}, f)
+    yaml_loaded = ServerConfig.load(yaml_dir)
+    assert yaml_loaded.trace_log_file == yaml_trace
+
     custom_trace = str(tmp_path / "custom_trace.log")
     with patch.dict(
         os.environ,
@@ -459,7 +471,7 @@ def test_server_config_trace_log_flags(tmp_path: Path) -> None:
             "SUPERNOTE_TRACE_LOG_UNSAFE": "true",
         },
     ):
-        loaded = ServerConfig.load(config_dir)
+        loaded = ServerConfig.load(yaml_dir)
         assert loaded.trace_log_file == custom_trace
         assert loaded.trace_log_unsafe is True
 

@@ -1,16 +1,20 @@
 """Structured HTTP request/response trace logging middleware and credential redaction.
 
-`trace_middleware` writes JSON Lines records of incoming HTTP requests and outgoing
-responses to `ServerConfig.trace_log_file` (`<storage_dir>/system/trace.log` by default).
-Unless `ServerConfig.trace_log_unsafe` is enabled, sensitive headers (`x-access-token`,
-`authorization`, `cookie`), query parameters (`signature`, `token`, `code`), and JSON
-credential fields are automatically redacted (`***`). See `supernote.guides.configuration`.
+`trace_middleware` writes single-line JSON Lines records of incoming HTTP requests and
+outgoing responses to `ServerConfig.trace_log_file` when configured (disabled by default).
+Trace files are created with `0o600` permissions and rotate automatically at 10 MiB
+(keeping 3 backups). Unless `ServerConfig.trace_log_unsafe` is enabled, sensitive headers
+(`x-access-token`, `authorization`, `cookie`), query parameters (`signature`, `token`,
+`code`), and JSON credential/API-key/secret fields are automatically redacted (`***`).
+See `supernote.guides.configuration`.
 """
 
 import asyncio
 import json
 import logging
+import os
 import re
+import threading
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
@@ -37,6 +41,9 @@ logger = logging.getLogger(__name__)
 ACCESS_LOG_FORMAT = '%a %t "%r" %s %b "%{Referer}i" "%{User-Agent}i" (%Tf)'
 
 TRUNCATE_BODY_LOG = 10 * 1024
+TRACE_LOG_MAX_BYTES = 10 * 1024 * 1024
+TRACE_LOG_BACKUP_COUNT = 3
+_TRACE_WRITE_LOCK = threading.Lock()
 
 REDACTED_VALUE = "***"
 REDACTED_HEADER_KEYS = frozenset(
@@ -73,6 +80,11 @@ REDACTED_BODY_KEYS = frozenset(
         "sign",
         "code",
         "code_verifier",
+        "api_key",
+        "apikey",
+        "secret",
+        "secret_key",
+        "webhook_secret",
     }
 )
 _REDACTED_KEYS_PATTERN = "|".join(re.escape(k) for k in sorted(REDACTED_BODY_KEYS))
@@ -96,8 +108,52 @@ def _scrub_inline_tokens(text: str) -> str:
     return _SN_API_KEY_RE.sub(REDACTED_VALUE, scrubbed)
 
 
+def _rotate_trace_file(trace_log_path: Path, backup_count: int) -> None:
+    """Rotate trace log files in place (`.2` -> `.3`, `.1` -> `.2`, base -> `.1`)."""
+    if backup_count <= 0:
+        trace_log_path.unlink(missing_ok=True)
+        return
+    oldest = trace_log_path.with_name(f"{trace_log_path.name}.{backup_count}")
+    oldest.unlink(missing_ok=True)
+    for idx in range(backup_count - 1, 0, -1):
+        src = trace_log_path.with_name(f"{trace_log_path.name}.{idx}")
+        dst = trace_log_path.with_name(f"{trace_log_path.name}.{idx + 1}")
+        if src.exists():
+            os.replace(src, dst)
+    if trace_log_path.exists():
+        os.replace(trace_log_path, trace_log_path.with_name(f"{trace_log_path.name}.1"))
+
+
+def _write_trace_line(trace_log_path: Path, line: str) -> None:
+    """Append a single JSONL line under a lock with rotation and `0o600` file creation."""
+    encoded = (line + "\n").encode("utf-8")
+    with _TRACE_WRITE_LOCK:
+        trace_log_path.parent.mkdir(parents=True, exist_ok=True)
+        if (
+            TRACE_LOG_MAX_BYTES > 0
+            and trace_log_path.exists()
+            and (current_size := trace_log_path.stat().st_size) > 0
+            and current_size + len(encoded) > TRACE_LOG_MAX_BYTES
+        ):
+            _rotate_trace_file(trace_log_path, TRACE_LOG_BACKUP_COUNT)
+        # Open and close per write so deleted/recreated files recover cleanly and tests leak no FDs.
+        fd = os.open(
+            trace_log_path,
+            os.O_WRONLY | os.O_CREAT | os.O_APPEND,
+            0o600,
+        )
+        try:
+            file_obj = os.fdopen(fd, "wb")
+        except Exception:
+            os.close(fd)
+            raise
+        with file_obj:
+            file_obj.write(encoded)
+            file_obj.flush()
+
+
 async def _write_trace_log(config: ServerConfig, log_entry: dict[str, Any]) -> None:
-    """Write a trace log entry to the configured trace file."""
+    """Write a compact JSONL trace log entry to the configured trace file."""
     if not config.trace_log_file:
         return
 
@@ -105,11 +161,8 @@ async def _write_trace_log(config: ServerConfig, log_entry: dict[str, Any]) -> N
 
     def write_op() -> None:
         try:
-            trace_log_path.parent.mkdir(parents=True, exist_ok=True)
-            with open(trace_log_path, "a") as f:
-                f.write(json.dumps(log_entry, indent=2) + "\n")
-                f.flush()
-        except Exception as e:
+            _write_trace_line(trace_log_path, json.dumps(log_entry))
+        except (OSError, TypeError, ValueError) as e:
             logger.error(f"Failed to write to trace log: {e}")
 
     await asyncio.to_thread(write_op)
@@ -200,22 +253,41 @@ def sanitize_body(body: Any) -> Any:
     return body
 
 
+def _should_skip_trace_path(path: str, config: ServerConfig) -> bool:
+    """Return True for static asset and Prometheus metrics paths excluded from trace logs."""
+    return (
+        path.startswith("/static/")
+        or path == "/metrics"
+        or (bool(config.metrics_path) and path == config.metrics_path)
+    )
+
+
 async def _capture_request_body(
     request: web.Request, fallback: str | None = None
 ) -> str | None:
     """Capture and truncate request body safely after handler execution."""
     if "/api/oss/upload" in request.path:
         return "<multipart upload skipped>"
-    if request.body_exists and not request.content_type.startswith("multipart/"):
-        try:
-            body_bytes = await request.read()
-            req_body_str = body_bytes.decode("utf-8", errors="replace")
-            if len(req_body_str) > TRUNCATE_BODY_LOG:
-                req_body_str = req_body_str[:TRUNCATE_BODY_LOG] + "... (truncated)"
-            return req_body_str
-        except Exception:
-            return fallback or "<error reading body>"
-    return fallback
+    if not request.body_exists or request.content_type.startswith("multipart/"):
+        return fallback
+    content_length = request.content_length
+    if content_length is not None and content_length > TRUNCATE_BODY_LOG:
+        return f"<Binary or large body omitted: {content_length} bytes>"
+    if is_binary_content_type(request.content_type):
+        size_label = (
+            f"{content_length} bytes" if content_length is not None else "unknown size"
+        )
+        return f"<Binary or large body omitted: {size_label}>"
+    if content_length is None and request.can_read_body:
+        return "<Binary or large body omitted: unknown size>"
+    try:
+        body_bytes = await request.read()
+        req_body_str = body_bytes.decode("utf-8", errors="replace")
+        if len(req_body_str) > TRUNCATE_BODY_LOG:
+            req_body_str = req_body_str[:TRUNCATE_BODY_LOG] + "... (truncated)"
+        return req_body_str
+    except Exception:
+        return fallback or "<error reading body>"
 
 
 @web.middleware
@@ -225,6 +297,8 @@ async def trace_middleware(
 ) -> web.StreamResponse:
     """Middleware that writes HTTP request and response traces to disk."""
     config = request.app[CONFIG_KEY]
+    if not config.trace_log_file or _should_skip_trace_path(request.path, config):
+        return await handler(request)
     unsafe = config.trace_log_unsafe
 
     try:

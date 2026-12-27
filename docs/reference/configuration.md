@@ -202,7 +202,7 @@ webhooks:
 | `metrics_enabled` *(`metrics.enabled`)* | `SUPERNOTE_METRICS_ENABLED` | `bool` | `true` | Enables Prometheus request, processing, and blob storage inventory metrics (`supernote.server.components.metrics.storage.StorageMetricsCollector`) and exposes the metrics endpoint. |
 | `metrics_path` *(`metrics.path`)* | `SUPERNOTE_METRICS_PATH` | `str` | `"/metrics"` | URL path on the main server (`port`) where Prometheus metrics are exposed. |
 | `log_level` | `SUPERNOTE_LOG_LEVEL` | `str` | `"INFO"` | Server logging verbosity (`"DEBUG"`, `"INFO"`, `"WARNING"`, `"ERROR"`). |
-| `trace_log_file` | `SUPERNOTE_TRACE_LOG_FILE` | `str \| None` | `<storage_dir>/system/trace.log` | File path for structured HTTP request/response trace logging. Set to `""` (empty string) to disable writing trace logs to disk. |
+| `trace_log_file` | `SUPERNOTE_TRACE_LOG_FILE` | `str \| None` | `None` *(disabled)* | Optional file path for structured JSONL HTTP request/response trace logging (opt-in; rotates at 10 MiB with 3 backups and `0600` permissions). Leave unset or set to `""` to keep disabled. |
 | `trace_log_unsafe` | `SUPERNOTE_TRACE_LOG_UNSAFE` | `bool` | `false` | Disables credential, cookie, and token redaction across `trace.log` and HTTP access logs. Use only for local protocol debugging. |
 | *(runtime property)* | `SUPERNOTE_EPHEMERAL` | `bool` | `false` | Internal flag set by `supernote serve --ephemeral` to bootstrap `debug@example.com` on startup. |
 

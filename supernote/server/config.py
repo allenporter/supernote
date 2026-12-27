@@ -285,9 +285,7 @@ class ServerConfig(DataClassYAMLMixin):
     """
 
     trace_log_file: str | None = None
-    """Path to trace log file.
-
-    This will default to a file in the storage directory if unset.
+    """Path to HTTP trace log file (disabled by default; opt-in).
 
     Env Var: `SUPERNOTE_TRACE_LOG_FILE`
     """
@@ -949,11 +947,6 @@ class ServerConfig(DataClassYAMLMixin):
                 "SUPERNOTE_TRACE_LOG_UNSAFE", config.trace_log_unsafe
             )
             logger.info(f"Trace Log Unsafe Mode: {config.trace_log_unsafe}")
-
-        if config.trace_log_file is None:
-            config.trace_log_file = str(
-                Path(config.storage_dir) / "system" / "trace.log"
-            )
 
         return config
 

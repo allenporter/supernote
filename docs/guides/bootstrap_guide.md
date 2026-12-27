@@ -275,7 +275,7 @@ All persistent state lives inside `storage_dir` (`./storage` locally, `/data` in
 storage/
 ├── system/
 │   ├── supernote.db          # SQLite database (users, files, tasks, OCR text, embeddings, summaries, events)
-│   └── trace.log             # Optional HTTP trace log (redacted by default; disable with trace_log_file: "")
+│   └── trace.log             # Optional HTTP trace log (disabled by default; opt in via trace_log_file)
 ├── supernote-user-data/      # Raw uploaded .note, PDF, EPUB, and image files
 ├── supernote-cache/          # Derived page PNGs and PDF exports (safe to omit from backups)
 └── temp/                     # Staging directory for in-flight uploads (auto-cleaned after 24h)
