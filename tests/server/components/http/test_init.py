@@ -8,6 +8,11 @@ from typing import Any
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from aiohttp_asgi import ASGIResource
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Route
 
 from supernote.models.base import ErrorCode
 from supernote.server.components.http import (
@@ -16,9 +21,11 @@ from supernote.server.components.http import (
     error_handling_middleware,
     jwt_auth_middleware,
 )
+from supernote.server.config import ServerConfig
 from supernote.server.core import Component, ServerCore
 from supernote.server.exceptions import FileNotFound, InvalidInputError
 from supernote.server.keys import (
+    CONFIG_KEY,
     REQUEST_ACTOR_KEY,
     REQUEST_EQUIPMENT_NO_KEY,
     REQUEST_USER_ID_KEY,
@@ -65,6 +72,7 @@ def test_http_registrar_collects_middlewares_prefixes_and_resources() -> None:
     # mount_resources is idempotent on repeat calls
     registrar.mount_resources(app)
     assert list(app.router.resources()).count(resource) == 1
+    assert len(app.on_response_prepare) == 1
     assert list(app.middlewares) == [
         outer_mw,
         trace_middleware,
@@ -214,3 +222,91 @@ async def test_jwt_auth_middleware_populates_request_user_context() -> None:
             "equipment_no": "SN123",
             "actor": "device:SN123",
         }
+
+
+_DEFAULT_SECURITY_HEADERS = {
+    "X-Frame-Options": "DENY",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Content-Security-Policy": (
+        "frame-ancestors 'none'; object-src 'none'; base-uri 'self'"
+    ),
+}
+
+
+def _build_security_headers_app() -> web.Application:
+    """Build a minimal app wired with HttpRegistrar for security-header tests."""
+
+    async def handle_ok(_request: web.Request) -> web.Response:
+        return web.json_response({"ok": True})
+
+    async def handle_redirect(_request: web.Request) -> web.Response:
+        raise web.HTTPFound("/next")
+
+    async def handle_stream(request: web.Request) -> web.StreamResponse:
+        resp = web.StreamResponse(
+            status=200,
+            headers={
+                "X-Frame-Options": "SAMEORIGIN",
+                "Content-Security-Policy": "default-src 'none'; sandbox",
+            },
+        )
+        await resp.prepare(request)
+        await resp.write(b"blob")
+        return resp
+
+    async def asgi_ok(_request: Request) -> JSONResponse:
+        return JSONResponse({"asgi": True})
+
+    app = web.Application()
+    app[CONFIG_KEY] = ServerConfig()
+    registrar = HttpRegistrar(app.router)
+    app[HTTP_REGISTRAR_KEY] = registrar
+    for prefix in ("/ok", "/redirect", "/stream"):
+        registrar.add_public_prefix(prefix)
+    registrar.router.add_get("/ok", handle_ok)
+    registrar.router.add_get("/redirect", handle_redirect)
+    registrar.router.add_get("/stream", handle_stream)
+    registrar.add_public_resource(
+        ASGIResource(Starlette(routes=[Route("/asgi", asgi_ok)])),
+        known_paths=("/asgi",),
+    )
+    registrar.apply_to_app(app)
+    return app
+
+
+@pytest.mark.parametrize(
+    ("path", "expected_status", "expected_overrides"),
+    [
+        ("/ok", 200, {}),
+        ("/redirect", 302, {}),
+        ("/missing", 404, {}),
+        ("/asgi", 200, {}),
+        (
+            "/stream",
+            200,
+            {
+                "X-Frame-Options": "SAMEORIGIN",
+                "Content-Security-Policy": "default-src 'none'; sandbox",
+            },
+        ),
+    ],
+    ids=[
+        "json-response",
+        "http-redirect",
+        "http-not-found",
+        "asgi-resource",
+        "stream-route-overrides",
+    ],
+)
+async def test_security_headers_applied_and_preserve_route_overrides(
+    path: str,
+    expected_status: int,
+    expected_overrides: dict[str, str],
+) -> None:
+    """Verify HttpRegistrar applies default security headers and preserves route-specific overrides."""
+    expected = {**_DEFAULT_SECURITY_HEADERS, **expected_overrides}
+    async with TestClient(TestServer(_build_security_headers_app())) as client:
+        resp = await client.get(path, allow_redirects=False)
+        assert resp.status == expected_status
+        assert {k: resp.headers.get(k) for k in expected} == expected

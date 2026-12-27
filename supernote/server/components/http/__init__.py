@@ -53,6 +53,31 @@ __all__ = [
     "verify_signed_user",
 ]
 
+_DEFAULT_SECURITY_HEADERS: tuple[tuple[str, str], ...] = (
+    ("X-Frame-Options", "DENY"),
+    ("X-Content-Type-Options", "nosniff"),
+    ("Referrer-Policy", "no-referrer"),
+    (
+        "Content-Security-Policy",
+        "frame-ancestors 'none'; object-src 'none'; base-uri 'self'",
+    ),
+)
+
+
+async def _apply_security_headers(
+    request: web.Request,
+    response: web.StreamResponse,
+) -> None:
+    """Attach default HTTP security headers before response headers are sent.
+
+    Registered via `app.on_response_prepare` so normal responses,
+    `web.HTTPException` errors, pre-prepared `StreamResponse` downloads, and
+    `ASGIResource` OAuth responses all receive the defaults while preserving
+    stricter route-specific headers through `setdefault`.
+    """
+    for name, value in _DEFAULT_SECURITY_HEADERS:
+        response.headers.setdefault(name, value)
+
 
 @web.middleware
 async def error_handling_middleware(
@@ -182,6 +207,8 @@ class HttpRegistrar:
     def apply_to_app(self, app: web.Application) -> None:
         """Mount deferred resources and assemble the ordered middleware pipeline."""
         self.mount_resources(app)
+        if _apply_security_headers not in app.on_response_prepare:
+            app.on_response_prepare.append(_apply_security_headers)
         app.middlewares.extend(self._outer_middlewares)
         app.middlewares.append(trace_middleware)
         app.middlewares.append(error_handling_middleware)

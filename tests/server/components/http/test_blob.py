@@ -36,7 +36,12 @@ def test_build_download_headers_inline_and_sanitization() -> None:
         == 'inline; filename="report \\"final\\".pdf"'
     )
     assert "Content-Range" not in pdf_headers
-    assert "sandbox" in pdf_headers["Content-Security-Policy"]
+    assert pdf_headers["X-Frame-Options"] == "SAMEORIGIN"
+    assert (
+        pdf_headers["Content-Security-Policy"]
+        == "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; "
+        "frame-ancestors 'self'; sandbox"
+    )
 
     html_headers = _build_download_headers(
         file_name="evil\r\n.html",
@@ -47,6 +52,12 @@ def test_build_download_headers_inline_and_sanitization() -> None:
         inline=True,
     )
     assert html_headers["Content-Disposition"] == 'attachment; filename="evil.html"'
+    assert html_headers["X-Frame-Options"] == "DENY"
+    assert (
+        html_headers["Content-Security-Policy"]
+        == "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; "
+        "frame-ancestors 'none'; sandbox"
+    )
     assert html_headers["Content-Length"] == "10"
     assert html_headers["Content-Range"] == "bytes 10-19/100"
 

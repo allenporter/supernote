@@ -435,3 +435,23 @@ async def test_oauth_unhandled_exception_returns_sanitized_json_500(
     error_records = [r for r in caplog.records if r.levelno >= logging.ERROR]
     assert len(error_records) == 1
     assert secret_detail in caplog.text
+
+
+async def test_oauth_routes_include_default_security_headers(
+    failing_clients: TestClient,
+    consent_session: dict[str, str],
+) -> None:
+    """OAuth ASGI routes receive default HTTP security headers from HttpRegistrar."""
+    resp = await failing_clients.get(
+        "/login-bridge/client",
+        params={"client_id": TEST_CLIENT_ID},
+        headers=consent_session,
+    )
+    assert resp.status == 200
+    assert resp.headers["x-frame-options"] == "DENY"
+    assert resp.headers["x-content-type-options"] == "nosniff"
+    assert resp.headers["referrer-policy"] == "no-referrer"
+    assert (
+        resp.headers["content-security-policy"]
+        == "frame-ancestors 'none'; object-src 'none'; base-uri 'self'"
+    )
