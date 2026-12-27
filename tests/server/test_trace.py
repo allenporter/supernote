@@ -1,18 +1,22 @@
 """Unit tests for HTTP trace redaction helpers and SanitizedAccessLogger."""
 
+import asyncio
+import json
 import logging
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from aiohttp import web
-from aiohttp.test_utils import TestClient, TestServer
+from aiohttp import StreamReader, web
+from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 
 from supernote.server.config import ServerConfig
 from supernote.server.keys import CONFIG_KEY
 from supernote.server.trace import (
     ACCESS_LOG_FORMAT,
+    TRUNCATE_BODY_LOG,
     SanitizedAccessLogger,
+    _capture_request_body,
     is_binary_content_type,
     redact_url,
     sanitize_body,
@@ -307,3 +311,134 @@ async def test_trace_middleware_disabled_fast_path(trace_log_file: str | None) -
 
     capture_mock.assert_not_awaited()
     write_mock.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["api_key", "apikey", "apiKey", "secret", "secret_key", "webhook_secret"],
+)
+def test_sanitize_body_redacts_api_keys_and_secrets(key: str) -> None:
+    """Verify sanitize_body redacts API keys and secrets in JSON and form payloads."""
+    assert sanitize_body({key: "raw-secret", "url": "https://example.com"}) == {
+        key: "***",
+        "url": "https://example.com",
+    }
+    assert sanitize_body(f'{{"{key}": "raw-secret"') == f'{{"{key}": "***"'
+    assert sanitize_body(f"ok=1&{key}=raw-secret") == f"ok=1&{key}=***"
+
+
+async def test_trace_middleware_redacts_api_keys_and_secrets_in_json_bodies(
+    tmp_path: Path,
+) -> None:
+    """Verify request and response JSON bodies redact API keys and webhook/JWT secrets."""
+    trace_file = tmp_path / "trace.log"
+    app = web.Application(middlewares=[trace_middleware])
+    app[CONFIG_KEY] = ServerConfig(trace_log_file=str(trace_file))
+
+    payload = {
+        "api_key": "raw-gemini-key",
+        "apikey": "raw-openai-key",
+        "secret": "whsec_raw",
+        "secret_key": "jwt_raw",
+        "webhook_secret": "whsec_alt",
+        "url": "https://hooks.example.com/sn",
+    }
+
+    async def echo_handler(request: web.Request) -> web.Response:
+        return web.json_response(await request.json())
+
+    app.router.add_post("/api/config", echo_handler)
+
+    async with TestClient(TestServer(app)) as test_client:
+        resp = await test_client.post("/api/config", json=payload)
+        assert resp.status == 200
+        assert await resp.json() == payload
+
+    entry = json.loads(trace_file.read_text(encoding="utf-8"))
+    expected = {
+        "api_key": "***",
+        "apikey": "***",
+        "secret": "***",
+        "secret_key": "***",
+        "webhook_secret": "***",
+        "url": "https://hooks.example.com/sn",
+    }
+    assert entry["request"]["body"] == expected
+    assert entry["response"]["body"] == expected
+
+
+async def test_trace_middleware_skips_static_and_metrics_paths(tmp_path: Path) -> None:
+    """Verify /static/*, /metrics, and custom metrics_path are excluded from trace logs."""
+    trace_file = tmp_path / "trace.log"
+    app = web.Application(middlewares=[trace_middleware])
+    app[CONFIG_KEY] = ServerConfig(
+        trace_log_file=str(trace_file),
+        metrics_path="/custom-metrics",
+    )
+
+    async def ok_handler(_request: web.Request) -> web.Response:
+        return web.Response(text="ok")
+
+    for path in ("/static/js/app.js", "/metrics", "/custom-metrics", "/api/ping"):
+        app.router.add_get(path, ok_handler)
+
+    async with TestClient(TestServer(app)) as test_client:
+        for path in ("/static/js/app.js", "/metrics", "/custom-metrics"):
+            assert (await test_client.get(path)).status == 200
+        assert not trace_file.exists()
+        assert (await test_client.get("/api/ping")).status == 200
+
+    entry = json.loads(trace_file.read_text(encoding="utf-8"))
+    assert entry["request"]["url"].endswith("/api/ping")
+    assert entry["response"]["status"] == 200
+
+
+@pytest.mark.parametrize(
+    ("headers", "data", "eof"),
+    [
+        pytest.param(
+            {
+                "Content-Type": "application/json",
+                "Content-Length": str(TRUNCATE_BODY_LOG + 1),
+            },
+            b'{"a": 1}',
+            False,
+            id="oversized",
+        ),
+        pytest.param(
+            {
+                "Content-Type": "application/octet-stream",
+                "Content-Length": "128",
+            },
+            b"\x00\x01\x02",
+            True,
+            id="binary",
+        ),
+        pytest.param(
+            {
+                "Content-Type": "application/json",
+                "Transfer-Encoding": "chunked",
+            },
+            b'{"chunk": 1}',
+            False,
+            id="unread-chunked",
+        ),
+    ],
+)
+async def test_capture_request_body_omits_large_binary_and_unread_chunked(
+    headers: dict[str, str], data: bytes, eof: bool
+) -> None:
+    """Verify _capture_request_body omits oversized, binary, and unread chunked bodies without reading."""
+    reader = StreamReader(MagicMock(), limit=2**16, loop=asyncio.get_running_loop())
+    reader.feed_data(data)
+    if eof:
+        reader.feed_eof()
+    request = make_mocked_request(
+        "POST", "/api/upload", headers=headers, payload=reader
+    )
+
+    with patch.object(request, "read", new_callable=AsyncMock) as read_mock:
+        result = await _capture_request_body(request)
+
+    assert result == "<Binary or large body omitted>"
+    read_mock.assert_not_awaited()

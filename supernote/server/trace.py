@@ -73,6 +73,11 @@ REDACTED_BODY_KEYS = frozenset(
         "sign",
         "code",
         "code_verifier",
+        "api_key",
+        "apikey",
+        "secret",
+        "secret_key",
+        "webhook_secret",
     }
 )
 _REDACTED_KEYS_PATTERN = "|".join(re.escape(k) for k in sorted(REDACTED_BODY_KEYS))
@@ -207,6 +212,13 @@ async def _capture_request_body(
     if "/api/oss/upload" in request.path:
         return "<multipart upload skipped>"
     if request.body_exists and not request.content_type.startswith("multipart/"):
+        content_length = request.content_length
+        if (
+            (content_length is not None and content_length > TRUNCATE_BODY_LOG)
+            or is_binary_content_type(request.content_type)
+            or (content_length is None and request.can_read_body)
+        ):
+            return "<Binary or large body omitted>"
         try:
             body_bytes = await request.read()
             req_body_str = body_bytes.decode("utf-8", errors="replace")
@@ -226,6 +238,11 @@ async def trace_middleware(
     """Middleware that writes HTTP request and response traces to disk."""
     config = request.app[CONFIG_KEY]
     if not config.trace_log_file:
+        return await handler(request)
+    if request.path.startswith("/static/") or request.path in {
+        "/metrics",
+        config.metrics_path,
+    }:
         return await handler(request)
     unsafe = config.trace_log_unsafe
 
