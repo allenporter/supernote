@@ -194,6 +194,12 @@ async def test_processor_module_failure_and_cancellation_metrics(
     assert _task_count(cancel_name, "failure") == 0.0
     assert _duration_count(cancel_name) == 0.0
 
+    cancelled_task = await get_task(
+        session_manager, 1, 304, TaskType.PAGE_HASHING, "global"
+    )
+    assert cancelled_task is not None
+    assert cancelled_task.status == ProcessingStatus.PROCESSING
+
     assert await cancel_module.cleanup_file(304, 1, session_manager) is None
 
 
@@ -348,3 +354,64 @@ async def test_processor_module_run_persists_non_file_entity_type(
     assert task is not None
     assert task.entity_type == TaskEntityType.SUMMARY.value
     assert task.status == ProcessingStatus.COMPLETED
+
+
+async def test_processor_module_marks_processing_during_execution_and_tracks_retries(
+    session_manager: DatabaseSessionManager,
+) -> None:
+    """ProcessorModule.run writes PROCESSING before process() and accumulates retry_count across retries."""
+    observed_in_flight: list[tuple[ProcessingStatus, int]] = []
+
+    class _InspectingModule(_StubModule):
+        async def process(
+            self,
+            file_id: int,
+            session_manager: DatabaseSessionManager,
+            page_index: int | None = None,
+            page_id: str | None = None,
+            **kwargs: object,
+        ) -> None:
+            in_flight = await get_task(
+                session_manager,
+                1,
+                file_id,
+                self.task_type,
+                self.get_task_key(page_index, page_id),
+            )
+            assert in_flight is not None
+            observed_in_flight.append(
+                (ProcessingStatus(in_flight.status), in_flight.retry_count)
+            )
+            await super().process(
+                file_id, session_manager, page_index, page_id, **kwargs
+            )
+
+    module = _InspectingModule(
+        module_name="TestProcessingCheckpointModule",
+        error=RuntimeError("transient error"),
+    )
+
+    assert await module.run(601, session_manager, user_id=1) is False
+    failed_1 = await get_task(session_manager, 1, 601, TaskType.PAGE_HASHING, "global")
+    assert failed_1 is not None
+    assert failed_1.status == ProcessingStatus.FAILED
+    assert failed_1.retry_count == 1
+
+    assert await module.run(601, session_manager, user_id=1) is False
+    failed_2 = await get_task(session_manager, 1, 601, TaskType.PAGE_HASHING, "global")
+    assert failed_2 is not None
+    assert failed_2.status == ProcessingStatus.FAILED
+    assert failed_2.retry_count == 2
+
+    module._error = None
+    assert await module.run(601, session_manager, user_id=1) is True
+    completed = await get_task(session_manager, 1, 601, TaskType.PAGE_HASHING, "global")
+    assert completed is not None
+    assert completed.status == ProcessingStatus.COMPLETED
+    assert completed.retry_count == 0
+
+    assert observed_in_flight == [
+        (ProcessingStatus.PROCESSING, 0),
+        (ProcessingStatus.PROCESSING, 1),
+        (ProcessingStatus.PROCESSING, 2),
+    ]

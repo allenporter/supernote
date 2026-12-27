@@ -90,20 +90,23 @@ async def update_task_status(
         try:
             async with session_manager.session() as session:
                 now = int(time.time() * 1000)
+                initial_retry_count = 1 if status == ProcessingStatus.FAILED else 0
                 # Using native SQL UPSERT because SQLite's ON CONFLICT
                 # is very robust for our needs and avoids SELECT-then-UPDATE races.
                 # We must provide 'id' and 'retry_count' manually for the INSERT part.
                 sql = text(
                     """
                     INSERT INTO f_system_task (id, user_id, entity_type, entity_id, task_type, key, status, data, last_error, retry_count, create_time, update_time)
-                    VALUES (:id, :user_id, :entity_type, :entity_id, :task_type, :key, :status, :data, :error, 0, :now, :now)
+                    VALUES (:id, :user_id, :entity_type, :entity_id, :task_type, :key, :status, :data, :error, :initial_retry_count, :now, :now)
                     ON CONFLICT(user_id, entity_type, entity_id, task_type, key) DO UPDATE SET
                         status = excluded.status,
                         data = excluded.data,
                         last_error = excluded.last_error,
                         retry_count = CASE
-                            WHEN excluded.status = 'FAILED' AND f_system_task.status = 'FAILED'
+                            WHEN excluded.status = 'FAILED'
                             THEN f_system_task.retry_count + 1
+                            WHEN excluded.status = 'PROCESSING'
+                            THEN f_system_task.retry_count
                             ELSE 0
                         END,
                         update_time = excluded.update_time
@@ -122,6 +125,7 @@ async def update_task_status(
                         "status": status,
                         "data": data,
                         "error": error,
+                        "initial_retry_count": initial_retry_count,
                         "now": now,
                     },
                 )

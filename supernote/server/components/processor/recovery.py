@@ -37,6 +37,7 @@ from .base import ProcessorWorkItem, TaskGraph, TaskScope
 logger = logging.getLogger(__name__)
 
 STALLED_TASK_THRESHOLD_SECONDS = 300
+MAX_TASK_RETRIES = 5
 
 _IMAGE_NAME_SUFFIX_PATTERNS: tuple[str, ...] = (
     "%.png",
@@ -81,8 +82,9 @@ async def _query_incomplete_work_items(
     session_manager: DatabaseSessionManager,
     *,
     updated_before_ms: int | None = None,
+    max_retries: int = MAX_TASK_RETRIES,
 ) -> list[ProcessorWorkItem]:
-    """Query distinct entities with incomplete `SystemTaskDO` rows."""
+    """Query distinct entities with incomplete, retry-eligible `SystemTaskDO` rows."""
     async with session_manager.session() as session:
         stmt = (
             select(
@@ -90,7 +92,13 @@ async def _query_incomplete_work_items(
                 SystemTaskDO.user_id,
                 SystemTaskDO.entity_id,
             )
-            .where(SystemTaskDO.status != ProcessingStatus.COMPLETED)
+            .where(
+                SystemTaskDO.status != ProcessingStatus.COMPLETED,
+                or_(
+                    SystemTaskDO.status != ProcessingStatus.FAILED,
+                    SystemTaskDO.retry_count < max_retries,
+                ),
+            )
             .distinct()
         )
         if updated_before_ms is not None:
@@ -121,20 +129,49 @@ async def _query_incomplete_work_items(
 
 async def find_incomplete_work_items(
     session_manager: DatabaseSessionManager,
+    *,
+    max_retries: int = MAX_TASK_RETRIES,
 ) -> list[ProcessorWorkItem]:
     """Find distinct entities with incomplete `SystemTaskDO` checkpoints."""
-    return await _query_incomplete_work_items(session_manager)
+    return await _query_incomplete_work_items(session_manager, max_retries=max_retries)
 
 
 async def find_stalled_work_items(
     session_manager: DatabaseSessionManager,
     *,
     stale_after_seconds: int = STALLED_TASK_THRESHOLD_SECONDS,
+    max_retries: int = MAX_TASK_RETRIES,
 ) -> list[ProcessorWorkItem]:
     """Find distinct entities with incomplete tasks older than `stale_after_seconds`."""
     stale_threshold_ms = int((time.time() - stale_after_seconds) * 1000)
     return await _query_incomplete_work_items(
-        session_manager, updated_before_ms=stale_threshold_ms
+        session_manager,
+        updated_before_ms=stale_threshold_ms,
+        max_retries=max_retries,
+    )
+
+
+def _has_failed_ancestor(
+    task_graph: TaskGraph,
+    task_type: str,
+    entity_type: TaskEntityType,
+    entity_model: type[UserFileDO] | type[SummaryDO],
+) -> ColumnElement[bool] | None:
+    """Return an EXISTS predicate when any upstream ancestor of `task_type` is FAILED."""
+    ancestors = task_graph.ancestors(task_type)
+    if not ancestors:
+        return None
+    return (
+        select(SystemTaskDO.id)
+        .where(
+            SystemTaskDO.user_id == entity_model.user_id,
+            SystemTaskDO.entity_type == entity_type.value,
+            SystemTaskDO.entity_id == entity_model.id,
+            SystemTaskDO.task_type.in_(sorted(ancestors)),
+            SystemTaskDO.status == ProcessingStatus.FAILED,
+        )
+        .correlate(entity_model)
+        .exists()
     )
 
 
@@ -157,6 +194,9 @@ def _build_missing_file_conditions(
     for module in task_graph.for_entity_type(TaskEntityType.FILE).modules:
         if not task_graph.is_effectively_enabled(module.task_type):
             continue
+        ancestor_failed = _has_failed_ancestor(
+            task_graph, module.task_type, TaskEntityType.FILE, UserFileDO
+        )
         if module.scope == TaskScope.FILE:
             task_exists = select(SystemTaskDO.id).where(
                 SystemTaskDO.user_id == UserFileDO.user_id,
@@ -166,10 +206,17 @@ def _build_missing_file_conditions(
                 SystemTaskDO.key == "global",
             )
             if module.version is not None:
-                task_exists = task_exists.where(SystemTaskDO.data == module.version)
+                task_exists = task_exists.where(
+                    or_(
+                        SystemTaskDO.status != ProcessingStatus.COMPLETED,
+                        SystemTaskDO.data == module.version,
+                    )
+                )
             missing_cond: ColumnElement[bool] = ~task_exists.correlate(
                 UserFileDO
             ).exists()
+            if ancestor_failed is not None:
+                missing_cond = and_(~ancestor_failed, missing_cond)
             if not module.supports_standalone_images:
                 missing_cond = and_(
                     UserFileDO.file_name.ilike("%.note"),
@@ -186,7 +233,10 @@ def _build_missing_file_conditions(
             )
             if module.version is not None:
                 page_task_exists = page_task_exists.where(
-                    SystemTaskDO.data == module.version
+                    or_(
+                        SystemTaskDO.status != ProcessingStatus.COMPLETED,
+                        SystemTaskDO.data == module.version,
+                    )
                 )
             page_missing_exists: ColumnElement[bool] = (
                 select(NotePageContentDO.id)
@@ -198,6 +248,8 @@ def _build_missing_file_conditions(
                 .correlate(UserFileDO)
                 .exists()
             )
+            if ancestor_failed is not None:
+                page_missing_exists = and_(~ancestor_failed, page_missing_exists)
             if not module.supports_standalone_images:
                 page_missing_exists = and_(
                     UserFileDO.file_name.ilike("%.note"),
@@ -286,7 +338,13 @@ async def find_missing_summary_work_items(
                     SystemTaskDO.data == module.version,
                 )
             )
-        conditions.append(~task_exists.correlate(SummaryDO).exists())
+        missing_cond: ColumnElement[bool] = ~task_exists.correlate(SummaryDO).exists()
+        ancestor_failed = _has_failed_ancestor(
+            task_graph, module.task_type, TaskEntityType.SUMMARY, SummaryDO
+        )
+        if ancestor_failed is not None:
+            missing_cond = and_(~ancestor_failed, missing_cond)
+        conditions.append(missing_cond)
 
     async with session_manager.session() as session:
         stmt = (

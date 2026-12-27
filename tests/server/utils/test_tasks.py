@@ -75,7 +75,7 @@ async def test_get_and_update_task_status(
     assert failed.status == ProcessingStatus.FAILED
     assert failed.data is None
     assert failed.last_error == "boom"
-    assert failed.retry_count == 0
+    assert failed.retry_count == 1
 
     await update_task_status(
         session_manager,
@@ -88,7 +88,7 @@ async def test_get_and_update_task_status(
     )
     retried = await get_task(session_manager, user_id, entity_id, task_type, key)
     assert retried is not None
-    assert retried.retry_count == 1
+    assert retried.retry_count == 2
     assert retried.last_error == "boom again"
 
     await update_task_status(
@@ -189,3 +189,77 @@ async def test_task_status_rejects_contradictory_entity_type(
             ProcessingStatus.PENDING,
             entity_type=TaskEntityType.SUMMARY,
         )
+
+
+async def test_update_task_status_retry_count_transitions(
+    session_manager: DatabaseSessionManager,
+) -> None:
+    """Verify retry_count increments on FAILED, persists across PROCESSING, and resets otherwise."""
+    user_id = 42
+    task_type = TaskType.OCR_EXTRACTION
+
+    # Direct INSERT with FAILED starts retry_count at 1.
+    await update_task_status(
+        session_manager,
+        user_id,
+        601,
+        task_type,
+        "page_p1",
+        ProcessingStatus.FAILED,
+        error="initial fail",
+    )
+    inserted_failed = await get_task(
+        session_manager, user_id, 601, task_type, "page_p1"
+    )
+    assert inserted_failed is not None
+    assert inserted_failed.retry_count == 1
+
+    # PROCESSING -> FAILED -> PROCESSING -> FAILED preserves and increments retry_count.
+    await update_task_status(
+        session_manager, user_id, 602, task_type, "page_p1", ProcessingStatus.PROCESSING
+    )
+    processing_1 = await get_task(session_manager, user_id, 602, task_type, "page_p1")
+    assert processing_1 is not None
+    assert processing_1.retry_count == 0
+
+    await update_task_status(
+        session_manager,
+        user_id,
+        602,
+        task_type,
+        "page_p1",
+        ProcessingStatus.FAILED,
+        error="fail 1",
+    )
+    failed_1 = await get_task(session_manager, user_id, 602, task_type, "page_p1")
+    assert failed_1 is not None
+    assert failed_1.retry_count == 1
+
+    await update_task_status(
+        session_manager, user_id, 602, task_type, "page_p1", ProcessingStatus.PROCESSING
+    )
+    processing_2 = await get_task(session_manager, user_id, 602, task_type, "page_p1")
+    assert processing_2 is not None
+    assert processing_2.status == ProcessingStatus.PROCESSING
+    assert processing_2.retry_count == 1
+
+    await update_task_status(
+        session_manager,
+        user_id,
+        602,
+        task_type,
+        "page_p1",
+        ProcessingStatus.FAILED,
+        error="fail 2",
+    )
+    failed_2 = await get_task(session_manager, user_id, 602, task_type, "page_p1")
+    assert failed_2 is not None
+    assert failed_2.retry_count == 2
+
+    # Transitioning to PENDING resets retry_count to 0.
+    await update_task_status(
+        session_manager, user_id, 602, task_type, "page_p1", ProcessingStatus.PENDING
+    )
+    pending = await get_task(session_manager, user_id, 602, task_type, "page_p1")
+    assert pending is not None
+    assert pending.retry_count == 0
