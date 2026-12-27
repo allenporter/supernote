@@ -24,13 +24,31 @@ def test_load_cached_auth_no_cache_no_url(
     assert exc_info.value.code == 1
     captured = capsys.readouterr()
     assert "No cached credentials found" in captured.out
+    assert "Legacy pickle cache" not in captured.out
+
+
+def test_load_cached_auth_legacy_pkl_upgrade_hint(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Presence of a legacy ~/.cache/supernote.pkl prints an upgrade hint."""
+    legacy_path = os.path.expanduser("~/.cache/supernote.pkl")
+    os.makedirs(os.path.dirname(legacy_path), exist_ok=True)
+    with open(legacy_path, "wb") as f:
+        f.write(b"legacy-pickle")
+
+    with pytest.raises(SystemExit) as exc_info:
+        load_cached_auth()
+    assert exc_info.value.code == 1
+    captured = capsys.readouterr()
+    assert "Legacy pickle cache" in captured.out
+    assert "supernote cloud login" in captured.out
 
 
 def test_load_cached_auth_no_host_in_cache(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Cache without a server host exits cleanly with code 1."""
-    cache_path = os.path.expanduser("~/.cache/supernote.pkl")
+    cache_path = os.path.expanduser("~/.cache/supernote.json")
     FileCacheAuth(cache_path).save_credentials("token-123", "")
 
     with pytest.raises(SystemExit) as exc_info:
@@ -42,7 +60,7 @@ def test_load_cached_auth_no_host_in_cache(
 
 def test_load_cached_auth_success() -> None:
     """Valid cached credentials return FileCacheAuth and the cached host URL."""
-    cache_path = os.path.expanduser("~/.cache/supernote.pkl")
+    cache_path = os.path.expanduser("~/.cache/supernote.json")
     FileCacheAuth(cache_path).save_credentials("token-123", "http://cached-server:8080")
 
     auth, url = load_cached_auth()
@@ -55,7 +73,7 @@ async def test_server_url_override_precedence() -> None:
     with server_url_override("http://bootstrap.example"):
         assert load_cached_auth()[1] == "http://bootstrap.example"
 
-    cache_path = os.path.expanduser("~/.cache/supernote.pkl")
+    cache_path = os.path.expanduser("~/.cache/supernote.json")
     FileCacheAuth(cache_path).save_credentials("token-123", "http://cached.example")
 
     assert load_cached_auth()[1] == "http://cached.example"

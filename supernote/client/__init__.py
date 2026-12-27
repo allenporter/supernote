@@ -72,14 +72,14 @@ async with Supernote.from_token(
 
 ### Persistent File Cache (`Supernote.from_auth` + `FileCacheAuth`)
 
-Share credentials with the `supernote cloud` CLI (`~/.cache/supernote.pkl`) or manage custom token storage by subclassing `supernote.client.auth.AbstractAuth`:
+Share credentials with the `supernote cloud` CLI (`~/.cache/supernote.json`) or manage custom token storage by subclassing `supernote.client.auth.AbstractAuth`:
 
 ```python
 import os
 from supernote.client import Supernote
-from supernote.client.auth import FileCacheAuth
+from supernote.client.auth import DEFAULT_CACHE_PATH, FileCacheAuth
 
-cache_path = os.path.expanduser("~/.cache/supernote.pkl")
+cache_path = os.path.expanduser(DEFAULT_CACHE_PATH)
 auth = FileCacheAuth(cache_path)
 
 async with Supernote.from_auth(auth, host=auth.get_host()) as sn:

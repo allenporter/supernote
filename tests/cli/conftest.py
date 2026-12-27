@@ -35,7 +35,7 @@ class CliServerEnv:
 
 @pytest.fixture(autouse=True)
 def isolated_cli_home(tmp_path: Path) -> Generator[Path]:
-    """Redirect HOME to tmp_path so ~/.cache/supernote.pkl is isolated per test."""
+    """Redirect HOME to tmp_path so ~/.cache/supernote.json is isolated per test."""
     with patch.dict(os.environ, {"HOME": str(tmp_path)}):
         yield tmp_path
 
@@ -94,10 +94,10 @@ def cli_env(
     user_service: UserService,
     server_config: ServerConfig,
 ) -> CliServerEnv:
-    """Provide a running Supernote server and pre-populate ~/.cache/supernote.pkl."""
+    """Provide a running Supernote server and pre-populate ~/.cache/supernote.json."""
     base_url = str(client.make_url("")).rstrip("/")
     admin_token = auth_headers["x-access-token"]
-    cache_path = os.path.expanduser("~/.cache/supernote.pkl")
+    cache_path = os.path.expanduser("~/.cache/supernote.json")
     FileCacheAuth(cache_path).save_credentials(admin_token, base_url)
     return CliServerEnv(
         url=base_url,
