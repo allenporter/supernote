@@ -15,7 +15,7 @@ Includes startup recovery (`recover_tasks`), missing/version-outdated task disco
 
 import asyncio
 import logging
-from collections.abc import AsyncGenerator, Collection, Sequence
+from collections.abc import AsyncGenerator, Collection, Coroutine, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
@@ -130,6 +130,7 @@ class ProcessorService:
         self._entity_lock_refcounts: dict[ProcessorWorkItem, int] = {}
         self.workers: list[asyncio.Task] = []
         self.polling_task: asyncio.Task | None = None
+        self._recovery_tasks: set[asyncio.Task[Any]] = set()
         self._shutdown_event = asyncio.Event()
         self._processing_enabled = asyncio.Event()
         init_note_processing_metrics()
@@ -223,6 +224,12 @@ class ProcessorService:
         )
         logger.info("Registered %d processor modules.", len(self.task_graph))
 
+    def _spawn_recovery_task(self, coro: Coroutine[Any, Any, None]) -> None:
+        """Track a background recovery task so `stop()` cancels and awaits it."""
+        task = asyncio.create_task(coro)
+        self._recovery_tasks.add(task)
+        task.add_done_callback(self._recovery_tasks.discard)
+
     async def start(self) -> None:
         """Start the processor service workers and subscriptions."""
         logger.info("Starting ProcessorService...")
@@ -258,9 +265,9 @@ class ProcessorService:
             self.workers.append(worker)
 
         # Recover pending tasks
-        asyncio.create_task(self.recover_tasks())
+        self._spawn_recovery_task(self.recover_tasks())
         # Discover missing tasks
-        asyncio.create_task(self.recover_missing_tasks())
+        self._spawn_recovery_task(self.recover_missing_tasks())
 
         # Start Polling Loop
         self.polling_task = asyncio.create_task(self.poll_loop())
@@ -286,8 +293,8 @@ class ProcessorService:
         logger.info("ProcessorService queue processing resumed.")
 
         # Trigger immediate recovery scan on resume to pick up any pending work immediately
-        asyncio.create_task(self.recover_tasks())
-        asyncio.create_task(self.recover_missing_tasks())
+        self._spawn_recovery_task(self.recover_tasks())
+        self._spawn_recovery_task(self.recover_missing_tasks())
 
     def is_processing_enabled(self) -> bool:
         """Check if queue processing is enabled."""
@@ -298,19 +305,13 @@ class ProcessorService:
         logger.info("Stopping ProcessorService...")
         self._shutdown_event.set()
 
-        # Stop Polling
-        if self.polling_task:
-            self.polling_task.cancel()
-            try:
-                await self.polling_task
-            except asyncio.CancelledError:
-                pass
-
-        # Cancel workers
-        for worker in self.workers:
-            worker.cancel()
-
-        await asyncio.gather(*self.workers, return_exceptions=True)
+        tasks: list[asyncio.Task[Any]] = [*self.workers, *self._recovery_tasks]
+        if self.polling_task is not None:
+            tasks.append(self.polling_task)
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     def _should_process_file_path(self, file_path: str) -> bool:
         """Return True when `file_path` is a `.note` file or an allowed standalone image."""

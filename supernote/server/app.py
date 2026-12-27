@@ -163,6 +163,7 @@ def create_app(config: ServerConfig) -> web.Application:
 
     async def on_shutdown_handler(app: web.Application) -> None:
         await component_loader.async_stop_all(core)
+        await event_bus.wait_idle()
         await session_manager.close()
 
     app.on_shutdown.append(on_shutdown_handler)

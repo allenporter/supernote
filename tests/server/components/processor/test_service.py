@@ -4,6 +4,7 @@ import io
 import time
 from datetime import UTC, datetime
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -180,6 +181,56 @@ async def test_processor_lifecycle(processor_service: ProcessorService) -> None:
     assert processor_service._shutdown_event.is_set()
     for worker in processor_service.workers:
         assert worker.cancelled() or worker.done()
+
+
+@pytest.mark.parametrize("trigger", ["start", "resume"])
+async def test_stop_cancels_and_awaits_recovery_tasks(
+    processor_service: ProcessorService,
+    trigger: str,
+) -> None:
+    """Verify stop() cancels and awaits in-flight recovery tasks spawned by start() or resume()."""
+    started = {
+        "recover_tasks": asyncio.Event(),
+        "recover_missing_tasks": asyncio.Event(),
+    }
+    cancelled: set[str] = set()
+
+    def make_blocking_recovery(name: str):
+        async def _blocking(*_args: object, **_kwargs: object) -> None:
+            started[name].set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.add(name)
+                raise
+
+        return _blocking
+
+    with (
+        patch.object(
+            processor_service,
+            "recover_tasks",
+            side_effect=make_blocking_recovery("recover_tasks"),
+        ),
+        patch.object(
+            processor_service,
+            "recover_missing_tasks",
+            side_effect=make_blocking_recovery("recover_missing_tasks"),
+        ),
+    ):
+        await getattr(processor_service, trigger)()
+        async with asyncio.timeout(2.0):
+            for ev in started.values():
+                await ev.wait()
+
+        tracked = set(processor_service._recovery_tasks)
+        assert len(tracked) == 2
+
+        await processor_service.stop()
+
+    assert cancelled == {"recover_tasks", "recover_missing_tasks"}
+    assert all(task.cancelled() for task in tracked)
+    assert processor_service._recovery_tasks == set()
 
 
 async def test_processor_handles_event(processor_service: ProcessorService) -> None:

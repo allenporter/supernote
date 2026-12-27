@@ -5,6 +5,7 @@ when deployed behind a reverse proxy, with different proxy modes.
 """
 
 import argparse
+import asyncio
 import dataclasses
 import json
 import logging
@@ -18,7 +19,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient
 from pytest_aiohttp import AiohttpClient, AiohttpServer
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, text
 
 from supernote.models.file_device import FileUploadApplyLocalDTO
 from supernote.server.app import (
@@ -47,10 +48,12 @@ from supernote.server.components.webhooks import WebhooksComponent
 from supernote.server.config import AiConfig, ModelConfig, ProviderConfig, ServerConfig
 from supernote.server.core import ComponentLoader, ServerCore
 from supernote.server.db.models.user import UserDO
+from supernote.server.events import Event
 from supernote.server.keys import (
     COMPONENT_LOADER_KEY,
     COORDINATION_SERVICE_KEY,
     CORE_KEY,
+    EVENT_BUS_KEY,
     SESSION_MANAGER_KEY,
     USER_SERVICE_KEY,
 )
@@ -617,3 +620,49 @@ async def test_app_shutdown_closes_shared_ai_backend_sessions(
     assert openai_session.closed
     assert gemini_session.closed
     assert gemini_backend._client is None
+
+
+async def test_app_shutdown_drains_event_bus_before_closing_db(
+    aiohttp_client: AiohttpClient,
+    server_config: ServerConfig,
+    session_manager: Any,
+) -> None:
+    """App shutdown drains in-flight background event handlers before closing the DB."""
+    app = create_app(dataclasses.replace(server_config, web_enabled=False))
+    test_client = await aiohttp_client(app)
+
+    event_bus = app[EVENT_BUS_KEY]
+    app_session_manager = app[SESSION_MANAGER_KEY]
+    handler_started = asyncio.Event()
+    release_handler = asyncio.Event()
+    order: list[str] = []
+
+    async def slow_db_handler(_event: Event) -> None:
+        handler_started.set()
+        await release_handler.wait()
+        async with app_session_manager.session() as session:
+            await session.execute(text("SELECT 1"))
+        order.append("handler_done")
+
+    orig_close = app_session_manager.close
+
+    async def tracked_close() -> None:
+        order.append("db_close")
+        await orig_close()
+
+    event_bus.subscribe(Event, slow_db_handler)
+    with patch.object(app_session_manager, "close", side_effect=tracked_close):
+        await event_bus.publish(Event())
+        async with asyncio.timeout(2.0):
+            await handler_started.wait()
+
+        close_task = asyncio.create_task(test_client.close())
+        await asyncio.sleep(0.05)
+        assert order == []
+        assert not close_task.done()
+
+        release_handler.set()
+        async with asyncio.timeout(2.0):
+            await close_task
+
+    assert order == ["handler_done", "db_close"]
