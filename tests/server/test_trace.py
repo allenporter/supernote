@@ -3,6 +3,8 @@
 import asyncio
 import json
 import logging
+import os
+import stat
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -17,6 +19,7 @@ from supernote.server.trace import (
     TRUNCATE_BODY_LOG,
     SanitizedAccessLogger,
     _capture_request_body,
+    _write_trace_log,
     is_binary_content_type,
     redact_url,
     sanitize_body,
@@ -442,3 +445,53 @@ async def test_capture_request_body_omits_large_binary_and_unread_chunked(
 
     assert result == "<Binary or large body omitted>"
     read_mock.assert_not_awaited()
+
+
+async def test_write_trace_log_jsonl_and_permissions(tmp_path: Path) -> None:
+    """Verify _write_trace_log writes compact single-line JSONL with 0o600 permissions."""
+    trace_file = tmp_path / "logs" / "trace.jsonl"
+    config = ServerConfig(trace_log_file=str(trace_file))
+
+    await _write_trace_log(config, {"seq": 1, "nested": {"ok": True}})
+    await _write_trace_log(config, {"seq": 2})
+
+    lines = trace_file.read_text(encoding="utf-8").splitlines()
+    assert [json.loads(line) for line in lines] == [
+        {"seq": 1, "nested": {"ok": True}},
+        {"seq": 2},
+    ]
+    if os.name == "posix":
+        assert stat.S_IMODE(trace_file.stat().st_mode) == 0o600
+
+
+async def test_write_trace_log_rollover_to_backup(tmp_path: Path) -> None:
+    """Verify _write_trace_log rotates to <name>.1 when exceeding TRACE_LOG_MAX_BYTES."""
+    trace_file = tmp_path / "trace.jsonl"
+    backup_file = tmp_path / "trace.jsonl.1"
+    config = ServerConfig(trace_log_file=str(trace_file))
+
+    with patch("supernote.server.trace.TRACE_LOG_MAX_BYTES", 50):
+        await _write_trace_log(config, {"seq": 1, "msg": "a" * 20})
+        await _write_trace_log(config, {"seq": 2, "msg": "b" * 20})
+        await _write_trace_log(config, {"seq": 3, "msg": "c" * 20})
+
+    assert [
+        json.loads(line)["seq"] for line in backup_file.read_text().splitlines()
+    ] == [2]
+    assert [
+        json.loads(line)["seq"] for line in trace_file.read_text().splitlines()
+    ] == [3]
+    assert not (tmp_path / "trace.jsonl.2").exists()
+
+
+async def test_write_trace_log_concurrent_writes(tmp_path: Path) -> None:
+    """Verify concurrent _write_trace_log calls produce valid, non-interleaved JSONL."""
+    trace_file = tmp_path / "trace.jsonl"
+    config = ServerConfig(trace_log_file=str(trace_file))
+
+    await asyncio.gather(
+        *(_write_trace_log(config, {"seq": i, "payload": "x" * 200}) for i in range(20))
+    )
+
+    records = [json.loads(line) for line in trace_file.read_text().splitlines()]
+    assert {record["seq"] for record in records} == set(range(20))
