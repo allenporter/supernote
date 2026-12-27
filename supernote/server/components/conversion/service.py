@@ -13,12 +13,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import pypdfium2 as pdfium
 from aiohttp import web
 from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
@@ -59,6 +61,7 @@ from supernote.server.utils.paths import (
     get_conversion_pdf_path,
     get_conversion_pdf_prefix,
     get_page_png_path,
+    get_pdf_cover_png_path,
     get_summary_conversion_prefix,
     get_summary_handwriting_prefix,
     get_summary_handwriting_prefix_of,
@@ -175,6 +178,50 @@ def _convert_note_to_pdf_sync(
     )
 
 
+DEFAULT_PDF_COVER_MAX_DIMENSION = 600
+MAX_SOURCE_PDF_BYTES = 100 * 1024 * 1024
+_PDFIUM_RENDER_LOCK = threading.Lock()
+
+
+def _render_pdf_cover_to_png_sync(
+    pdf_bytes: bytes,
+    *,
+    max_dimension: int = DEFAULT_PDF_COVER_MAX_DIMENSION,
+) -> bytes | None:
+    """Render page 0 of a PDF document to a bounded PNG thumbnail in a worker thread."""
+    if not pdf_bytes:
+        return None
+    with _PDFIUM_RENDER_LOCK:
+        pdf: pdfium.PdfDocument | None = None
+        page: pdfium.PdfPage | None = None
+        bitmap: pdfium.PdfBitmap | None = None
+        try:
+            pdf = pdfium.PdfDocument(pdf_bytes)
+            if len(pdf) == 0:
+                return None
+            page = pdf[0]
+            width, height = page.get_size()
+            longest_edge = max(width, height)
+            if longest_edge <= 0:
+                return None
+            scale = min(max(max_dimension / longest_edge, 0.1), 4.0)
+            bitmap = page.render(scale=scale)
+            pil_image = bitmap.to_pil()
+            buf = BytesIO()
+            pil_image.save(buf, format="PNG", compress_level=6)
+            return buf.getvalue()
+        except pdfium.PdfiumError as err:
+            logger.debug("Unable to render PDF cover thumbnail: %s", err)
+            return None
+        finally:
+            if bitmap is not None:
+                bitmap.close()
+            if page is not None:
+                page.close()
+            if pdf is not None:
+                pdf.close()
+
+
 def _convert_note_to_png_pages_sync(blob_content: bytes) -> list[bytes]:
     """Helper to parse a note file and render every page to PNG in a synchronous context."""
     note = load_notebook(BytesIO(blob_content), policy="loose")
@@ -274,14 +321,64 @@ class ConversionService:
                 stmt = stmt.where(NotePageContentDO.page_index.in_(page_indices))
             return list((await session.execute(stmt)).scalars().all())
 
+    async def convert_cover_to_png(self, user: str, file_id: int) -> int | None:
+        """Ensure page 0 of a `.note` or `.pdf` file is rendered to PNG in CACHE_BUCKET."""
+        user_id, node = await self._get_required_note_node(user, file_id)
+        if node.file_name.lower().endswith(".pdf"):
+            return await self._convert_pdf_cover_to_png(user_id, node)
+        page_numbers = await self.convert_note_to_png(user, file_id, page_indices={0})
+        return page_numbers[0] if page_numbers else None
+
+    async def _convert_pdf_cover_to_png(
+        self, user_id: int, node: UserFileDO
+    ) -> int | None:
+        """Render and cache page 0 of a PDF file as a thumbnail PNG in CACHE_BUCKET."""
+        assert node.storage_key is not None and node.md5 is not None
+        cover_key = get_pdf_cover_png_path(
+            user_id=user_id, file_id=node.id, file_md5=node.md5
+        )
+        if await self.blob_storage.exists(CACHE_BUCKET, cover_key):
+            return 0
+
+        try:
+            pdf_bytes = await self.blob_storage.get_bytes(
+                USER_DATA_BUCKET,
+                node.storage_key,
+                max_bytes=MAX_SOURCE_PDF_BYTES,
+            )
+        except (FileNotFoundError, ValueError) as err:
+            logger.debug("Skipping PDF cover render for file %s: %s", node.id, err)
+            return None
+
+        png_bytes = await asyncio.to_thread(_render_pdf_cover_to_png_sync, pdf_bytes)
+        if png_bytes is None:
+            return None
+
+        await self.blob_storage.put(CACHE_BUCKET, cover_key, png_bytes)
+        return 0
+
     async def get_note_png_page(
         self, user: str, file_id: int, page_no: int
     ) -> ConvertedBlob | None:
-        """Resolve the CACHE_BUCKET blob and user-friendly filename for a converted note page PNG."""
+        """Resolve the CACHE_BUCKET blob and user-friendly filename for a converted note or PDF cover PNG."""
         resolved = await self._get_note_node_or_none(user, file_id)
         if not resolved:
             return None
-        _, node = resolved
+        user_id, node = resolved
+
+        if node.file_name.lower().endswith(".pdf"):
+            if page_no != 0 or not node.md5:
+                return None
+            cover_key = get_pdf_cover_png_path(
+                user_id=user_id, file_id=file_id, file_md5=node.md5
+            )
+            if not await self.blob_storage.exists(CACHE_BUCKET, cover_key):
+                return None
+            stem = Path(node.file_name).stem or f"pdf_{file_id}"
+            return ConvertedBlob(
+                storage_key=cover_key,
+                file_name=f"{stem}_page_0.png",
+            )
 
         async with self.session_manager.session() as session:
             stmt = select(NotePageContentDO.page_id).where(
@@ -551,16 +648,22 @@ class ConversionService:
     async def _delete_conversion_pdf_blobs(
         self, user_id: int, file_id: int, file_md5: str
     ) -> None:
-        """Delete cached on-demand PDF conversion blobs for a specific file MD5."""
+        """Delete cached on-demand PDF conversions and PDF cover thumbnails for a specific file MD5."""
         prefix = get_conversion_pdf_prefix(
             user_id=user_id, file_id=file_id, file_md5=file_md5
         )
-        for pdf_key in await self.blob_storage.list_blobs(CACHE_BUCKET, prefix):
+        keys = list(await self.blob_storage.list_blobs(CACHE_BUCKET, prefix))
+        keys.append(
+            get_pdf_cover_png_path(user_id=user_id, file_id=file_id, file_md5=file_md5)
+        )
+        for key in keys:
             try:
-                await self.blob_storage.delete(CACHE_BUCKET, pdf_key)
-            except (FileNotFoundError, OSError) as err:
+                await self.blob_storage.delete(CACHE_BUCKET, key)
+            except FileNotFoundError:
+                pass
+            except OSError as err:
                 logger.warning(
-                    "Failed to delete stale conversion blob %s: %s", pdf_key, err
+                    "Failed to delete stale conversion blob %s: %s", key, err
                 )
 
     async def _handle_vfs_content_updated(self, event: VfsContentUpdatedEvent) -> None:

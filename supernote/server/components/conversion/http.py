@@ -58,13 +58,10 @@ async def handle_extended_note_cover(request: web.Request) -> web.Response:
         return web.json_response(WebNoteCoverVO(url=None).to_dict())
 
     url_signer: UrlSigner = request.app[URL_SIGNER_KEY]
-    page_numbers = await conversion_service.convert_note_to_png(
-        user_email, req_dto.file_id, page_indices={0}
-    )
-    if not page_numbers:
+    page_no = await conversion_service.convert_cover_to_png(user_email, req_dto.file_id)
+    if page_no is None:
         return web.json_response(WebNoteCoverVO(url=None).to_dict())
 
-    page_no = page_numbers[0]
     path_to_sign = f"/api/oss/png/{req_dto.file_id}/{page_no}"
     signed_path = await url_signer.sign(path_to_sign, user=user_email, single_use=False)
     download_url = f"{get_request_base_url(request)}{signed_path}"

@@ -4,9 +4,12 @@ import base64
 import hashlib
 import re
 import zlib
+from io import BytesIO
 from pathlib import Path
 
 import pytest
+from PIL import Image
+from reportlab.pdfgen import canvas
 from sqlalchemy import text
 
 from supernote.models.summary import (
@@ -36,6 +39,7 @@ from supernote.server.exceptions import FileError, FileNotFound
 from supernote.server.services.blob import BlobStorage
 from supernote.server.utils.paths import (
     get_conversion_pdf_path,
+    get_pdf_cover_png_path,
     get_summary_handwriting_prefix,
 )
 from tests.server.components.conftest import LoadComponents
@@ -943,3 +947,101 @@ async def test_file_purge_cleans_up_conversion_pdf_blobs(
     await component_core.event_bus.wait_idle()
 
     assert await blob_storage.exists(CACHE_BUCKET, pdf_key) is False
+
+
+def _build_sample_pdf_bytes(title: str = "Hello Supernote PDF") -> bytes:
+    """Create a minimal valid 2-page PDF in memory using ReportLab."""
+    buf = BytesIO()
+    c = canvas.Canvas(buf, pagesize=(612, 792))
+    c.setFont("Helvetica-Bold", 24)
+    c.drawString(72, 700, title)
+    c.showPage()
+    c.drawString(72, 700, "Page 2")
+    c.showPage()
+    c.save()
+    return buf.getvalue()
+
+
+async def test_convert_cover_to_png_renders_caches_and_cleans_up_pdf(
+    component_core: ServerCore,
+    conversion_service: ConversionService,
+    blob_storage: BlobStorage,
+    test_user_id: int,
+    test_users: list[str],
+) -> None:
+    """PDF cover rendering caches a bounded PNG on page 0 and invalidates on overwrite/purge."""
+    user = test_users[0]
+    pdf_v1 = _build_sample_pdf_bytes("Cover V1")
+    md5_v1 = hashlib.md5(pdf_v1).hexdigest()
+    await blob_storage.put(USER_DATA_BUCKET, "sample_v1.pdf", pdf_v1)
+
+    entity = await component_core.file_service.finish_upload(
+        user, "Architecture.pdf", "/", md5_v1, "sample_v1.pdf"
+    )
+
+    page_no = await conversion_service.convert_cover_to_png(user, entity.id)
+    assert page_no == 0
+
+    cover_key = get_pdf_cover_png_path(
+        user_id=test_user_id, file_id=entity.id, file_md5=md5_v1
+    )
+    assert await blob_storage.exists(CACHE_BUCKET, cover_key) is True
+
+    resolved = await conversion_service.get_note_png_page(user, entity.id, 0)
+    assert resolved is not None
+    assert resolved.storage_key == cover_key
+    assert resolved.file_name == "Architecture_page_0.png"
+    assert await conversion_service.get_note_png_page(user, entity.id, 1) is None
+
+    png_bytes = await blob_storage.get_bytes(CACHE_BUCKET, cover_key)
+    assert png_bytes.startswith(b"\x89PNG")
+    with Image.open(BytesIO(png_bytes)) as img:
+        assert max(img.size) <= 600
+        assert min(img.size) > 0
+
+    # Cache hit: returns 0 without needing the source blob
+    await blob_storage.delete(USER_DATA_BUCKET, "sample_v1.pdf")
+    assert await conversion_service.convert_cover_to_png(user, entity.id) == 0
+
+    # Overwriting with new content invalidates the stale PDF cover
+    pdf_v2 = _build_sample_pdf_bytes("Cover V2")
+    md5_v2 = hashlib.md5(pdf_v2).hexdigest()
+    await blob_storage.put(USER_DATA_BUCKET, "sample_v2.pdf", pdf_v2)
+    await component_core.file_service.finish_upload(
+        user, "Architecture.pdf", "/", md5_v2, "sample_v2.pdf"
+    )
+    await component_core.event_bus.wait_idle()
+    assert await blob_storage.exists(CACHE_BUCKET, cover_key) is False
+
+    # Re-render v2 and verify purge deletes it
+    assert await conversion_service.convert_cover_to_png(user, entity.id) == 0
+    cover_key_v2 = get_pdf_cover_png_path(
+        user_id=test_user_id, file_id=entity.id, file_md5=md5_v2
+    )
+    assert await blob_storage.exists(CACHE_BUCKET, cover_key_v2) is True
+
+    await component_core.file_service.delete_item(user, entity.id)
+    recycled = await component_core.file_service.list_recycle(user)
+    await component_core.file_service.delete_from_recycle(user, [recycled[0].id])
+    await component_core.event_bus.wait_idle()
+    assert await blob_storage.exists(CACHE_BUCKET, cover_key_v2) is False
+
+
+async def test_convert_cover_to_png_returns_none_for_invalid_pdf(
+    component_core: ServerCore,
+    conversion_service: ConversionService,
+    blob_storage: BlobStorage,
+    test_user_id: int,
+    test_users: list[str],
+) -> None:
+    """Corrupt or unreadable PDFs return None gracefully instead of raising."""
+    assert test_user_id > 0
+    user = test_users[0]
+    bad_pdf = b"not a real pdf document"
+    md5 = hashlib.md5(bad_pdf).hexdigest()
+    await blob_storage.put(USER_DATA_BUCKET, "corrupt.pdf", bad_pdf)
+
+    entity = await component_core.file_service.finish_upload(
+        user, "Corrupt.pdf", "/", md5, "corrupt.pdf"
+    )
+    assert await conversion_service.convert_cover_to_png(user, entity.id) is None

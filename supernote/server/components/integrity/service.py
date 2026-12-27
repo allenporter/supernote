@@ -36,6 +36,7 @@ from supernote.server.utils.paths import (
     get_conversion_pdf_path,
     get_full_conversion_pdf_path,
     get_page_png_path,
+    get_pdf_cover_png_path,
     get_summary_handwriting_prefix,
     get_summary_handwriting_prefix_of,
     get_title_png_path,
@@ -1030,6 +1031,7 @@ class IntegrityService:
         for uid, fid, md5 in (await session.execute(conv_stmt)).all():
             if md5:
                 referenced.add(get_conversion_pdf_path(uid, fid, md5))
+                referenced.add(get_pdf_cover_png_path(uid, fid, md5))
 
         summary_stmt = select(
             SummaryDO.user_id, SummaryDO.id, SummaryDO.handwrite_md5

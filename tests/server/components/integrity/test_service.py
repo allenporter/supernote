@@ -26,6 +26,7 @@ from supernote.server.services.user import UserService
 from supernote.server.utils.paths import (
     get_conversion_pdf_path,
     get_page_png_path,
+    get_pdf_cover_png_path,
     get_summary_handwriting_prefix,
     get_title_png_path,
 )
@@ -607,6 +608,11 @@ async def test_verify_full_disk_two_way_checks(
             test_user_id, active_note.id, note_meta.content_md5, [0]
         ),
         b"pdf page",
+    )
+    await blob_storage.put(
+        CACHE_BUCKET,
+        get_pdf_cover_png_path(test_user_id, active_note.id, note_meta.content_md5),
+        b"pdf cover png",
     )
 
     clean_report = await integrity_service.verify_full_disk()

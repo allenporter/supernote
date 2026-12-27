@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from io import BytesIO
 from pathlib import Path
 
 import pytest
 from aiohttp.test_utils import TestClient
+from reportlab.pdfgen import canvas
 
 from supernote.client.device import DeviceClient
 from supernote.client.extended import ExtendedClient
@@ -182,6 +184,82 @@ async def test_extended_note_cover_returns_none_when_preview_disabled(
     disabled_vo = await extended_client.get_note_cover(file_id=9102)
     assert disabled_vo.success is True
     assert disabled_vo.url is None
+
+
+async def test_extended_note_cover_renders_pdf_thumbnail(
+    client: TestClient,
+    extended_client: ExtendedClient,
+    session_manager: DatabaseSessionManager,
+    test_user_id: int,
+) -> None:
+    """Verify POST /api/extended/file/note/cover renders page 0 of a PDF and serves a PNG."""
+    assert client.app is not None
+    buf = BytesIO()
+    c = canvas.Canvas(buf, pagesize=(612, 792))
+    c.drawString(72, 700, "PDF Thumbnail Preview")
+    c.showPage()
+    c.save()
+
+    file_id = 9103
+    storage_key = f"conversion_http_{file_id}.pdf"
+    await client.app[BLOB_STORAGE_KEY].put(
+        USER_DATA_BUCKET, storage_key, buf.getvalue()
+    )
+    async with session_manager.session() as session:
+        session.add(
+            UserFileDO(
+                id=file_id,
+                user_id=test_user_id,
+                directory_id=0,
+                file_name="Spec.pdf",
+                is_folder="N",
+                storage_key=storage_key,
+                md5=f"md5_{file_id}",
+            )
+        )
+        await session.commit()
+
+    cover_vo = await extended_client.get_note_cover(file_id=file_id)
+    assert cover_vo.success is True
+    assert cover_vo.url is not None
+    assert f"/api/oss/png/{file_id}/0?" in cover_vo.url
+
+    rel_url = "/" + cover_vo.url.split("/", 3)[3]
+    png_resp = await client.get(rel_url)
+    assert png_resp.status == 200
+    assert (await png_resp.read()).startswith(b"\x89PNG")
+
+
+async def test_extended_note_cover_returns_none_for_corrupt_pdf(
+    client: TestClient,
+    extended_client: ExtendedClient,
+    session_manager: DatabaseSessionManager,
+    test_user_id: int,
+) -> None:
+    """Verify POST /api/extended/file/note/cover returns url=None for unreadable PDFs."""
+    assert client.app is not None
+    file_id = 9104
+    storage_key = f"conversion_http_{file_id}.pdf"
+    await client.app[BLOB_STORAGE_KEY].put(
+        USER_DATA_BUCKET, storage_key, b"invalid pdf bytes"
+    )
+    async with session_manager.session() as session:
+        session.add(
+            UserFileDO(
+                id=file_id,
+                user_id=test_user_id,
+                directory_id=0,
+                file_name="Broken.pdf",
+                is_folder="N",
+                storage_key=storage_key,
+                md5=f"md5_{file_id}",
+            )
+        )
+        await session.commit()
+
+    cover_vo = await extended_client.get_note_cover(file_id=file_id)
+    assert cover_vo.success is True
+    assert cover_vo.url is None
 
 
 @pytest.mark.parametrize(

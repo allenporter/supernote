@@ -15,6 +15,7 @@ from supernote.server.utils.paths import (
     get_file_chunk_path,
     get_full_conversion_pdf_path,
     get_page_png_path,
+    get_pdf_cover_png_path,
     get_summary_conversion_prefix,
     get_summary_handwriting_prefix,
     get_summary_handwriting_prefix_of,
@@ -105,6 +106,16 @@ def test_get_conversion_pdf_path() -> None:
     for bad_md5 in ("", "../etc", "a/b", "a.b"):
         with pytest.raises(ValueError, match="file_md5"):
             get_conversion_pdf_prefix(1, 2, bad_md5)
+
+
+def test_get_pdf_cover_png_path() -> None:
+    assert (
+        get_pdf_cover_png_path(1, 2, "md5hash")
+        == "conversions/1/2/pdf_cover_md5hash.png"
+    )
+    for bad_md5 in ("", "../etc", "a/b", "a.b"):
+        with pytest.raises(ValueError, match="file_md5"):
+            get_pdf_cover_png_path(1, 2, bad_md5)
 
 
 def test_get_full_conversion_pdf_path() -> None:

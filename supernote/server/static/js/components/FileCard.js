@@ -73,11 +73,12 @@ export default {
                 return;
             }
             const ext = fileExt.value;
-            if (ext !== 'note' && !IMAGE_EXTENSIONS.has(ext)) {
+            const isServerRenderedCover = ext === 'note' || ext === 'pdf';
+            if (!isServerRenderedCover && !IMAGE_EXTENSIONS.has(ext)) {
                 coverUrl.value = null;
                 return;
             }
-            if (ext === 'note' && !isComponentRunning('conversion')) {
+            if (isServerRenderedCover && !isComponentRunning('conversion')) {
                 coverUrl.value = null;
                 return;
             }
@@ -85,10 +86,9 @@ export default {
 
             const targetId = props.file.id;
             try {
-                const resolvedUrl =
-                    ext === 'note'
-                        ? await fetchNoteCover(targetId)
-                        : await fetchDownloadUrl(targetId);
+                const resolvedUrl = isServerRenderedCover
+                    ? await fetchNoteCover(targetId)
+                    : await fetchDownloadUrl(targetId);
                 if (seq === activeCoverSeq && String(props.file?.id) === String(targetId)) {
                     coverUrl.value = resolvedUrl;
                 }
