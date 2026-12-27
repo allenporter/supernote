@@ -1,33 +1,25 @@
-# Benchmarking Handwriting OCR on Real Supernote Pages
+# Benchmarking Handwriting OCR on Supernote Pages
 
-If you write on a Supernote (or any e-ink tablet) and want searchable text, Markdown notes, or extracted tasks, you quickly run into a practical question: is built-in offline handwriting recognition good enough, or do you need a local desktop recognizer or a multimodal LLM?
+I wanted to know whether Supernote's built-in offline handwriting recognition was good enough for my notebooks, or whether running local desktop OCR or a vision LLM over exported pages made a real difference.
 
-Most comparisons online test a single tidy paragraph of cursive. Real notebooks are messier. They mix plain prose with Bullet Journal symbols, nested indentation, horizontal strikethroughs, two-column diagrams, bilingual vocabulary lists, and blank templates.
+My notebooks aren't neat paragraphs of cursive. They mix prose with Bullet Journal symbols, indented sub-items, horizontal strikethroughs, two-column diagrams, bilingual vocabulary lists, and blank templates. To see how different engines behave on that mix, I put together 30 Supernote pages (`supernote-ocr-suite-v1`) and ran three classes of recognizers over them:
 
-To answer this with real data rather than guesswork, we built a 30-page Supernote benchmark (`supernote-ocr-suite-v1`) and ran three very different classes of engines head-to-head:
+- Supernote on-device recognition (`myscript-iink-4.1.0` on Chauvet 3.30.45), running offline on the tablet from vector pen strokes.
+- Apple Vision (`vision-accurate` and `vision-fast`), running locally on macOS over rendered page PNGs.
+- Multimodal LLMs (`gemini-3.5-flash-lite`, `gemini-3.6-flash`, and `gemini-3.8-flash`), running with a structured Markdown prompt over rendered page PNGs.
 
-- Supernote on-device recognition (`myscript-iink-4.1.0` on Chauvet 3.30.45), running offline on the tablet using vector pen strokes.
-- Apple Vision (`vision-accurate` and `vision-fast`), running locally on macOS over rendered page PNGs with zero API cost.
-- Multimodal LLMs (`gemini-3.5-flash-lite`, `gemini-3.6-flash`, and `gemini-3.8-flash`), running with a structured prompt over rendered page PNGs.
-
-## The short version
-
-There is no single winner for every notebook. The right choice depends on what you actually write:
-
-1. **Plain prose and bilingual text:** Supernote's offline on-device recognizer (`1.2%` Mean CER, `97.8%` Word F1 on English prose; `4.4%` Mean CER on French/Spanish) and local Apple Vision (`3.0%` Mean CER, `93.0%` Word F1 on English prose) are already strong. You do not need a cloud LLM to make standard written pages searchable.
-2. **Bullet Journal Rapid Logging and strikethroughs:** Traditional OCR engines capture most of the words, but they drop or mangle hand-drawn signifiers (`•`, `X`, `>`, `<`, `o`, `*`) and horizontal strikethroughs (`0%–27%` symbol recall, `0%` strikethrough recall). A prompt-guided vision LLM jumps symbol recall to `90%–96%` and preserves nesting and strikethroughs reliably.
-3. **Bigger reasoning LLMs are not automatically better for OCR:** On this suite, `gemini-3.5-flash-lite` beat both `gemini-3.6-flash` and `gemini-3.8-flash` on overall character error rate (`2.3%` vs. `4.2%` and `5.6%`) while running `5.6×` to `8.4×` faster (`1.18 s` median latency). Heavier reasoning models spent extra tokens over-formatting ASCII alignment on diagrams, and the heaviest model timed out past 90 seconds on a 12-fret guitar tablature grid.
+The short version: on plain English prose and bilingual notes, Supernote's offline recognizer (1.2% mean CER on English, 4.4% on French/Spanish) and local Apple Vision (3.0% mean CER on English) already work well. Where traditional OCR falls apart is Bullet Journal signifiers, strikethroughs, and two-column layouts, where symbol recall drops to 0%–27%. The surprise on the LLM side was that the smallest model (`gemini-3.5-flash-lite`) beat both larger Flash models on character error rate (2.3% vs. 4.2% and 5.6%) while running 5–8× faster.
 
 ## The 30-page test suite
 
-The suite covers 25 real vector-stroke `.note` pages (Nomad dot-grid Bullet Journals, guitar fretboard and tuning diagrams, bilingual French/English and Spanish/English study notes, English prose, an empty template, and intentional edge cases) plus 5 deterministic synthetic Bullet Journal pages rendered as raster bitmaps.
+The suite contains 25 real vector-stroke `.note` pages (Nomad dot-grid Bullet Journals, guitar fretboard and tuning diagrams, bilingual French/English and Spanish/English study notes, English prose, an empty template, and a few deliberate edge cases) plus 5 synthetic Bullet Journal pages rendered as raster bitmaps.
 
-We measure four complementary dimensions because a single accuracy number hides how engines fail:
+A single accuracy score hides how engines fail on structured notes, so the harness tracks four metrics:
 
-- **Mean / Median CER (Character Error Rate):** Strict Levenshtein edit distance normalized by reference length. Sensitive to reading order, punctuation, and symbols.
-- **Content CER:** Case-insensitive CER after stripping Bullet Journal signifiers and strikethrough markers, isolating raw word accuracy from formatting.
-- **Word F1:** Order- and case-insensitive word multiset F1. Useful for judging searchability without penalizing 2D column-vs-row reading order.
-- **BuJo Symbol Recall, Indent, and Strike:** Fraction of Bullet Journal items whose exact signifier (`•`, `X`, `>`, `<`, `o`, `-`, `*`), 2-space nesting, and `~~strikethrough~~` survive transcription.
+- **Mean / Median CER (Character Error Rate):** Normalized Levenshtein edit distance against ground truth. Sensitive to reading order, punctuation, and symbols.
+- **Content CER:** Case-insensitive CER after stripping Bullet Journal signifiers and strikethrough markers, isolating word accuracy from formatting.
+- **Word F1:** Order- and case-insensitive word multiset F1. Useful for judging searchability without penalizing column-vs-row reading order on 2D layouts.
+- **BuJo Symbol Recall, Indent, and Strike:** Fraction of Bullet Journal items whose signifier (`•`, `X`, `>`, `<`, `o`, `-`, `*`), 2-space nesting, and `~~strikethrough~~` survive transcription.
 
 ## Overall results
 
@@ -40,11 +32,11 @@ We measure four complementary dimensions because a single accuracy number hides 
 | Gemini Flash | `gemini-3.6-flash` | 30 | 4.2% | 0.4% | 99.7% | 97.3% | 6,626 ms |
 | Gemini Flash (reasoning) | `gemini-3.8-flash` | 30 | 5.6% | 0.0% | 96.5% | 97.3% | 9,932 ms |
 
-*(Note: Supernote on-device ran on the 25 vector-stroke `.note` pages; the 5 synthetic Bullet Journal fixtures are raster-only bitmaps without a stroke layer. `gemini-3.8-flash` hit 1 timeout error at the 90-second per-page limit on a dense guitar tablature page. Full category breakdowns and raw JSON transcripts live in [OCR Provider Benchmarks](../../evals/ocr/README.md).)*
+Supernote on-device ran on the 25 vector-stroke `.note` pages (the 5 synthetic Bullet Journal fixtures are raster bitmaps without a stroke layer). `gemini-3.8-flash` hit one timeout at the 90-second per-page limit on a dense guitar tablature page. Full per-category tables and raw JSON transcripts are in [OCR Provider Benchmarks](../../evals/ocr/README.md).
 
-## Where each engine shines (and breaks)
+## Category breakdown
 
-Breaking results down by page category explains why aggregate averages can mislead:
+Aggregate averages hide huge swings across page types:
 
 | Category | Supernote On-Device (CER / Word F1) | Apple Vision Accurate (CER / Word F1) | Gemini 3.5 Flash-Lite (CER / Word F1) |
 | :--- | :---: | :---: | :---: |
@@ -55,19 +47,17 @@ Breaking results down by page category explains why aggregate averages can misle
 | Diagrams & 2D layouts (6 pages) | 24.6% / 55.2% | 30.2% / 64.1% | 4.5% / 99.0% |
 | Edge cases (4 pages) | 54.0% / 42.5% | 43.6% / 53.4% | 2.2% / 100.0% |
 
-Three patterns jump out immediately.
+### Straight prose and bilingual notes
 
-### 1. Offline recognition is genuinely good on straight text
+On English prose, Supernote's offline MyScript engine sits at 1.2% mean CER (97.8% Word F1) in 509 ms with no network calls or setup. With matching language dictionaries selected, it stays at 4.4% mean CER on French and Spanish study notes.
 
-On clean English prose, Supernote's built-in MyScript engine misses barely 1 character in 100 (`1.2%` Mean CER, `509 ms` median) with zero external dependencies. With matching language dictionaries selected, it also holds `4.4%` Mean CER on bilingual French and Spanish notes.
+Apple Vision's `vision-accurate` model is also solid for local macOS batch runs on exported PNGs or PDFs: 3.0% CER on English prose at 292 ms per page, and 5.2%–7.5% CER on bilingual Spanish/English pages with automatic language detection. Skip `vision-fast` for handwriting (72.8% mean CER); it uses Vision's older contour detector meant for printed text.
 
-Apple Vision's `vision-accurate` model is a pleasant surprise for macOS users who want local batch processing on exported PNGs or PDFs: `3.0%` CER on English prose at `292 ms` per page, and strong bilingual Spanish/English handling (`5.2%–7.5%` CER) with automatic language detection. Avoid `vision-fast` for handwriting (`72.8%` Mean CER); it uses Vision's legacy contour detector built for printed text.
+### Bullet Journal signifiers and strikethroughs
 
-### 2. Bullet Journal symbols and strikethroughs separate OCR from VLMs
+Here is a single handwritten Nomad page (`bujo_monthly_november_backlog`) mixing nested project lists, Bullet Journal signifiers (`-`, `X`, `<`, `•`), and a crossed-out item.
 
-Look at what actually happens on a real handwritten Nomad page (`bujo_monthly_november_backlog`), which mixes nested project lists, Bullet Journal signifiers (`-`, `X`, `<`, `•`), and a crossed-out task:
-
-**Ground truth:**
+Ground truth:
 
 ```markdown
 NOVEMBER
@@ -85,7 +75,7 @@ NOVEMBER
   • profile encoder
 ```
 
-**Supernote on-device (`9.8%` CER, `86.7%` Word F1, `27.3%` BuJo Symbol Recall, `1.03 s`):**
+Supernote on-device (9.8% CER, 86.7% Word F1, 27.3% BuJo Symbol Recall, 1.03 s):
 
 ```text
 NOVEMBER
@@ -102,7 +92,7 @@ NOVEMBER
 - reduce latman by 58 %- profile encoder
 ```
 
-**Apple Vision accurate (`33.3%` CER, `66.7%` Word F1, `9.1%` BuJo Symbol Recall, `0.67 s`):**
+Apple Vision accurate (33.3% CER, 66.7% Word F1, 9.1% BuJo Symbol Recall, 0.67 s):
 
 ```text
 NOVEMBER
@@ -119,7 +109,7 @@ rewrite entire spy 38%
 ... (remaining two lines garbled)
 ```
 
-**Gemini 3.5 Flash-Lite (`1.0%` CER, `100.0%` Word F1, `90.9%` BuJo Symbol Recall, `1.22 s`):**
+Gemini 3.5 Flash-Lite (1.0% CER, 100.0% Word F1, 90.9% BuJo Symbol Recall, 1.22 s):
 
 ```markdown
 NOVEMBER
@@ -137,32 +127,26 @@ NOVEMBER
   • profile encoder
 ```
 
-Notice the nuance. If you only need to search for `"faucet"` or `"cat carrier"`, Supernote's offline transcript already finds them. If you want downstream automation (importing open tasks into Obsidian or a task manager while ignoring crossed-out items), losing `<` (`4 cat carrier options`) and dropping the strikethrough on `revamp plan for network` silently turns cancelled notes into active tasks.
+If you only need full-text search for "faucet" or "cat carrier", Supernote's offline transcript already gets you there. If a downstream script parses open tasks into Obsidian or a task list, turning `<` into `4` and dropping the strikethrough on `revamp plan for network` turns cancelled work back into open tasks.
 
-### 3. 2D layouts and reasoning-token traps
+### Multi-column layouts and reasoning overhead
 
-On multi-column layouts (a 1–30 monthly calendar spread or two-column guitar CAGED chord shapes), line-based recognizers scramble reading order. Apple Vision often reads column-first instead of row-first, which hurts sequence CER (`30.2%`) even when word capture is decent (`64.1%` Word F1).
+On multi-column spreads (a 1–30 monthly calendar or two-column guitar CAGED chord shapes), line-oriented OCR scrambles reading order. Apple Vision frequently reads column-first instead of row-first, which inflates sequence CER (30.2%) even when it catches most of the words (64.1% Word F1).
 
-On the LLM side, heavier reasoning models (`gemini-3.6-flash` and `gemini-3.8-flash`) actually scored *worse* on diagram CER (`14.5%` and `22.9%` vs. `4.5%` for `gemini-3.5-flash-lite`) despite near-perfect Word F1. They spent extra reasoning tokens trying to align optional ASCII pipe (`|`) columns in guitar fretboard tables, pushing P95 latency to `17.5 s` and `40.3 s` (plus one 90-second timeout). For handwriting transcription, a fast non-reasoning vision model sits cleanly on the Pareto frontier.
+With the Gemini models, more reasoning got in the way on diagrams. `gemini-3.6-flash` and `gemini-3.8-flash` posted 14.5% and 22.9% diagram CER compared to 4.5% for `gemini-3.5-flash-lite`, even though their Word F1 stayed high. They burned extra thinking tokens trying to align optional ASCII pipe (`|`) columns in guitar tablature grids, driving P95 latency to 17.5 s and 40.3 s (and triggering one 90-second timeout). For page transcription, the smaller non-reasoning model was both faster and more accurate.
 
-## Limits of this benchmark
+## Caveats
 
-Take these numbers with a few honest caveats:
+A few limits to keep in mind before reading too much into these numbers:
 
-- At 30 pages, the corpus is large enough to expose structural failure modes (strikethroughs, columns, signifiers, timeouts), not large enough to rank closely matched models to the decimal point.
-- The real Bullet Journal and guitar pages come from a small set of real Supernote notebooks rather than dozens of distinct writers, and 5 Bullet Journal pages are synthetic fixtures.
-- Vision LLMs show slight run-to-run variation on ambiguous strokes (for example, turning `1108 SAT` into `11.08 SAT` or `>` into `•`).
-- Supernote's on-device recognizer intentionally ignores Marker and Highlighter strokes, which accounts for most of its error rate on the 4 `edge_cases` fixtures (such as giant marker digits and highlighter overlays).
-- Local open-weight VLMs such as Ollama `gemma3:27b` or `qwen2.5-vl` are strong local middle-ground candidates between Apple Vision and cloud APIs, and are not yet included in this checked-in table.
+- With only 30 pages, this suite surfaces structural failure modes (strikethroughs, columns, signifiers, timeouts), while small percentage gaps between close models are mostly noise.
+- Most of the handwritten Bullet Journal and guitar pages come from a small set of real Supernote notebooks, so handwriting diversity is narrow, and 5 Bullet Journal pages are synthetic fixtures.
+- Vision LLMs have slight run-to-run variation on ambiguous strokes (for instance, reading `1108 SAT` as `11.08 SAT` or `>` as `•`).
+- Supernote's on-device recognizer ignores Marker and Highlighter strokes by design, which accounts for most of its errors on the 4 `edge_cases` fixtures (giant marker digits and highlighter overlays).
+- Local open-weight vision models (such as Ollama `gemma3:27b` or `qwen2.5-vl`) aren't in this checked-in run yet, even though they sit right between Apple Vision and cloud APIs for privacy-focused setups.
 
-## Practical takeaway
-
-Match the recognizer to the job instead of defaulting to the heaviest model:
-
-- Use **Supernote's built-in offline recognition** if you write mostly prose or bilingual notes and want zero setup and full offline privacy.
-- Use **Apple Vision (`vision-accurate`)** on macOS if you batch-process exported PNGs or PDFs of clean notes locally and want sub-second speed without an API key.
-- Use a **fast, lightweight vision LLM** (cloud or local Ollama/vLLM) when your notebooks rely on Bullet Journal signifiers, strikethroughs, indented outlines, tables, or diagrams that downstream tools need to parse accurately.
+If your notebooks are mostly prose or language notes, Supernote's built-in offline recognition (or Apple Vision on macOS for batch exports) already handles search well without an API key. A lightweight vision LLM only starts paying off once you rely on Bullet Journal signifiers, strikethroughs, nested outlines, or 2D diagrams that downstream tools have to parse.
 
 ---
 
-*Methodology, dataset fixtures, raw per-page JSON transcripts, and scripts to run your own local or cloud models against the same suite live in [`evals/ocr/`](../../evals/ocr/README.md).*
+*Dataset fixtures, raw per-page JSON transcripts, and scripts to run local or cloud models against the same suite are in [`evals/ocr/`](../../evals/ocr/README.md).*
