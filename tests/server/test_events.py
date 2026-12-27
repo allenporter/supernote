@@ -411,3 +411,92 @@ async def test_local_event_bus_include_subclasses_opt_in() -> None:
         "exact:NoteProcessingCompletedEvent",
         "subclass:NotePageTranscribedEvent",
     ]
+
+
+async def test_local_event_bus_unsubscribe_stops_background_delivery_and_is_idempotent() -> (
+    None
+):
+    bus = LocalEventBus()
+    received_a: list[int] = []
+    received_b: list[int] = []
+
+    async def on_a(event: SyncCompletedEvent) -> None:
+        received_a.append(event.user_id)
+
+    async def on_b(event: SyncCompletedEvent) -> None:
+        received_b.append(event.user_id)
+
+    unsubscribe_a = bus.subscribe(SyncCompletedEvent, on_a)
+    bus.subscribe(SyncCompletedEvent, on_b)
+
+    await bus.publish(SyncCompletedEvent(user_id=1))
+    await bus.wait_idle()
+    assert received_a == [1]
+    assert received_b == [1]
+
+    unsubscribe_a()
+    unsubscribe_a()
+
+    await bus.publish(SyncCompletedEvent(user_id=2))
+    await bus.wait_idle()
+    assert received_a == [1]
+    assert received_b == [1, 2]
+
+
+async def test_local_event_bus_unsubscribe_inline_and_include_subclasses() -> None:
+    bus = LocalEventBus()
+    subclass_received: list[str] = []
+    exact_received: list[str] = []
+
+    async def on_subclasses(event: NoteProcessingCompletedEvent) -> None:
+        subclass_received.append(event.file_path)
+
+    async def on_exact(event: NotePageTranscribedEvent) -> None:
+        exact_received.append(event.page_id)
+
+    unsubscribe_subclasses = bus.subscribe(
+        NoteProcessingCompletedEvent,
+        on_subclasses,
+        inline=True,
+        include_subclasses=True,
+    )
+    bus.subscribe(NotePageTranscribedEvent, on_exact, inline=True)
+
+    ev_first = NotePageTranscribedEvent(
+        user_id=1, file_id=10, file_path="a.note", page_id="p1", text_content="hi"
+    )
+    ev_second = NotePageTranscribedEvent(
+        user_id=1, file_id=10, file_path="b.note", page_id="p2", text_content="bye"
+    )
+
+    await bus.publish(ev_first)
+    assert subclass_received == ["a.note"]
+    assert exact_received == ["p1"]
+
+    unsubscribe_subclasses()
+    await bus.publish(ev_second)
+    assert subclass_received == ["a.note"]
+    assert exact_received == ["p1", "p2"]
+
+
+async def test_local_event_bus_unsubscribe_removes_only_matching_registration() -> None:
+    bus = LocalEventBus()
+    calls: list[int] = []
+
+    async def handler(event: SyncCompletedEvent) -> None:
+        calls.append(event.user_id)
+
+    unsubscribe_first = bus.subscribe(SyncCompletedEvent, handler, inline=True)
+    unsubscribe_second = bus.subscribe(SyncCompletedEvent, handler, inline=True)
+
+    await bus.publish(SyncCompletedEvent(user_id=1))
+    assert calls == [1, 1]
+
+    unsubscribe_first()
+    unsubscribe_first()
+    await bus.publish(SyncCompletedEvent(user_id=2))
+    assert calls == [1, 1, 2]
+
+    unsubscribe_second()
+    await bus.publish(SyncCompletedEvent(user_id=3))
+    assert calls == [1, 1, 2]

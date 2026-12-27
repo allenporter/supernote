@@ -583,7 +583,9 @@ class LocalEventBus:
     """A simple in-process event bus using asyncio."""
 
     def __init__(self) -> None:
-        self._subscriptions: list[tuple[type[Event], EventHandler, bool, bool]] = []
+        self._subscriptions: dict[
+            object, tuple[type[Event], EventHandler, bool, bool]
+        ] = {}
         self._background_tasks: set[asyncio.Task[None]] = set()
 
     def subscribe[E: Event](
@@ -593,26 +595,32 @@ class LocalEventBus:
         *,
         inline: bool = False,
         include_subclasses: bool = False,
-    ) -> None:
-        """Subscribe a handler to an event type.
+    ) -> Callable[[], None]:
+        """Subscribe a handler to an event type and return an idempotent unsubscribe callback.
 
         When `inline=True`, `publish()` awaits the handler directly in subscription
         order before returning. When `include_subclasses=True`, the handler also
         receives instances of any subclass of `event_type` (e.g. subscribing to
         `DomainEvent` captures all domain events including component-defined ones).
         """
-        self._subscriptions.append((event_type, handler, inline, include_subclasses))
+        token = object()
+        self._subscriptions[token] = (event_type, handler, inline, include_subclasses)
         logger.debug(
             f"Subscribed {handler} to {event_type.__name__} "
             f"(inline={inline}, include_subclasses={include_subclasses})"
         )
+
+        def unsubscribe() -> None:
+            self._subscriptions.pop(token, None)
+
+        return unsubscribe
 
     async def publish(self, event: Event) -> None:
         """Publish an event to all matching subscribers in registration order."""
         event_type = type(event)
         matched = [
             (handler, inline)
-            for sub_type, handler, inline, include_subclasses in self._subscriptions
+            for sub_type, handler, inline, include_subclasses in self._subscriptions.values()
             if (
                 isinstance(event, sub_type)
                 if include_subclasses
