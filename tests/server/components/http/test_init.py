@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 import pytest
@@ -110,8 +111,10 @@ async def test_http_component_proxy_modes_and_validation(
         )
 
 
-async def test_error_handling_middleware_translates_exceptions() -> None:
-    """Verify error_handling_middleware maps SupernoteError and unexpected exceptions while passing HTTPException."""
+async def test_error_handling_middleware_translates_exceptions(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Verify error_handling_middleware maps SupernoteError and sanitizes unexpected exceptions."""
 
     async def handle_ok(_request: web.Request) -> web.Response:
         return web.json_response({"success": True})
@@ -158,12 +161,14 @@ async def test_error_handling_middleware_translates_exceptions() -> None:
         assert resp.status == 302
         assert resp.headers["Location"] == "/redirect-target"
 
-        resp = await client.get("/unexpected")
+        with caplog.at_level(logging.ERROR):
+            resp = await client.get("/unexpected")
         assert resp.status == 500
         body = await resp.json()
         assert body["success"] is False
         assert body["errorCode"] == ErrorCode.INTERNAL_ERROR.value
-        assert body["errorMsg"] == "boom"
+        assert body["errorMsg"] == "Internal server error"
+        assert "boom" in caplog.text
 
         resp = await client.get("/does-not-exist")
         assert resp.status == 404

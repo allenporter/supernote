@@ -45,9 +45,13 @@ class SupernoteError(Exception):
 
     @classmethod
     def uncaught(cls, err: Exception) -> Self:
-        """Wrap an uncaught exception in a SupernoteError."""
-        logger.exception(f"Uncaught exception: {err}")
-        return cls(str(err), error_code=ErrorCode.INTERNAL_ERROR, status_code=500)
+        """Wrap an uncaught exception in a sanitized SupernoteError."""
+        logger.exception("Uncaught exception", exc_info=err)
+        return cls(
+            "Internal server error",
+            error_code=ErrorCode.INTERNAL_ERROR,
+            status_code=500,
+        )
 
 
 class FileError(SupernoteError):
