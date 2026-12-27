@@ -439,4 +439,6 @@ async def test_oauth_unhandled_exception_returns_sanitized_json_500(
     }
     assert secret_detail not in raw_body
     assert "Traceback" not in raw_body
+    error_records = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert len(error_records) == 1
     assert secret_detail in caplog.text

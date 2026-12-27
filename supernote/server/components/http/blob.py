@@ -60,7 +60,9 @@ def _build_download_headers(
     content_type = guessed_type or "application/octet-stream"
 
     is_safe_inline_type = content_type in _SAFE_INLINE_MIME_TYPES
-    disposition_type = "inline" if (inline and is_safe_inline_type) else "attachment"
+    is_inline = inline and is_safe_inline_type
+    disposition_type = "inline" if is_inline else "attachment"
+    frame_ancestors = "'self'" if is_inline else "'none'"
     safe_file_name = (
         file_name.replace("\r", "")
         .replace("\n", "")
@@ -72,9 +74,10 @@ def _build_download_headers(
         "Content-Type": content_type,
         "Content-Disposition": f'{disposition_type}; filename="{safe_file_name}"',
         "X-Content-Type-Options": "nosniff",
-        "X-Frame-Options": "SAMEORIGIN" if disposition_type == "inline" else "DENY",
+        "X-Frame-Options": "SAMEORIGIN" if is_inline else "DENY",
         "Content-Security-Policy": (
-            "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox"
+            "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; "
+            f"frame-ancestors {frame_ancestors}; sandbox"
         ),
         "Content-Length": str(content_length),
         "Accept-Ranges": "bytes",

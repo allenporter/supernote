@@ -31,9 +31,11 @@ from mcp.shared.auth import (
 )
 from pydantic import AnyHttpUrl, AnyUrl, ValidationError
 from starlette.applications import Starlette
+from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import RedirectResponse, Response
 from starlette.routing import Route
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from supernote.models.base import BaseResponse, create_error_response
 from supernote.models.extended import OAuthGrantListResponseVO
@@ -118,6 +120,33 @@ async def _internal_server_error(request: Request, exc: Exception) -> Response:
     )
 
 
+class _SanitizedErrorMiddleware:
+    """Catch unhandled ASGI exceptions without re-raising into aiohttp."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        response_started = False
+
+        async def _send(message: Message) -> None:
+            nonlocal response_started
+            if message["type"] == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await self.app(scope, receive, _send)
+        except Exception as exc:
+            response = await _internal_server_error(Request(scope), exc)
+            if not response_started:
+                await response(scope, receive, send)
+
+
 def create_auth_app(
     user_service: UserService,
     grant_store: OAuthGrantStore,
@@ -166,6 +195,7 @@ def create_auth_app(
     app = Starlette(
         routes=routes,
         debug=False,
+        middleware=[Middleware(_SanitizedErrorMiddleware)],
         exception_handlers={
             ClientMetadataUnavailableError: _client_metadata_unavailable,
             _BridgeError: _bridge_error,

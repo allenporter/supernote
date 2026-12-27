@@ -427,8 +427,14 @@ async def test_oss_download_content_type_and_disposition(
     expected_mimes = (
         (expected_mime,) if isinstance(expected_mime, str) else expected_mime
     )
-    expected_csp = (
-        "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox"
+    expected_default_csp = (
+        "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; "
+        "frame-ancestors 'none'; sandbox"
+    )
+    inline_frame_ancestors = "'self'" if can_inline else "'none'"
+    expected_inline_csp = (
+        "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; "
+        f"frame-ancestors {inline_frame_ancestors}; sandbox"
     )
 
     # Default download (without inline=1) always uses attachment
@@ -436,7 +442,7 @@ async def test_oss_download_content_type_and_disposition(
     assert resp_default.status == 200
     assert resp_default.headers.get("Content-Type") in expected_mimes
     assert resp_default.headers.get("X-Content-Type-Options") == "nosniff"
-    assert resp_default.headers.get("Content-Security-Policy") == expected_csp
+    assert resp_default.headers.get("Content-Security-Policy") == expected_default_csp
     assert (
         resp_default.headers.get("Content-Disposition")
         == f'attachment; filename="{file_name}"'
@@ -448,7 +454,7 @@ async def test_oss_download_content_type_and_disposition(
     assert resp_inline.status == 200
     assert resp_inline.headers.get("Content-Type") in expected_mimes
     assert resp_inline.headers.get("X-Content-Type-Options") == "nosniff"
-    assert resp_inline.headers.get("Content-Security-Policy") == expected_csp
+    assert resp_inline.headers.get("Content-Security-Policy") == expected_inline_csp
     expected_disposition = "inline" if can_inline else "attachment"
     assert (
         resp_inline.headers.get("Content-Disposition")
