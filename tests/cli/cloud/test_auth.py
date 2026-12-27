@@ -69,7 +69,7 @@ async def test_cloud_keys_cli_and_headless_api_key_execution(
     assert key_id in list_out
     assert "Headless Script" in list_out
 
-    cache_path = Path(os.path.expanduser("~/.cache/supernote.pkl"))
+    cache_path = Path(os.path.expanduser("~/.cache/supernote.json"))
     saved_cache = cache_path.read_bytes()
     cache_path.unlink()
     try:

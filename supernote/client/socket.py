@@ -12,6 +12,7 @@ import json
 import logging
 from collections.abc import AsyncIterator
 from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import socketio
 
@@ -29,6 +30,21 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_TIMEOUT: float = 5.0
 """Default timeout in seconds for Socket.IO request/response operations."""
+
+_REDACTED_QUERY_PARAMS = frozenset({"token", "sign"})
+
+
+def _redact_url_query(url: str) -> str:
+    """Mask sensitive query parameters in a URL before debug logging."""
+    parts = urlsplit(url)
+    redacted_query = urlencode(
+        [
+            (k, "***" if k.lower() in _REDACTED_QUERY_PARAMS else v)
+            for k, v in parse_qsl(parts.query, keep_blank_values=True)
+        ],
+        safe="*",
+    )
+    return urlunsplit(parts._replace(query=redacted_query))
 
 
 class SupernoteSocketClient:
@@ -114,7 +130,7 @@ class SupernoteSocketClient:
         )
 
         url = f"{self.host}/?{query_string}"
-        logger.debug("Connecting to Socket.IO server at %s", url)
+        logger.debug("Connecting to Socket.IO server at %s", _redact_url_query(url))
         await self._sio.connect(
             url,
             socketio_path="socket.io",

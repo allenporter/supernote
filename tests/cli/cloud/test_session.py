@@ -30,7 +30,7 @@ def test_load_cached_auth_no_host_in_cache(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Cache without a server host exits cleanly with code 1."""
-    cache_path = os.path.expanduser("~/.cache/supernote.pkl")
+    cache_path = os.path.expanduser("~/.cache/supernote.json")
     FileCacheAuth(cache_path).save_credentials("token-123", "")
 
     with pytest.raises(SystemExit) as exc_info:
@@ -42,7 +42,7 @@ def test_load_cached_auth_no_host_in_cache(
 
 def test_load_cached_auth_success() -> None:
     """Valid cached credentials return FileCacheAuth and the cached host URL."""
-    cache_path = os.path.expanduser("~/.cache/supernote.pkl")
+    cache_path = os.path.expanduser("~/.cache/supernote.json")
     FileCacheAuth(cache_path).save_credentials("token-123", "http://cached-server:8080")
 
     auth, url = load_cached_auth()
@@ -55,7 +55,7 @@ async def test_server_url_override_precedence() -> None:
     with server_url_override("http://bootstrap.example"):
         assert load_cached_auth()[1] == "http://bootstrap.example"
 
-    cache_path = os.path.expanduser("~/.cache/supernote.pkl")
+    cache_path = os.path.expanduser("~/.cache/supernote.json")
     FileCacheAuth(cache_path).save_credentials("token-123", "http://cached.example")
 
     assert load_cached_auth()[1] == "http://cached.example"

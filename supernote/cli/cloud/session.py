@@ -11,7 +11,7 @@ from contextvars import ContextVar
 from typing import Any
 
 from supernote.client import Supernote
-from supernote.client.auth import ConstantAuth, FileCacheAuth
+from supernote.client.auth import DEFAULT_CACHE_PATH, ConstantAuth, FileCacheAuth
 
 __all__ = [
     "api_key_override",
@@ -73,7 +73,7 @@ def load_cached_auth() -> tuple[ConstantAuth | FileCacheAuth, str]:
     """
     url = _server_url_override.get() or os.environ.get("SUPERNOTE_URL")
     api_key = _api_key_override.get() or os.environ.get("SUPERNOTE_API_KEY")
-    cache_path = os.path.expanduser("~/.cache/supernote.pkl")
+    cache_path = os.path.expanduser(DEFAULT_CACHE_PATH)
 
     if api_key:
         if not url and os.path.exists(cache_path):

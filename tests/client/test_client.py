@@ -592,3 +592,74 @@ async def test_concurrent_401_requests_deduplicate_refresh(
     assert [r.data for r in results] == ["n0", "n1", "n2", "n3", "n4"]
     assert auth.actual_refreshes == 1
     assert auth.refresh_calls == ["stale-token"] * 5
+
+
+async def test_post_json_debug_logs_redact_sensitive_fields(
+    client: Client,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Verify DEBUG logs scrub passwords, tokens, API keys, and secrets recursively."""
+    secret_values = [
+        "super-secret-password",
+        "old-pw-value",
+        "new-pw-value",
+        "jwt-token-val",
+        "access-tok-camel",
+        "access-tok-snake",
+        "refresh-tok-camel",
+        "refresh-tok-snake",
+        "api-key-snake-val",
+        "api-key-camel-val",
+        "generic-secret-val",
+        "generic-key-val",
+        "whsec-123456",
+        "oauth-client-secret-val",
+        "sn_0123456789abcdef0123456789abcdef",
+        "query-secret-token",
+    ]
+    payload = {
+        "input": "visible-value",
+        "email": "alice@example.com",
+        "password": "super-secret-password",
+        "oldPassword": "old-pw-value",
+        "NEWPASSWORD": "new-pw-value",
+        "nested": {
+            "token": "jwt-token-val",
+            "accessToken": "access-tok-camel",
+            "access_token": "access-tok-snake",
+            "refreshToken": "refresh-tok-camel",
+            "refresh_token": "refresh-tok-snake",
+            "api_key": "api-key-snake-val",
+            "apiKey": "api-key-camel-val",
+            "secret": "generic-secret-val",
+            "key": "generic-key-val",
+            "webhook_secret": "whsec-123456",
+            "client_secret": "oauth-client-secret-val",
+        },
+        "items": [
+            {"note": "Bearer sn_0123456789abcdef0123456789abcdef"},
+            {"label": "keep-me"},
+        ],
+    }
+
+    with caplog.at_level(logging.DEBUG, logger="supernote.client.client"):
+        resp = await client.post_json(
+            "post-url",
+            SimpleResponse,
+            params={"token": "query-secret-token", "page": "1"},
+            json=payload,
+        )
+
+    client_logs = "\n".join(
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "supernote.client.client"
+    )
+    assert resp.success
+    assert resp.data == "visible-value"
+    assert "visible-value" in client_logs
+    assert "alice@example.com" in client_logs
+    assert "keep-me" in client_logs
+    assert "***" in client_logs
+    for secret in secret_values:
+        assert secret not in client_logs

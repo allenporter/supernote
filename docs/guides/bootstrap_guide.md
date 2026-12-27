@@ -136,7 +136,7 @@ You will be prompted for a password (or pass `--password`). With Docker, prefix 
 supernote cloud login you@example.com --url http://localhost:8080
 ```
 
-This caches your session in `~/.cache/supernote.pkl` so later `supernote cloud` and `supernote admin` commands do not need `--url` or your password again.
+This caches your session in `~/.cache/supernote.json` so later `supernote cloud` and `supernote admin` commands do not need `--url` or your password again.
 
 ### 3. Issue API keys for scripts and MCP
 

@@ -79,6 +79,24 @@ XSRF_HEADER = "X-XSRF-TOKEN"
 _REDACTED_LOG_HEADERS = frozenset(
     {ACCESS_TOKEN.lower(), AUTHORIZATION_HEADER.lower(), "cookie", "set-cookie"}
 )
+_REDACTED_LOG_KEYS = frozenset(
+    {
+        "password",
+        "oldpassword",
+        "newpassword",
+        "token",
+        "accesstoken",
+        "access_token",
+        "refreshtoken",
+        "refresh_token",
+        "api_key",
+        "apikey",
+        "secret",
+        "key",
+        "webhook_secret",
+        "client_secret",
+    }
+)
 _SN_API_KEY_LOG_RE = re.compile(r"\bsn_[0-9a-fA-F]{32}\b")
 
 
@@ -88,6 +106,26 @@ def _redact_log_headers(headers: Mapping[str, Any]) -> dict[str, Any]:
         k: ("***" if k.lower() in _REDACTED_LOG_HEADERS else v)
         for k, v in headers.items()
     }
+
+
+def _redact_log_payload(value: Any) -> Any:
+    """Recursively mask sensitive keys and raw API keys before debug logging."""
+    if isinstance(value, Mapping):
+        return {
+            k: (
+                "***"
+                if isinstance(k, str) and k.lower() in _REDACTED_LOG_KEYS
+                else _redact_log_payload(v)
+            )
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_redact_log_payload(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_redact_log_payload(item) for item in value)
+    if isinstance(value, str):
+        return _SN_API_KEY_LOG_RE.sub("***", value)
+    return value
 
 
 def _create_headers(host: str | None = None) -> dict[str, Any]:
@@ -192,11 +230,11 @@ class Client:
             "request[%s]=%s %s %s",
             method,
             resolved_url,
-            kwargs.get("params"),
+            _redact_log_payload(kwargs.get("params")),
             _redact_log_headers(req_headers),
         )
         if method != "get" and "json" in kwargs:
-            _LOGGER.debug("request[post json]=%s", kwargs["json"])
+            _LOGGER.debug("request[post json]=%s", _redact_log_payload(kwargs["json"]))
         response = await self._websession.request(
             method, resolved_url, **kwargs, headers=req_headers
         )
