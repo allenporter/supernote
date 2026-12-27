@@ -20,7 +20,7 @@ from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager, suppress
 from typing import Any
 
-from sqlalchemy import event
+from sqlalchemy import event, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -75,12 +75,13 @@ class DatabaseSessionManager:
                 connect_args["timeout"] = SQLITE_TIMEOUT_SECONDS
 
         self._engine: AsyncEngine | None = create_async_engine(host, **engine_kwargs)
+        self._is_sqlite: bool = self._engine.dialect.name == "sqlite"
         self._sessionmaker: async_sessionmaker | None = async_sessionmaker(
             autocommit=False, bind=self._engine, expire_on_commit=False
         )
 
         # Enable WAL (Write-Ahead Logging) and Normal synchronous mode for SQLite
-        if "sqlite" in host:
+        if self._is_sqlite:
             assert self._engine is not None
             pragmas = {**DEFAULT_SQLITE_PRAGMAS, **(sqlite_pragmas or {})}
             pragma_statements = tuple(
@@ -125,6 +126,20 @@ class DatabaseSessionManager:
             raise
         finally:
             await session.close()
+
+    @asynccontextmanager
+    async def write_session(self) -> AsyncGenerator[AsyncSession]:
+        """Get a database session that acquires the SQLite write lock up front.
+
+        On SQLite engines, starts the transaction with `BEGIN IMMEDIATE` so
+        concurrent read-then-write sessions wait up to `SQLITE_TIMEOUT_SECONDS`
+        instead of failing immediately with `SQLITE_BUSY` on read-to-write lock
+        upgrade. On non-SQLite engines, behaves identically to `session()`.
+        """
+        async with self.session() as session:
+            if self._is_sqlite:
+                await session.execute(text("BEGIN IMMEDIATE"))
+            yield session
 
     async def create_all_tables(self) -> None:
         """Create all tables."""
