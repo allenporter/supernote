@@ -1,13 +1,20 @@
 """Tests for the Supernote session API."""
 
+import asyncio
+from unittest.mock import patch
+
 import aiohttp
+import pytest
 from aiohttp import web
 from pytest_aiohttp import AiohttpClient
 
 from supernote.client import Supernote
+from supernote.client.api import DEFAULT_HTTP_TIMEOUT
 from supernote.client.auth import ConstantAuth
 from supernote.client.device import DeviceClient
+from supernote.client.exceptions import SmsVerificationRequired, UnauthorizedException
 from supernote.client.extended import ExtendedClient
+from supernote.client.login_client import LoginClient
 from supernote.client.web import WebClient
 from supernote.models.user import UserQueryByIdVO
 
@@ -93,3 +100,63 @@ async def test_query_user_success(
         assert isinstance(user_resp, UserQueryByIdVO)
         assert user_resp.success
         assert user_resp.user_name == "test-user"
+
+
+async def test_supernote_owned_session_sets_default_timeout() -> None:
+    """Owned ClientSession is configured with a finite default HTTP timeout."""
+    async with Supernote(host="http://test") as sn:
+        assert sn._session.timeout == aiohttp.ClientTimeout(total=DEFAULT_HTTP_TIMEOUT)
+
+
+async def test_supernote_external_session_preserves_timeout() -> None:
+    """Caller-supplied ClientSession keeps its own timeout configuration."""
+    custom_timeout = aiohttp.ClientTimeout(total=12.5)
+    async with aiohttp.ClientSession(timeout=custom_timeout) as session:
+        async with Supernote(host="http://test", session=session) as sn:
+            assert sn._session is session
+            assert sn._session.timeout == custom_timeout
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        UnauthorizedException("invalid password"),
+        SmsVerificationRequired("verification code required", timestamp="1700000000"),
+        asyncio.CancelledError(),
+    ],
+)
+async def test_supernote_login_closes_owned_session_on_failure(
+    exc: BaseException,
+) -> None:
+    """Supernote.login closes its owned ClientSession when login raises."""
+    created_sessions: list[aiohttp.ClientSession] = []
+
+    async def failing_login(self: LoginClient, email: str, password: str) -> str:
+        created_sessions.append(self._client._websession)
+        raise exc
+
+    with patch.object(LoginClient, "login", autospec=True, side_effect=failing_login):
+        with pytest.raises(type(exc)):
+            await Supernote.login("user@example.com", "secret", host="http://test")
+
+    assert len(created_sessions) == 1
+    assert created_sessions[0].closed
+
+
+async def test_supernote_login_preserves_external_session_on_failure() -> None:
+    """Supernote.login leaves a caller-supplied ClientSession open when login raises."""
+    async with aiohttp.ClientSession() as session:
+        with patch.object(
+            LoginClient,
+            "login",
+            autospec=True,
+            side_effect=UnauthorizedException("invalid password"),
+        ):
+            with pytest.raises(UnauthorizedException):
+                await Supernote.login(
+                    "user@example.com",
+                    "secret",
+                    host="http://test",
+                    session=session,
+                )
+        assert not session.closed
