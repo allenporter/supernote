@@ -120,6 +120,13 @@ GUIDE_SPECS: list[GuideSpec] = [
         section="Features & Workflows",
         path=ROOT_DIR / "evals" / "search" / "README.md",
     ),
+    # Articles & Research
+    GuideSpec(
+        slug="handwriting_ocr_benchmarks",
+        title="Benchmarking Handwriting OCR",
+        section="Articles & Research",
+        path=ROOT_DIR / "docs" / "articles" / "handwriting_ocr_benchmarks.md",
+    ),
     # Operations
     GuideSpec(
         slug="monitoring",
