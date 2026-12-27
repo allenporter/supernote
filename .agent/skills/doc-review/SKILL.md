@@ -16,10 +16,11 @@ Execute this workflow when reviewing documentation PRs, auditing existing guides
 - [ ] Classify each file into its single assigned altitude from [`.agent/rules/documentation-style.md`](../../rules/documentation-style.md):
   - **30,000 ft**: `README.md` (target ~150–200 lines)
   - **10,000 ft**: `docs/guides/*.md`
+  - **10,000 ft (Standalone Articles)**: `docs/articles/*.md`
   - **1,000 ft**: `docs/reference/*.md`, `evals/*/RESULTS.md`, `api-spec/`
   - **Ground Level**: `docs/architecture/*.md`, `docs/architecture/adr/*.md` (keep `docs/CONTRIBUTING.md` at `docs/` root for GitHub auto-detection)
 - [ ] Flag any **altitude violations**: internal Python classes, SQL tables, or raw IR metrics in 30k/10k docs; marketing essays in 1k references; or duplicated benchmark/config tables that should link down to their canonical source.
-- [ ] Flag **AI writing tells**: bold-prefix bullet lists (`- **Catchy Label**: ...`) used for prose, SaaS buzzwords (*"What It Unlocks"*, *"seamless"*, *"effortlessly"*, *"human-first"*, *"robust"*, *"complete with..."*), clustered em dashes (`—`), or internal enum/class names leaked into introductory user prose. Rewrite into plain, conversational second-person prose.
+- [ ] Flag **AI writing tells**: bold-prefix bullet lists (`- **Catchy Label**: ...`) in prose, mirrored intro/outro 3-bullet summary sandwiches, rhetorical throat-clearing/transitions (*"you quickly run into a practical question"*, *"Three patterns jump out"*, *"Notice the nuance"*, repeated *"rather than"* antitheses), SaaS buzzwords or evaluative fluff (*"shines (and breaks)"*, *"genuinely good"*, *"pleasant surprise"*, *"honest caveats"*), ordinary percentages/latencies wrapped in backticks (`1.2%`, `509 ms`), clustered em dashes (`—`), or internal enum/class names leaked into introductory prose.
 
 ### Step 2: Verify Code Parity & Build Health
 - [ ] **Component parity**: Confirm every domain in `BUILTIN_COMPONENTS` (`supernote/server/components/__init__.py`) is accurately represented in the Server Component Catalog (default-enabled status, dependencies, platforms).
