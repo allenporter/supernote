@@ -27,6 +27,17 @@ Unlike the official multi-container Java, MariaDB, and Redis Private Cloud stack
 
 ---
 
+## Compatibility
+
+| Area | Support Status | Notes |
+| :--- | :--- | :--- |
+| **Supernote Tablets** | Nomad (A6 X2), Manta (A5 X2), A5 X, A6 X | Native Private Cloud sync (`Note`, `Document`, `EXPORT`, `INBOX`, `SCREENSHOT`), live Socket.IO updates, To-Dos, and Digests. |
+| **Chauvet Firmware & `.note` Files** | Chauvet 3.28+ (Nomad/Manta), 2.28+ (A5 X/A6 X), and older versions | Parses current and legacy `.note` formats (including headings, keywords, links, and layers). Coverage for third-party Chauvet 3.31+ plugin elements is expanding. |
+| **Supernote Partner Apps** | macOS, Windows, iOS, Android | Account login, device activation, file sync, To-Do schedule sync, and Digest sync endpoints are supported. |
+| **Server Platforms** | Docker (`linux/amd64`, `linux/arm64`) & Python 3.13+ | Runs on Raspberry Pi, Synology, Unraid, Linux servers, and macOS. See [Self-Hosting & Quickstart](docs/guides/bootstrap_guide.md) for Tailscale and NAS setups. |
+
+---
+
 ## What Do You Want to Do?
 
 | If you want to… | Start here |
@@ -62,22 +73,24 @@ Browse synced folders with rendered `.note` cover thumbnails, switch to the **Ti
 
 ## Quick Start
 
-For Docker Compose, Caddy/Nginx reverse proxies, and backups, see the [Self-Hosting & Quickstart Guide](docs/guides/bootstrap_guide.md).
+For [Docker Compose](docker-compose.yml), Tailscale, Synology, Unraid, Caddy/Nginx reverse proxies, and backups, see the [Self-Hosting & Quickstart Guide](docs/guides/bootstrap_guide.md).
 
 ### 1. Start the server
 
-**Zero-AI sync server (Python or Docker):**
+**Zero-AI sync server (Docker Compose, Docker, or Python):**
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/allenporter/supernote/main/docker-compose.yml
+mkdir -p storage && chown -R 1000:1000 storage
+docker compose up -d
+```
 
 ```bash
 pip install "supernote[all]"       # Server + cloud/admin CLI (or supernote[server] for server only)
 supernote serve
 ```
 
-```bash
-docker run -d -p 8080:8080 -v $(pwd)/storage:/data --name supernote-server ghcr.io/allenporter/supernote:latest
-```
-
-To run in **Bare Sync Mode (~135 MB RAM)** without the Web UI or MCP server:
+Pre-built `ghcr.io/allenporter/supernote:latest` images are published for both `linux/amd64` and `linux/arm64`. To run in **Bare Sync Mode (~135 MB RAM)** without the Web UI or MCP server:
 
 ```bash
 SUPERNOTE_WEB_ENABLED=false SUPERNOTE_MCP_ENABLED=false supernote serve
@@ -95,10 +108,10 @@ The first registered user becomes the administrator and closes public registrati
 supernote admin --url http://localhost:8080 user add you@example.com
 ```
 
-If you are running with Docker, run the same command inside the container:
+If you are running with Docker Compose, run the same command inside the container:
 
 ```bash
-docker exec -it supernote-server supernote admin --url http://localhost:8080 user add you@example.com
+docker exec -it supernote supernote admin --url http://localhost:8080 user add you@example.com
 ```
 
 ### 3. Pair your Supernote
@@ -130,6 +143,17 @@ docker exec -it supernote-server supernote admin --url http://localhost:8080 use
 ### Architecture & Python SDK
 - [Server Component Catalog](docs/architecture/components.md) · [Server & Sync Protocol](docs/architecture/server_architecture.md) · [Binary `.note` Format Spec](docs/architecture/notebook_spec.md)
 - Python packages: [`supernote.server`](supernote/server/README.md) · [`supernote.client`](supernote/client/__init__.py) · [`supernote.notebook`](supernote/notebook/README.md) · [`supernote.models`](supernote/models/README.md)
+
+---
+
+## Community Ecosystem
+
+Other open-source projects integrate with Open Private Cloud or build on the `supernote` Python library:
+
+- [TWDickson/supernote-bridge](https://github.com/TWDickson/supernote-bridge): Obsidian plugin that syncs notebooks, OCR transcripts, titles, and links from Open Private Cloud.
+- [roofone/inkbridge](https://github.com/roofone/inkbridge): Two-way Supernote and Notion sync built on the `supernote` Python library.
+- [HoldenStill/sn-tui](https://github.com/HoldenStill/sn-tui): Terminal-native Rust viewer, exporter, and sync manager with Open Private Cloud support.
+- [allenporter/home-assistant-supernote-cloud](https://github.com/allenporter/home-assistant-supernote-cloud): Home Assistant integration for storage monitoring, To-Do lists, and Assist queries.
 
 ---
 

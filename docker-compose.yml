@@ -1,0 +1,54 @@
+---
+# Open Private Cloud for Supernote — Zero-AI default stack
+#
+# Before starting, create the data directory writable by UID/GID 1000:1000:
+#   mkdir -p storage && chown -R 1000:1000 storage
+#   docker compose up -d
+#
+# Then create your first administrator account:
+#   docker exec -it supernote supernote admin --url http://localhost:8080 user add you@example.com
+#
+# Full self-hosting guide (Tailscale, Synology, Unraid, reverse proxies, AI):
+#   docs/guides/bootstrap_guide.md
+
+services:
+  supernote:
+    image: ghcr.io/allenporter/supernote:latest
+    container_name: supernote
+    restart: unless-stopped
+    ports:
+      - "8080:8080" # Web UI, tablet sync API, Socket.IO live sync, OAuth 2.1
+      - "8081:8081" # MCP server (/mcp) — remove if you disable MCP
+    volumes:
+      - ./storage:/data
+    environment:
+      SUPERNOTE_STORAGE_DIR: /data
+      SUPERNOTE_CONFIG_DIR: /data/config
+      # Trust X-Forwarded-* headers from a reverse proxy (Caddy, Nginx, Tailscale).
+      # Set to "strict" if exposing port 8080 directly without a proxy.
+      SUPERNOTE_PROXY_MODE: relaxed
+
+      # Optional: public URLs when running behind HTTPS (reverse proxy or Tailscale)
+      # SUPERNOTE_BASE_URL: https://notes.example.com
+      # SUPERNOTE_MCP_BASE_URL: https://mcp.notes.example.com
+
+      # Optional: Bare Sync Mode (~135 MB RAM) — disables Web UI and MCP server
+      # SUPERNOTE_WEB_ENABLED: "false"
+      # SUPERNOTE_MCP_ENABLED: "false"
+
+      # Optional: default per-user storage quota in bytes (0 = bounded by disk free space)
+      # SUPERNOTE_DEFAULT_USER_QUOTA: "10737418240"
+
+      # Optional: enable Gemini OCR, summaries, and hybrid search
+      # (For 100% local Ollama/vLLM, configure /data/config/config.yaml instead.)
+      # SUPERNOTE_GEMINI_API_KEY: "AIzaSy..."
+    healthcheck:
+      test:
+        - CMD
+        - python3
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/health', timeout=3)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
