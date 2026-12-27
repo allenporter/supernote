@@ -61,11 +61,22 @@ To try the server locally without keeping any data on disk, run `supernote serve
 
 ### Option B: Docker and Docker Compose
 
-Pre-built container images are published to GitHub Container Registry as `ghcr.io/allenporter/supernote:latest`. The container runs as UID/GID `1000:1000`, stores all persistent data under `/data`, and reads `/data/config/config.yaml` if present.
+Pre-built multi-architecture container images (`linux/amd64` and `linux/arm64`) are published to GitHub Container Registry as `ghcr.io/allenporter/supernote:latest`, so the same image works on x86 NAS hosts, Linux servers, and ARM boards like a Raspberry Pi. The container runs as UID/GID `1000:1000`, stores all persistent data under `/data`, exposes a liveness check at `/api/health`, and reads `/data/config/config.yaml` if present.
+
+#### Docker Compose (recommended)
+
+Use the repository's top-level [`docker-compose.yml`](../../docker-compose.yml) (zero-AI default with optional AI and bare-sync variables commented in place):
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/allenporter/supernote/main/docker-compose.yml
+mkdir -p storage && chown -R 1000:1000 storage
+docker compose up -d
+```
 
 #### `docker run` (zero-AI default)
 
 ```bash
+mkdir -p storage && chown -R 1000:1000 storage
 docker run -d \
   --name supernote \
   --restart unless-stopped \
@@ -75,31 +86,8 @@ docker run -d \
   ghcr.io/allenporter/supernote:latest
 ```
 
-#### `docker-compose.yml`
-
-```yaml
-services:
-  supernote:
-    image: ghcr.io/allenporter/supernote:latest
-    container_name: supernote
-    restart: unless-stopped
-    ports:
-      - "8080:8080" # Main HTTP API, Web UI, live sync (Socket.IO), OAuth 2.1
-      - "8081:8081" # MCP server (/mcp)
-    volumes:
-      - ./storage:/data
-    environment:
-      SUPERNOTE_STORAGE_DIR: /data
-      SUPERNOTE_CONFIG_DIR: /data/config
-      SUPERNOTE_PROXY_MODE: relaxed # Trust proxy headers from Caddy/Nginx; use "strict" if exposed directly
-      # Optional: default per-user storage quota in bytes (0 = bounded by disk free space)
-      # SUPERNOTE_DEFAULT_USER_QUOTA: "10737418240"
-      # Optional: enable Gemini OCR, summaries, and hybrid search (or configure Ollama in config.yaml)
-      # SUPERNOTE_GEMINI_API_KEY: "AIzaSy..."
-```
-
 > [!IMPORTANT]
-> Make sure the host directory mounted to `/data` is writable by UID/GID `1000:1000` (for example, `chown -R 1000:1000 ./storage`).
+> Make sure the host directory mounted to `/data` is writable by UID/GID `1000:1000` (for example, `chown -R 1000:1000 ./storage`). If you skip this step, SQLite cannot create `/data/system/supernote.db` on startup.
 
 If you want to add handwriting OCR, summaries, or semantic search later, see [Choosing an AI Provider](./ai_providers.md) for Google Gemini and 100% local Ollama/vLLM setups.
 
@@ -196,6 +184,57 @@ Per-user quotas override the server-wide `default_user_quota` setting. When a us
 5. Tap the **Sync** icon in the top pull-down bar.
 
 Connected tablets keep a live real-time connection (Socket.IO) to the server so changes made in the Web UI or on another device trigger sync automatically. While a multi-file sync session is running, background `.note` processing waits until the tablet finishes uploading so sync stays fast.
+
+---
+
+## Homelab and NAS setups
+
+### Tailscale Serve (private HTTPS, no port forwarding)
+
+Tailscale Serve gives your Raspberry Pi or home server an automatic HTTPS URL on your tailnet without opening router ports or maintaining reverse-proxy certificates.
+
+1. Start Open Private Cloud with `SUPERNOTE_BASE_URL` set to your node's MagicDNS address and `SUPERNOTE_PROXY_MODE=relaxed` in [`docker-compose.yml`](../../docker-compose.yml):
+
+   ```yaml
+   environment:
+     SUPERNOTE_BASE_URL: https://supernote.<your-tailnet>.ts.net
+     SUPERNOTE_PROXY_MODE: relaxed
+   ```
+
+2. Publish port `8080` over HTTPS on your tailnet:
+
+   ```bash
+   tailscale serve --bg 8080
+   ```
+
+3. Sideload the Tailscale Android app on your Supernote (or sign in from any other device on your tailnet), then enter `https://supernote.<your-tailnet>.ts.net` as your Private Cloud address.
+
+### Synology NAS (Container Manager)
+
+1. In DSM File Station (or over SSH), create a persistent folder such as `/volume1/docker/supernote/storage` and make it writable by UID/GID `1000:1000` (`sudo chown -R 1000:1000 /volume1/docker/supernote/storage`).
+2. Open **Container Manager → Project → Create**, point the path to `/volume1/docker/supernote`, and paste the contents of [`docker-compose.yml`](../../docker-compose.yml) (updating the volume line to `/volume1/docker/supernote/storage:/data`).
+3. Start the project, then open the container terminal in Container Manager (or SSH into the NAS) and run `supernote admin --url http://localhost:8080 user add you@example.com` to create your first admin account.
+4. If you front the container with **DSM Control Panel → Login Portal → Reverse Proxy**, add custom headers `Upgrade: $http_upgrade` and `Connection: $connection_upgrade` under the **Custom Header** tab (choosing **Create → WebSocket**) so Socket.IO live sync works through DSM's Nginx proxy.
+
+### Unraid
+
+1. Create `/mnt/user/appdata/supernote` and set ownership to UID/GID `1000:1000`:
+
+   ```bash
+   mkdir -p /mnt/user/appdata/supernote
+   chown -R 1000:1000 /mnt/user/appdata/supernote
+   ```
+
+2. Either deploy [`docker-compose.yml`](../../docker-compose.yml) with the **Compose Manager** plugin (changing the volume mount to `/mnt/user/appdata/supernote:/data`), or add a container manually under **Docker → Add Container**:
+   - Repository: `ghcr.io/allenporter/supernote:latest`
+   - Container Path `/data` → Host Path `/mnt/user/appdata/supernote`
+   - Container Port `8080` → Host Port `8080` (and optionally `8081` → `8081` for MCP)
+   - Variable `SUPERNOTE_PROXY_MODE`: `relaxed` (or `strict` if only accessed directly on LAN)
+3. Click the running `supernote` container icon → **Console** and run:
+
+   ```bash
+   supernote admin --url http://localhost:8080 user add you@example.com
+   ```
 
 ---
 
