@@ -4,9 +4,11 @@ import os
 from pathlib import Path
 from unittest.mock import patch
 
+import aiohttp
 import pytest
 
 from supernote.cli.cloud.auth import (
+    _handle_sms_verification,
     async_cloud_keys_create,
     async_cloud_keys_list,
     async_cloud_keys_revoke,
@@ -14,6 +16,8 @@ from supernote.cli.cloud.auth import (
 )
 from supernote.cli.cloud.files import async_cloud_ls, async_cloud_mkdir
 from supernote.cli.cloud.session import api_key_override, server_url_override
+from supernote.client.exceptions import SmsVerificationRequired
+from supernote.client.login_client import LoginClient
 from tests.cli.conftest import ADMIN_EMAIL, ADMIN_PASSWORD, CliServerEnv
 
 
@@ -101,3 +105,50 @@ async def test_cloud_keys_cli_and_headless_api_key_execution(
     ):
         await async_cloud_ls("/")
     assert exc_info.value.code == 1
+
+
+async def test_handle_sms_verification_returns_fresh_open_session() -> None:
+    """SMS verification closes its temporary session and returns a fresh open one."""
+    temp_sessions: list[aiohttp.ClientSession] = []
+
+    async def fake_request_sms_code(self: LoginClient, email: str) -> None:
+        temp_sessions.append(self._client._websession)
+
+    async def fake_sms_login(
+        self: LoginClient, email: str, code: str, timestamp: str
+    ) -> str:
+        assert email == "user@example.com"
+        assert code == "123456"
+        assert timestamp == "1700000000"
+        return "sms-access-token"
+
+    with (
+        patch.object(
+            LoginClient,
+            "request_sms_code",
+            autospec=True,
+            side_effect=fake_request_sms_code,
+        ),
+        patch.object(
+            LoginClient,
+            "sms_login",
+            autospec=True,
+            side_effect=fake_sms_login,
+        ),
+        patch("builtins.input", return_value=" 123456 "),
+    ):
+        sn = await _handle_sms_verification(
+            "user@example.com",
+            "http://localhost:8080",
+            SmsVerificationRequired("SMS required", timestamp="1700000000"),
+        )
+
+    async with sn:
+        assert len(temp_sessions) == 1
+        assert temp_sessions[0].closed
+        assert sn._session is not temp_sessions[0]
+        assert not sn._session.closed
+        assert sn._close_session is True
+        assert sn.token == "sms-access-token"
+        assert sn.client.host == "http://localhost:8080"
+    assert sn._session.closed

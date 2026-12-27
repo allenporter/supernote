@@ -18,6 +18,8 @@ from .extended import ExtendedClient
 from .login_client import LoginClient
 from .web import WebClient
 
+DEFAULT_HTTP_TIMEOUT = 60
+
 
 class Supernote:
     """A session-managed entry point for Supernote clients.
@@ -49,7 +51,13 @@ class Supernote:
             self._close_session = close_session
         else:
             self._close_session = session is None
-        self._session = session or aiohttp.ClientSession()
+        self._session = (
+            session
+            if session is not None
+            else aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=DEFAULT_HTTP_TIMEOUT)
+            )
+        )
         self._client = Client(self._session, host=host, auth=auth)
         self._web = WebClient(self._client)
         self._device = DeviceClient(self._client)
@@ -68,7 +76,11 @@ class Supernote:
         # Create a temporary unauthenticated instance to perform login
         sn = cls(session=session, host=host)
         login_client = LoginClient(sn.client)
-        token = await login_client.login(email, password)
+        try:
+            token = await login_client.login(email, password)
+        except BaseException:
+            await sn.close()
+            raise
         # Return a new authenticated instance sharing the same session
         return sn.with_auth(ConstantAuth(token))
 
@@ -92,6 +104,11 @@ class Supernote:
         """Return an authenticated Supernote instance using existing credentials."""
         return cls(host=host, session=session, auth=auth)
 
+    async def close(self) -> None:
+        """Close the underlying HTTP session if owned by this instance."""
+        if self._close_session:
+            await self._session.close()
+
     async def __aenter__(self) -> Self:
         """Enter the async context manager."""
         return self
@@ -103,8 +120,7 @@ class Supernote:
         exc_tb: object | None,
     ) -> None:
         """Exit the async context manager."""
-        if self._close_session:
-            await self._session.close()
+        await self.close()
 
     @property
     def web(self) -> WebClient:

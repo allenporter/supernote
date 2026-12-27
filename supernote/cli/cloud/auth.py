@@ -10,7 +10,7 @@ from datetime import datetime
 from typing import Any
 
 from supernote.client import Supernote
-from supernote.client.auth import DEFAULT_CACHE_PATH, ConstantAuth, FileCacheAuth
+from supernote.client.auth import DEFAULT_CACHE_PATH, FileCacheAuth
 from supernote.client.exceptions import SmsVerificationRequired, SupernoteException
 
 from .session import create_session, run_cloud, setup_logging
@@ -123,7 +123,7 @@ async def _handle_sms_verification(
         print("Submitting verification code...")
 
         access_token = await temp_sn.login_client.sms_login(email, code, err.timestamp)
-        return temp_sn.with_auth(ConstantAuth(access_token))
+    return Supernote.from_token(access_token, host=url)
 
 
 async def _run_login_sanity_tests(sn: Supernote) -> None:
