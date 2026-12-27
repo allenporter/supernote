@@ -1,30 +1,32 @@
-# Searching Handwritten Notes Locally: Keyword, Vector, and Hybrid Benchmarks
+# Searching Handwritten Journals for AI Context: Keyword, Vector, and Hybrid Benchmarks
 
-Once a notebook archive grows past a few dozen files, plain text search over OCR transcripts starts missing things you know you wrote down. You remember jotting notes about water chemistry for pour-over coffee, not the exact phrases "General Hardness" or "bicarbonate buffer." Switching to pure vector search fixes paraphrases, then immediately breaks when you look up a dishwasher model number, a Jira ticket, or a native Supernote page keyword. Sending years of personal notebooks to a cloud embedding API is another tradeoff many people want to avoid.
+One of the best uses for digitizing a handwritten Bullet Journal is reflection: looking back across months of daily logs, health trackers, reading notes, and project spreads to see patterns or pull up prior context before a decision. Increasingly, that also means giving an AI assistant a search tool over your notebooks so you can ask questions like *"what did I notice about my sleep during hot weeks?"* or *"pull everything I tagged `#follow-up` this month."*
 
-To measure where keyword search, pure vector search, and hybrid search actually succeed and break on e-ink notes, I ran a benchmark (`supernote-search-suite-v1`) over 100 pages across 26 notebooks and 60 ground-truth queries. The suite tests three cloud embedding models (`gemini:gemini-embedding-2`, `gemini:gemini-embedding-001`, `openai:text-embedding-3-small`) and three local Ollama models (`ollama:embeddinggemma`, `ollama:qwen3-embedding:0.6b`, `ollama:qwen3-embedding:4b`) against the same lexical baseline.
+A Bullet Journal is chronological rapid logging, not a tidy wiki. Related thoughts end up scattered across dozens of pages in shorthand, mixed with occasional handwriting OCR typos. An AI assistant querying that journal doesn't remember the exact wording you used three months ago, and it usually operates on a tight `top_n=5` tool budget so it doesn't flood its context window. Exact keyword search misses paraphrased reflection queries completely; pure vector search misses native Supernote `#keywords`, ticket IDs, and serial numbers; and sending years of personal journal entries to a cloud embedding API is a privacy tradeoff many people want to avoid.
 
-Keyword-only search scored 54.8% nDCG@5 because it returned zero hits on semantic paraphrases. Pure vector search solved paraphrases (84.4%–99.5% nDCG@5) while dropping to 21.9%–66.7% on native tag lookups and missing exact alphanumeric identifiers like `SHX78B75UC` or `PLAT-904`. Combining lexical matching with embeddings pushed every model above 91% nDCG@5. Locally, the 308M-parameter `ollama:embeddinggemma` (593 MB on disk, 768-dim vectors) reached 93.7% nDCG@5 and 97.0% MRR@5 in hybrid mode, virtually tying `openai:text-embedding-3-small` (94.0%) and beating the much larger `ollama:qwen3-embedding:4b` (92.2%), while trailing `gemini:gemini-embedding-2` (97.1%) by 3.4 points.
+To measure how different retrieval setups handle real journal queries, I ran a benchmark (`supernote-search-suite-v1`) over 100 pages across 26 notebooks and 60 ground-truth queries. The suite compares a lexical-only baseline against three cloud embedding models (`gemini:gemini-embedding-2`, `gemini:gemini-embedding-001`, `openai:text-embedding-3-small`) and three local Ollama models (`ollama:embeddinggemma`, `ollama:qwen3-embedding:0.6b`, `ollama:qwen3-embedding:4b`) in both pure-vector and hybrid modes.
+
+Keyword-only search scored 54.8% nDCG@5 because it returned zero hits on semantic paraphrases. Pure vector search handled paraphrases (84.4%–99.5% nDCG@5) while dropping to 21.9%–66.7% on tag lookups and missing exact references like `PR #514`, `PLAT-904`, or `SHX78B75UC`. Combining lexical matching with embeddings pushed every model above 91% nDCG@5. Locally, the 308M-parameter `ollama:embeddinggemma` (593 MB on disk, 768-dim vectors) hit 93.7% nDCG@5 and 97.0% MRR@5 in hybrid mode, virtually matching `openai:text-embedding-3-small` (94.0%) and beating the much larger `ollama:qwen3-embedding:4b` (92.2%), while trailing `gemini:gemini-embedding-2` (97.1%) by 3.4 points.
 
 ## The 100-page test suite
 
-The corpus combines 25 real OCR'd Supernote pages (Bullet Journals, diagrams, English prose, and French, Spanish, and Turkish study sheets) with 75 synthetic pages covering engineering postmortems, household logs, woodworking projects, book notes, bilingual Japanese travel pages, native Supernote `#keywords`, legacy undated pages, and realistic OCR typos.
+The corpus combines 25 real OCR'd Supernote pages (Nomad Bullet Journal dailies and monthlies, diagrams, English prose, and French, Spanish, and Turkish study sheets) with 75 synthetic pages modeling a year of personal and work journaling: Q3/Q4 Bullet Journal logs, health and sleep logs, reading notes, engineering postmortems, household logs, travel notebooks, native Supernote `#keywords`, undated pages, and realistic OCR typos.
 
-To keep ranking assumptions out of the ground truth, the corpus, queries, and graded relevance labels (2 for primary match, 1 for secondary match) were authored in three separate passes without looking at the retrieval code. The 60 queries split into six categories:
+To keep retrieval assumptions out of the ground truth, the corpus, queries, and graded relevance labels (2 for primary match, 1 for secondary match) were written in three separate passes without inspecting the search code. The 60 queries cover six patterns an assistant or human hits during review and context retrieval:
 
-- 10 `tag_lookup` queries matching native Supernote page keywords (`#postmortem`, `#follow-up`, `#京都`).
-- 10 `exact_lexical` queries covering appliance serials, ticket IDs, PR numbers, multilingual phrases, and one OCR typo.
-- 12 `semantic_paraphrase` queries with no shared content words against the target page.
-- 10 `hybrid_intent` queries mixing a `#tag` or technical term with natural-language intent.
-- 8 `scoped_filters` queries restricted by notebook filename or page date range.
-- 10 `unanswerable_negative` queries on topics absent from the archive (`#patent-filing`, sourdough starter, Vulkan shaders, ham radio).
+- 10 `tag_lookup` queries matching native Supernote page keywords (`#follow-up`, `#rehab`, `#postmortem`, `#京都`).
+- 10 `exact_lexical` queries covering PR numbers, ticket IDs, appliance serials, multilingual phrases, and an OCR typo.
+- 12 `semantic_paraphrase` queries phrased in an assistant's own words with no shared content words against the target page.
+- 10 `hybrid_intent` queries mixing a `#tag` or domain term with natural-language context (`#follow-up teeth grinding mouthguard`, `#q4-planning disaster recovery standby cost`).
+- 8 `scoped_filters` queries restricted to a specific notebook or date range (such as `deadlift` between October 15 and November 20).
+- 10 `unanswerable_negative` queries on topics absent from the journal (`#patent-filing`, sourdough starter, Vulkan shaders, ham radio).
 
-Every retrieval mode is scored at `top_n=5` (matching a compact search modal or AI tool cutoff; `top_n=10` tables are in the full report):
+Every mode is evaluated at `top_n=5`, matching a typical AI search-tool result budget (full `top_n=10` tables are in the benchmark report):
 
-- **nDCG@5:** Graded ranking quality across the 50 answerable queries, rewarding primary matches placed at rank 1.
+- **nDCG@5:** Graded ranking quality across the 50 answerable queries, rewarding primary context pages placed at rank 1.
 - **MRR@5:** Mean Reciprocal Rank of the first relevant page (100% means every answerable query puts a relevant page at rank 1).
-- **Recall@5:** Share of all ground-truth relevant pages found within the top 5 hits.
-- **Abstention Rate:** Share of the 10 unanswerable queries where search returns an empty list instead of unrelated filler.
+- **Recall@5:** Share of all ground-truth relevant pages pulled into the top 5 results (important when an assistant needs every page of a multi-spread thread).
+- **Abstention Rate:** Share of the 10 unanswerable queries where search returns an empty list instead of injecting unrelated journal pages into context.
 
 ## Overall results (top 5)
 
@@ -39,13 +41,13 @@ Every retrieval mode is scored at `top_n=5` (matching a compact search modal or 
 | `ollama:qwen3-embedding:4b` | 72.5% | 92.2% | 95.7% | 89.7% | 0.0% | 83.9 ms / 58.9 ms |
 | `ollama:qwen3-embedding:0.6b` | 72.9% | 91.3% | 95.7% | 89.8% | 0.0% | 42.9 ms / 28.9 ms |
 
-Pure Vector scores above use a 0.25 cosine similarity floor (`embedding_floored`). Removing that floor changes `openai:text-embedding-3-small` to 82.7% and `ollama:embeddinggemma` to 77.4%, and leaves the other four models unchanged.
+Vector-Only scores above use a 0.25 cosine similarity floor (`embedding_floored`). Dropping that floor lifts `openai:text-embedding-3-small` to 82.7% and `ollama:embeddinggemma` to 77.4%, and leaves the other four models unchanged.
 
-The two latency numbers measure different parts of a query. In the benchmark runner, unfloored vector search executes first on a cold query cache, so its median latency (38.9 ms for local `embeddinggemma`, 184.4 ms for `gemini-embedding-2`) includes the live embedding call plus the SQLite cosine scan. Floored and hybrid runs reuse the cached query vector, so their timings (23.5 ms vs. 68.8 ms) isolate local scan and lexical merge time, which scales with vector size (768 dimensions for `embeddinggemma` vs. larger cloud and 4B vectors). Full `top_n=5` and `top_n=10` tables are in [Search & Embedding Benchmarks](../../evals/search/README.md).
+The two latency columns measure different stages of a tool call. In the benchmark runner, unfloored vector search runs first with a cold query cache, so its median latency (38.9 ms for local `embeddinggemma`, 184.4 ms for `gemini-embedding-2`) includes the live embedding call plus the SQLite cosine scan. Floored and hybrid runs reuse the cached query vector, so their timings (23.5 ms vs. 68.8 ms) isolate local scan and lexical merge time, which scales with vector dimensionality (768 dims for `embeddinggemma` vs. larger cloud and 4B vectors). Full `top_n=5` and `top_n=10` tables are in [Search & Embedding Benchmarks](../../evals/search/README.md).
 
-## Where each approach fails
+## Where each approach breaks for journal context
 
-Splitting nDCG@5 by query category shows why neither lexical nor vector search holds up alone:
+Splitting nDCG@5 by query category shows why an assistant needs both signals:
 
 | Category (queries) | `keyword_only` | `embeddinggemma` (Pure Vector) | `embeddinggemma` (Hybrid) | `gemini-embedding-2` (Hybrid) |
 | :--- | ---: | ---: | ---: | ---: |
@@ -55,57 +57,53 @@ Splitting nDCG@5 by query category shows why neither lexical nor vector search h
 | `hybrid_intent` (10) | 32.5% | 89.7% | 87.4% | 92.3% |
 | `scoped_filters` (8) | 80.5% | 94.2% | 99.0% | 100.0% |
 
-### Paraphrases and OCR typos
+### Reflection paraphrases, shorthand, and OCR typos
 
-On `semantic_paraphrase`, keyword search scored 0.0% across all 12 queries. One target page (`Book_And_History_Notes.note`) contains reading notes on Jonathan Gagné's *The Physics of Filter Coffee*:
-
-```text
-2026-06-11 - Jonathan Gagné, "The Physics of Filter Coffee" + Espresso Water Chemistry
-- General Hardness (GH: Mg2+ & Ca2+) pulls flavor compounds; Alkalinity (KH: HCO3-
-  bicarbonate buffer) neutralizes organic fruit acids!
-- High KH (>70 ppm as CaCO3) makes washed Ethiopian/Colombian roasts taste flat, chalky, muted
-```
-
-Searching `"mineral balance for morning pour-over so beans aren't dull or overly sharp"` shares no content words with that page, so lexical matching returns nothing. `ollama:embeddinggemma` puts the page at rank 1 and achieves 96.4% nDCG@5 (100.0% Recall@5) across the full paraphrase slice, ahead of both `qwen3-embedding:0.6b` (84.4%) and `qwen3-embedding:4b` (89.7%).
-
-Embeddings also absorb minor handwriting OCR mistakes. One product note has a transposed letter in its heading (`Self-Serve onboaridng Funnel Drop-off Review`). Querying `"onboarding funnel"` returned nothing in `keyword_only` (0.00), while every embedding model retrieved the page.
-
-### Serial numbers, ticket IDs, and native tags
-
-Pure vector search flips those failure modes around. A household maintenance page logs appliance details:
+On `semantic_paraphrase`, keyword search scored 0.0% across all 12 queries. One page in `Health_Training_Log.note` reads:
 
 ```text
-2026-09-03 - Kitchen & Laundry Appliance Serials / Filter Log
-- Bosch 800 Dishwasher: Model SHX78B75UC | S/N FD040201984 (installed Mar 2024)
+2026-08-19 - Sleep Hygiene & HRV Recovery Experiment (3-Week Log)
+Noticed resting HR creeping 49 -> 55 bpm and waking at 3:15 AM wired during hot weeks.
+Protocol changes tested Aug 1-19:
+1) Hard caffeine cutoff at 11:30 AM (switched afternoon espresso to decaf Swiss Water bean)
+2) Bedroom mini-split set to 66F + blackout side channels on window shade
 ```
 
-Searching `SHX78B75UC` with pure `ollama:embeddinggemma` returned 0.00 nDCG@5 (the page did not make the top 5). The same thing happened on `ENHANCE_YOUR_CALM`, `PLAT-904`, and `PR #514`. Subword tokenizers split opaque codes and identifiers into arbitrary fragments that carry little semantic signal. Pairing vector scores with lexical matching restored all four queries to rank 1 (1.00).
+When an assistant searches `"middle of the night insomnia and elevated pulse in warm weather"`, zero content words match (`insomnia` vs. `waking at 3:15 AM wired`, `elevated pulse` vs. `resting HR creeping 49 -> 55 bpm`, `warm weather` vs. `hot weeks`). Keyword search returns nothing. `ollama:embeddinggemma` puts that log at rank 1 and reaches 96.4% nDCG@5 (100.0% Recall@5) across all 12 paraphrase queries, ahead of `qwen3-embedding:0.6b` (84.4%) and `qwen3-embedding:4b` (89.7%).
 
-Native Supernote page keywords create a similar gap. A user can tag a page with `postmortem` or `follow-up` on the tablet without writing those exact words in the body ink. In the suite, an incident page titled `2026-01-14 - Billing Consumer Lag Spike (SEV-2)` carries native keywords `postmortem` and `kafka` without the word "postmortem" in the transcript. Because embeddings index page transcripts, pure vector search scored 0.00 on `#postmortem` and `#follow-up` across `embeddinggemma`, `qwen3-embedding:4b`, and `openai:text-embedding-3-small`. Hybrid search lifted `tag_lookup` nDCG@5 from 47.8% to 91.5% on `embeddinggemma` and from 21.9% to 91.0% on `qwen3-embedding:0.6b`.
+The same problem happens when combining a tag with natural wording. A dental visit page tagged `follow-up` logs `"Heavy bruxism wear facets on acrylic nightguard from spring work stress"`, never using the words "teeth grinding" or "mouthguard." Searching `"#follow-up teeth grinding mouthguard"` scored 0.00 in `keyword_only` and 1.00 with `embeddinggemma`.
 
-### Why hybrid fusion occasionally drops a rank
+Embeddings also absorb minor OCR mistakes. A product review page has a single transposed letter in its title (`Self-Serve onboaridng Funnel Drop-off Review`). Querying `"onboarding funnel"` missed completely in `keyword_only` (0.00), while every embedding model still retrieved the page.
+
+### Native Bullet Journal tags and exact references
+
+Pure vector search flips those failure modes around. During a weekly review, asking an assistant to pull every page tagged `#follow-up` needs to surface 5 pages spread across daily Bullet Journal logs, engineering notes, product notes, and health logs. Because Supernote stores native page keywords in metadata separately from the handwritten body text, pure vector search over transcripts scored 0.00 on `#follow-up` and `#postmortem` across `embeddinggemma`, `qwen3-embedding:4b`, and `openai:text-embedding-3-small`. Hybrid search recovered all 5 `#follow-up` pages (1.00 nDCG@5) and lifted `tag_lookup` on `embeddinggemma` from 47.8% to 91.5% (and on `qwen3-embedding:0.6b` from 21.9% to 91.0%).
+
+Exact references behave the same way. Searching for a Bullet Journal entry mentioning `PR #514`, a ticket ID (`PLAT-904`), an error string (`ENHANCE_YOUR_CALM`), or a Bosch dishwasher model logged in household notes (`SHX78B75UC`) returned 0.00 nDCG@5 with pure `ollama:embeddinggemma`; none of the four reached the top 5. Subword tokenizers fragment opaque codes into pieces with little semantic neighborhood. Adding lexical search restored all four to rank 1 (1.00).
+
+### When a descriptive assistant query triggers a tag collision
 
 On `hybrid_intent`, every model dipped slightly in hybrid mode compared to pure embeddings (`embeddinggemma` moved from 89.7% to 87.4%; `gemini-embedding-001` moved from 91.4% to 86.8%).
 
-One query shows why: `"monthly Ally savings buckets for car maintenance, home repairs, and 2027 travel fund"`. Pure `embeddinggemma` ranked the household budget page #1 (1.00 nDCG@5). In hybrid mode, the word `maintenance` in `"car maintenance"` triggered a native keyword tag hit on a garage dust-collection page tagged `maintenance`, pushing the woodworking page ahead of the budget page and dropping the query to 0.63. Treating an incidental word inside a long natural-language query as a high-weight tag match can outrank the right semantic hit.
+One query shows why: `"monthly Ally savings buckets for car maintenance, home repairs, and 2027 travel fund"`. Pure `embeddinggemma` ranked the household sinking-funds page #1 (1.00 nDCG@5). In hybrid mode, the word `maintenance` inside `"car maintenance"` matched a native `maintenance` keyword tag on a garage dust-collection page, pushing the woodworking note above the budget page and dropping the query to 0.63. When an assistant writes a verbose natural-language query, treating an incidental word as a high-weight tag match can displace the right semantic hit.
 
-### Unanswerable queries and uncalibrated cosine floors
+### Context pollution on unanswerable queries
 
-None of the vector or hybrid modes know when to return zero results:
+For a human skimming a search box, irrelevant results are a minor annoyance. For an AI assistant using search as personal memory, they pollute the prompt with unrelated journal entries.
 
-- `keyword_only` abstained on 9 of 10 unanswerable queries (90.0%), returning an empty list for `#patent-filing`, `"sourdough starter levain feeding and boule scoring"`, and `"Vulkan SPIR-V tessellation shader"`. Its lone false positive was `"PADI open water scuba diving regulator maintenance"`, tripped by that same `maintenance` keyword tag.
+- `keyword_only` abstained on 9 of 10 unanswerable queries (90.0%), returning an empty list for `#patent-filing`, `"sourdough starter levain feeding and boule scoring"`, and `"Vulkan SPIR-V tessellation shader"`. Its one false positive was `"PADI open water scuba diving regulator maintenance"`, tripped by that same `maintenance` keyword tag.
 - Every vector and hybrid configuration posted 0.0% abstention, returning 5 unrelated pages even with a 0.25 cosine similarity floor.
 
-A single hard-coded cosine threshold also behaves very differently across models. On `gemini-embedding-2`, `gemini-embedding-001`, and both `qwen3-embedding` models, a 0.25 floor changed nDCG@5 by 0.0% because almost every page in the corpus cleared 0.25. On `openai:text-embedding-3-small`, that identical 0.25 floor dropped `scoped_filters` nDCG@5 from 99.0% to 75.4% and overall Recall@5 from 82.7% to 73.7%, while lifting Precision@5 from 28.4% to 43.0%. Cosine score geometry varies by model, so reliable "no results" behavior requires per-model calibration or a second-stage reranker.
+A single fixed cosine threshold also behaves unevenly across models. On `gemini-embedding-2`, `gemini-embedding-001`, and both `qwen3-embedding` models, a 0.25 floor changed nDCG@5 by 0.0% because nearly every page cleared 0.25. On `openai:text-embedding-3-small`, that same 0.25 floor dropped `scoped_filters` nDCG@5 from 99.0% to 75.4% and overall Recall@5 from 82.7% to 73.7%, while raising Precision@5 from 28.4% to 43.0%. Because cosine score distributions are model-specific, letting an assistant reliably hear "nothing in your journal matches" requires per-model threshold calibration or a second-stage reranker.
 
 ## Caveats
 
-- A 100-page archive is small enough that brute-force cosine scans in SQLite finish in 20–65 ms. Vaults with tens of thousands of pages will need an approximate vector index (such as `sqlite-vec` or HNSW) or narrower pre-filtering.
-- Only 25 of the 100 pages come from real OCR'd Supernote files; the other 75 are synthetic notebooks authored to cover tags, date bounds, multilingual text, and OCR typos.
-- Prepending native page keywords into the embedded text (for example, `Keywords: postmortem, kafka`) would raise pure-vector scores on `tag_lookup`, though it would not solve exact alphanumeric lookups like `SHX78B75UC` or `PLAT-904`.
-- Local Ollama timings depend on hardware and whether the model is warm in memory; cold-loading a 4B embedding model adds startup latency that steady-state medians hide.
+- A 100-page archive is small enough that brute-force cosine scans in SQLite finish in 20–65 ms. Multi-year archives with tens of thousands of pages will need an approximate vector index (such as `sqlite-vec` or HNSW) or date/notebook pre-filtering.
+- Only 25 of the 100 pages come from real OCR'd Supernote files; the other 75 are synthetic notebooks authored to cover tags, date windows, multilingual text, and OCR typos.
+- Prepending native page keywords into the embedded text (for example, `Keywords: postmortem, kafka`) would raise pure-vector scores on `tag_lookup`, though it would not fix exact alphanumeric lookups like `PR #514`, `PLAT-904`, or `SHX78B75UC`.
+- Local Ollama timings depend on hardware and whether the model stays loaded in memory; cold-loading a 4B embedding model adds startup overhead that steady-state medians hide.
 
-If you want local search over handwritten notes without sending transcripts to a cloud API, pairing lexical search with `ollama:embeddinggemma` gets close to hosted embeddings (93.7% vs. 97.1% nDCG@5) in a 593 MB model at ~40 ms live query latency. Cloud `gemini-embedding-2` still leads on pure paraphrases and rank-1 consistency (100.0% vs. 97.0% MRR@5), and neither option avoids low-relevance filler on unanswerable queries without model-specific thresholding or reranking.
+If you want an AI assistant to pull context from a handwritten Bullet Journal without sending your transcripts to a hosted embedding API, pairing lexical/tag search with local `ollama:embeddinggemma` gets close to cloud quality (93.7% vs. 97.1% nDCG@5; 90.2% vs. 93.7% Recall@5) in a 593 MB model at ~40 ms live query latency. Cloud `gemini-embedding-2` still leads on pure paraphrases and rank-1 consistency (100.0% vs. 97.0% MRR@5), and neither setup avoids feeding irrelevant pages on unanswerable queries without model-specific thresholding or reranking.
 
 ---
 

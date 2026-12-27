@@ -129,7 +129,7 @@ GUIDE_SPECS: list[GuideSpec] = [
     ),
     GuideSpec(
         slug="local_hybrid_search",
-        title="Local Hybrid Search for Handwritten Notes",
+        title="Searching Handwritten Journals",
         section="Articles & Research",
         path=ROOT_DIR / "docs" / "articles" / "local_hybrid_search.md",
     ),
