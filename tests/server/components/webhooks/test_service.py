@@ -17,16 +17,20 @@ from pytest_aiohttp import AiohttpClient
 
 from supernote.models.events import DomainEntityType, DomainEventType
 from supernote.models.user import UserRegisterDTO
+from supernote.server.components.webhooks import WebhooksComponent
+from supernote.server.components.webhooks.config import WebhookConfig
 from supernote.server.components.webhooks.service import (
     EVENT_HEADER,
     MAX_ATTEMPTS,
     MAX_CONCURRENT_REQUESTS,
     SIGNATURE_HEADER,
+    WebhookService,
     sign_payload,
     verify_signature,
 )
 from supernote.server.core import ServerCore
 from supernote.server.events import (
+    DomainEventRecorded,
     NotePageTranscribedEvent,
     NoteProcessingCompletedEvent,
     ScheduleTaskCreatedEvent,
@@ -758,3 +762,199 @@ async def test_start_skips_endpoint_when_user_not_found(
 
     assert webhook_receiver.calls == []
     assert "missing@example.com" in caplog.text
+
+
+async def test_stop_unsubscribes_and_prevents_subsequent_deliveries(
+    component_core: ServerCore,
+    webhook_receiver: WebhookReceiver,
+    user_service: UserService,
+    test_user_id: int,
+) -> None:
+    service = WebhookService(
+        WebhookConfig.from_dict(
+            {
+                "enabled": True,
+                "endpoints": [_endpoint_dict(webhook_receiver.url)],
+            }
+        ),
+        component_core.event_bus,
+        user_service,
+    )
+    event = DomainEventRecorded(
+        user_id=test_user_id,
+        seq=1,
+        timestamp_ms=1000,
+        event_type=DomainEventType.FILE_CREATED,
+        actor="user:web",
+        entity_type=DomainEntityType.FILE,
+        entity_id="1",
+    )
+    with patch.object(
+        service,
+        "_handle_domain_event_recorded",
+        wraps=service._handle_domain_event_recorded,
+    ) as handler_spy:
+        await service.start()
+        await component_core.event_bus.publish(event)
+        await component_core.event_bus.wait_idle()
+        assert handler_spy.call_count == 1
+        assert len(webhook_receiver.calls) == 1
+
+        await service.stop()
+
+        await component_core.event_bus.publish(event)
+        await component_core.event_bus.wait_idle()
+        assert handler_spy.call_count == 1
+        assert len(webhook_receiver.calls) == 1
+
+
+async def test_live_reconfigure_unsubscribes_previous_service_without_duplicates(
+    component_core: ServerCore,
+    load_components: LoadComponents,
+    webhook_receiver: WebhookReceiver,
+    test_user_id: int,
+) -> None:
+    invoked_services: list[WebhookService] = []
+    original_handler = WebhookService._handle_domain_event_recorded
+
+    async def recording_handler(self: WebhookService, event: Any) -> None:
+        invoked_services.append(self)
+        await original_handler(self, event)
+
+    with patch.object(
+        WebhookService, "_handle_domain_event_recorded", new=recording_handler
+    ):
+        loader = await load_components(
+            "webhooks",
+            configs=_webhooks_cfg(
+                _endpoint_dict(webhook_receiver.url, secret="secret-v1")
+            ),
+        )
+        await component_core.event_bus.publish(_vfs_created(test_user_id, item_id=1))
+        await component_core.event_bus.wait_idle()
+        assert len(webhook_receiver.calls) == 1
+        assert len(invoked_services) == 1
+        assert webhook_receiver.calls[0]["headers"][SIGNATURE_HEADER] == sign_payload(
+            "secret-v1", webhook_receiver.calls[0]["data"]
+        )
+
+        await loader.async_reconfigure(
+            component_core,
+            WebhooksComponent(),
+            {
+                "enabled": True,
+                "endpoints": [_endpoint_dict(webhook_receiver.url, secret="secret-v2")],
+            },
+        )
+
+        await component_core.event_bus.publish(_vfs_created(test_user_id, item_id=2))
+        await component_core.event_bus.wait_idle()
+        assert len(webhook_receiver.calls) == 2
+        assert len(invoked_services) == 2
+        assert invoked_services[1] is not invoked_services[0]
+        assert webhook_receiver.calls[1]["headers"][SIGNATURE_HEADER] == sign_payload(
+            "secret-v2", webhook_receiver.calls[1]["data"]
+        )
+
+
+async def test_start_twice_without_stop_does_not_double_subscribe(
+    component_core: ServerCore,
+    webhook_receiver: WebhookReceiver,
+    user_service: UserService,
+    test_user_id: int,
+) -> None:
+    service = WebhookService(
+        WebhookConfig.from_dict(
+            {
+                "enabled": True,
+                "endpoints": [_endpoint_dict(webhook_receiver.url)],
+            }
+        ),
+        component_core.event_bus,
+        user_service,
+    )
+    try:
+        await service.start()
+        await service.start()
+        await component_core.event_bus.publish(
+            DomainEventRecorded(
+                user_id=test_user_id,
+                seq=1,
+                timestamp_ms=1000,
+                event_type=DomainEventType.FILE_CREATED,
+                actor="user:web",
+                entity_type=DomainEntityType.FILE,
+                entity_id="42",
+            )
+        )
+        await component_core.event_bus.wait_idle()
+        assert len(webhook_receiver.calls) == 1
+    finally:
+        await service.stop()
+
+
+async def test_stop_drains_in_flight_send_before_closing_session(
+    component_core: ServerCore,
+    load_components: LoadComponents,
+    aiohttp_client: AiohttpClient,
+    test_user_id: int,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    request_started = asyncio.Event()
+    release_response = asyncio.Event()
+    completed_requests = 0
+
+    async def slow_handler(request: web.Request) -> web.Response:
+        nonlocal completed_requests
+        await request.read()
+        request_started.set()
+        await release_response.wait()
+        completed_requests += 1
+        return web.Response(status=200)
+
+    app = web.Application()
+    app.router.add_post("/webhook", slow_handler)
+    client = await aiohttp_client(app)
+    url = str(client.make_url("/webhook"))
+
+    created_sessions: list[aiohttp.ClientSession] = []
+    real_client_session = aiohttp.ClientSession
+
+    def tracking_session(*args: Any, **kwargs: Any) -> aiohttp.ClientSession:
+        session = real_client_session(*args, **kwargs)
+        created_sessions.append(session)
+        return session
+
+    with (
+        caplog.at_level("ERROR"),
+        patch(
+            "supernote.server.components.webhooks.service.aiohttp.ClientSession",
+            side_effect=tracking_session,
+        ),
+    ):
+        loader = await load_components(
+            "webhooks",
+            configs=_webhooks_cfg(_endpoint_dict(url)),
+        )
+        try:
+            await component_core.event_bus.publish(_vfs_created(test_user_id))
+            async with asyncio.timeout(2.0):
+                await request_started.wait()
+
+            stop_task = asyncio.create_task(loader.async_stop_all(component_core))
+            await asyncio.sleep(0)
+            assert not stop_task.done()
+            assert len(created_sessions) == 1
+            assert not created_sessions[0].closed
+
+            release_response.set()
+            async with asyncio.timeout(2.0):
+                await stop_task
+        finally:
+            release_response.set()
+
+    await component_core.event_bus.wait_idle()
+    assert completed_requests == 1
+    assert created_sessions[0].closed
+    assert "Session is closed" not in caplog.text
+    assert caplog.text == ""

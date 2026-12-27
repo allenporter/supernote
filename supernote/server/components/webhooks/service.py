@@ -14,6 +14,7 @@ import asyncio
 import hashlib
 import hmac
 import logging
+from collections.abc import Callable
 
 import aiohttp
 from yarl import URL
@@ -98,13 +99,18 @@ class WebhookService:
         self._semaphore = asyncio.Semaphore(max_concurrency)
         self._session: aiohttp.ClientSession | None = None
         self._endpoints_by_user: dict[int, list[WebhookEndpointConfig]] = {}
+        self._unsubscribe: Callable[[], None] | None = None
+        self._in_flight: set[asyncio.Task[None]] = set()
 
     async def start(self) -> None:
         """Resolve endpoint users and subscribe to the events that can trigger webhook dispatch."""
+        if self._unsubscribe is not None:
+            self._unsubscribe()
+            self._unsubscribe = None
         if not self.config.enabled or not self.config.endpoints:
             logger.debug("Webhook dispatch disabled or no endpoints configured.")
             return
-        self._endpoints_by_user = {}
+        endpoints_by_user: dict[int, list[WebhookEndpointConfig]] = {}
         for endpoint in self.config.endpoints:
             user = await self.user_service.get_user_by_email(endpoint.user)
             if user is None:
@@ -112,9 +118,11 @@ class WebhookService:
                     f"Webhook endpoint user {endpoint.user!r} not found; skipping endpoint."
                 )
                 continue
-            self._endpoints_by_user.setdefault(user.id, []).append(endpoint)
-        self._session = aiohttp.ClientSession()
-        self.event_bus.subscribe(
+            endpoints_by_user.setdefault(user.id, []).append(endpoint)
+        self._endpoints_by_user = endpoints_by_user
+        if self._session is None or self._session.closed:
+            self._session = aiohttp.ClientSession()
+        self._unsubscribe = self.event_bus.subscribe(
             DomainEventRecorded, self._handle_domain_event_recorded
         )
         logger.info(
@@ -122,11 +130,17 @@ class WebhookService:
         )
 
     async def stop(self) -> None:
-        """Close the shared HTTP client session."""
-        if self._session is not None:
-            await self._session.close()
-            self._session = None
+        """Unsubscribe from events, drain in-flight sends, and close the HTTP session."""
+        if self._unsubscribe is not None:
+            self._unsubscribe()
+            self._unsubscribe = None
         self._endpoints_by_user = {}
+        while pending := [t for t in self._in_flight if not t.done()]:
+            await asyncio.gather(*pending, return_exceptions=True)
+        if self._session is not None:
+            session = self._session
+            self._session = None
+            await session.close()
 
     def _matching_endpoints(
         self, user_id: int, event_name: str
@@ -158,10 +172,14 @@ class WebhookService:
         if not endpoints:
             return
         body = str(payload.to_json()).encode("utf-8")
-        results = await asyncio.gather(
-            *(self._send(endpoint, event_name, body) for endpoint in endpoints),
-            return_exceptions=True,
-        )
+        tasks = [
+            asyncio.create_task(self._send(endpoint, event_name, body))
+            for endpoint in endpoints
+        ]
+        self._in_flight.update(tasks)
+        for task in tasks:
+            task.add_done_callback(self._in_flight.discard)
+        results = await asyncio.gather(*tasks, return_exceptions=True)
         for endpoint, result in zip(endpoints, results, strict=True):
             if isinstance(result, BaseException):
                 safe_url = _redact_url(endpoint.url)
