@@ -614,6 +614,10 @@ async def test_post_json_debug_logs_redact_sensitive_fields(
         "generic-key-val",
         "whsec-123456",
         "oauth-client-secret-val",
+        "sms-code-987654",
+        "sms-code-snake-123456",
+        "signed-val-abc",
+        "signature-val-xyz",
         "sn_0123456789abcdef0123456789abcdef",
         "query-secret-token",
     ]
@@ -635,6 +639,10 @@ async def test_post_json_debug_logs_redact_sensitive_fields(
             "key": "generic-key-val",
             "webhook_secret": "whsec-123456",
             "client_secret": "oauth-client-secret-val",
+            "validCode": "sms-code-987654",
+            "valid_code": "sms-code-snake-123456",
+            "sign": "signed-val-abc",
+            "signature": "signature-val-xyz",
         },
         "items": [
             {"note": "Bearer sn_0123456789abcdef0123456789abcdef"},

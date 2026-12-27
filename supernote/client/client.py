@@ -95,6 +95,10 @@ _REDACTED_LOG_KEYS = frozenset(
         "key",
         "webhook_secret",
         "client_secret",
+        "validcode",
+        "valid_code",
+        "sign",
+        "signature",
     }
 )
 _SN_API_KEY_LOG_RE = re.compile(r"\bsn_[0-9a-fA-F]{32}\b")
@@ -226,15 +230,18 @@ class Client:
             req_headers[XSRF_HEADER] = self._xsrf_token
 
         resolved_url = self._url(url)
-        _LOGGER.debug(
-            "request[%s]=%s %s %s",
-            method,
-            resolved_url,
-            _redact_log_payload(kwargs.get("params")),
-            _redact_log_headers(req_headers),
-        )
-        if method != "get" and "json" in kwargs:
-            _LOGGER.debug("request[post json]=%s", _redact_log_payload(kwargs["json"]))
+        if _LOGGER.isEnabledFor(logging.DEBUG):
+            _LOGGER.debug(
+                "request[%s]=%s %s %s",
+                method,
+                resolved_url,
+                _redact_log_payload(kwargs.get("params")),
+                _redact_log_headers(req_headers),
+            )
+            if method != "get" and "json" in kwargs:
+                _LOGGER.debug(
+                    "request[post json]=%s", _redact_log_payload(kwargs["json"])
+                )
         response = await self._websession.request(
             method, resolved_url, **kwargs, headers=req_headers
         )
