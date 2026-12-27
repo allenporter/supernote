@@ -18,8 +18,8 @@ storage_dir: storage
 # Logging verbosity: DEBUG, INFO, WARNING, ERROR (env: SUPERNOTE_LOG_LEVEL)
 # log_level: INFO
 
-# Optional: Path to trace log file for debugging (default: storage/system/trace.log).
-# Set to "" to disable writing HTTP traces to disk.
+# Optional: Path to HTTP trace log file for debugging (disabled by default; opt-in).
+# Leave unset or set to "" to keep writing HTTP traces disabled.
 # trace_log_file: storage/system/trace.log
 # trace_log_unsafe: false # Set to true to log unredacted tokens/credentials across trace and access logs
 

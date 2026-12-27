@@ -240,15 +240,14 @@ Signing out and signing back in on the Supernote tablet (**Settings** > **My Acc
 
 ## Logging, Debugging & Tracing
 
-By default, the server logs at `INFO` level and automatically redacts credentials, cookies, JWT headers (`x-access-token`, `authorization`, `channel`), and sensitive URL query parameters (`token`, `sign`, `signature`, `code`) across `storage/system/trace.log` and HTTP access logs.
+By default, the server logs at `INFO` level, keeps disk HTTP trace logging disabled, and automatically redacts credentials, cookies, JWT headers (`x-access-token`, `authorization`, `channel`), and sensitive URL query parameters (`token`, `sign`, `signature`, `code`) across HTTP access logs and opt-in trace logs.
 
-- **Inspect redacted HTTP request/response traces**:
+- **Enable redacted HTTP request/response trace logging**: Set `SUPERNOTE_TRACE_LOG_FILE=storage/system/trace.log` (or `trace_log_file: storage/system/trace.log` in `config/config.yaml`), then inspect with:
   ```bash
   tail -f storage/system/trace.log
   ```
-- **Disable disk trace logging**: Set `SUPERNOTE_TRACE_LOG_FILE=""` (or `trace_log_file: ""` in `config/config.yaml`).
 - **Change log verbosity**: Set `SUPERNOTE_LOG_LEVEL=DEBUG` (or `log_level: DEBUG` in `config/config.yaml`). Supported levels: `DEBUG`, `INFO`, `WARNING`, `ERROR`.
-- **Log unredacted requests for protocol debugging**: Set `SUPERNOTE_TRACE_LOG_UNSAFE=true` (or `trace_log_unsafe: true` in `config/config.yaml`) to disable redaction across `trace.log` and HTTP access logs. Turn this off and rotate logs once debugging is complete.
+- **Log unredacted requests for protocol debugging**: Set `SUPERNOTE_TRACE_LOG_UNSAFE=true` (or `trace_log_unsafe: true` in `config/config.yaml`) to disable redaction across trace logs and HTTP access logs. Turn this off and rotate logs once debugging is complete.
 
 ---
 
