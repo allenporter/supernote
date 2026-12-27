@@ -592,3 +592,40 @@ async def test_concurrent_401_requests_deduplicate_refresh(
     assert [r.data for r in results] == ["n0", "n1", "n2", "n3", "n4"]
     assert auth.actual_refreshes == 1
     assert auth.refresh_calls == ["stale-token"] * 5
+
+
+async def test_request_debug_logs_omit_param_and_json_values(
+    client: Client,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Verify DEBUG logs emit method/URL/key names without leaking param or JSON values."""
+    with caplog.at_level(logging.DEBUG, logger="supernote.client.client"):
+        resp = await client.post_json(
+            "post-url",
+            SimpleResponse,
+            params={"token": "query-secret-token", "page": "1"},
+            json={
+                "input": "ok-value",
+                "password": "super-secret-password",
+                "nested": {"api_key": "sn_0123456789abcdef0123456789abcdef"},
+            },
+        )
+
+    client_logs = "\n".join(
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "supernote.client.client"
+    )
+    assert resp.success
+    assert resp.data == "ok-value"
+    assert "request[post]=" in client_logs
+    assert "/post-url" in client_logs
+    assert "['page', 'token']" in client_logs
+    assert "['input', 'nested', 'password']" in client_logs
+    for leaked in (
+        "query-secret-token",
+        "super-secret-password",
+        "sn_0123456789abcdef0123456789abcdef",
+        "ok-value",
+    ):
+        assert leaked not in client_logs

@@ -114,7 +114,9 @@ class SupernoteSocketClient:
         )
 
         url = f"{self.host}/?{query_string}"
-        logger.debug("Connecting to Socket.IO server at %s", url)
+        logger.debug(
+            "Connecting to Socket.IO server at %s (type=%s)", self.host, params.type
+        )
         await self._sio.connect(
             url,
             socketio_path="socket.io",

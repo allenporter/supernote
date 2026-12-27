@@ -188,15 +188,20 @@ class Client:
             req_headers[XSRF_HEADER] = self._xsrf_token
 
         resolved_url = self._url(url)
-        _LOGGER.debug(
-            "request[%s]=%s %s %s",
-            method,
-            resolved_url,
-            kwargs.get("params"),
-            _redact_log_headers(req_headers),
-        )
-        if method != "get" and "json" in kwargs:
-            _LOGGER.debug("request[post json]=%s", kwargs["json"])
+        if _LOGGER.isEnabledFor(logging.DEBUG):
+            params = kwargs.get("params")
+            param_keys = sorted(params) if isinstance(params, Mapping) else None
+            _LOGGER.debug(
+                "request[%s]=%s params=%s %s",
+                method,
+                resolved_url,
+                param_keys,
+                _redact_log_headers(req_headers),
+            )
+            if method != "get" and "json" in kwargs:
+                body = kwargs["json"]
+                body_keys = sorted(body) if isinstance(body, Mapping) else None
+                _LOGGER.debug("request[%s json keys]=%s", method, body_keys)
         response = await self._websession.request(
             method, resolved_url, **kwargs, headers=req_headers
         )
