@@ -159,10 +159,10 @@ async def test_dependant_skipping(
     tasks = await processor_service.list_system_tasks(file_id=file_id, status="failed")
     assert len(tasks) == 1
     assert tasks[0].last_error == "RuntimeError: png failed"
-    assert tasks[0].retry_count == 0
+    assert tasks[0].retry_count == 1
 
     # Retrying the failed file increments retry_count
     await processor_service.process_file(file_id, user_id=1)
     tasks = await processor_service.list_system_tasks(file_id=file_id, status="failed")
     assert len(tasks) == 1
-    assert tasks[0].retry_count == 1
+    assert tasks[0].retry_count == 2

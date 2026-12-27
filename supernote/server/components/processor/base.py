@@ -428,7 +428,7 @@ class ProcessorModule(abc.ABC):
 
         Logic:
             1. If `run_if_needed()` returns False, returns True (graceful skip).
-            2. Calls `process()`.
+            2. Marks task `PROCESSING` and calls `process()`.
             3. On success, marks task `COMPLETED` and returns True.
             4. On failure, marks task `FAILED` with error message and returns False.
 
@@ -453,12 +453,30 @@ class ProcessorModule(abc.ABC):
         start_time = time.monotonic()
         status_str = "failure"
         try:
+            prior_task = await get_task(
+                session_manager,
+                user_id,
+                file_id,
+                self.task_type,
+                key,
+                entity_type=self.entity_type,
+            )
+            await update_task_status(
+                session_manager,
+                user_id,
+                file_id,
+                self.task_type,
+                key,
+                ProcessingStatus.PROCESSING,
+                entity_type=self.entity_type,
+            )
             await self.process(
                 file_id,
                 session_manager,
                 page_index,
                 page_id=page_id,
                 user_id=user_id,
+                prior_status=prior_task.status if prior_task is not None else None,
                 **kwargs,
             )
             await update_task_status(
