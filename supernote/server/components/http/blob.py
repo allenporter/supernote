@@ -72,6 +72,7 @@ def _build_download_headers(
         "Content-Type": content_type,
         "Content-Disposition": f'{disposition_type}; filename="{safe_file_name}"',
         "X-Content-Type-Options": "nosniff",
+        "X-Frame-Options": "SAMEORIGIN" if disposition_type == "inline" else "DENY",
         "Content-Security-Policy": (
             "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox"
         ),

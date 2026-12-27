@@ -101,6 +101,23 @@ async def _client_metadata_unavailable(request: Request, exc: Exception) -> Resp
     )
 
 
+async def _internal_server_error(request: Request, exc: Exception) -> Response:
+    """Log an unhandled OAuth error and return a sanitized JSON 500 response."""
+    logger.exception(
+        "Unhandled exception in OAuth ASGI app for %s %s",
+        request.method,
+        request.url.path,
+        exc_info=exc,
+    )
+    return _json_model_response(
+        OAuthErrorResponseVO(
+            error="server_error",
+            error_description="Internal server error",
+        ),
+        status_code=500,
+    )
+
+
 def create_auth_app(
     user_service: UserService,
     grant_store: OAuthGrantStore,
@@ -148,10 +165,11 @@ def create_auth_app(
     ]
     app = Starlette(
         routes=routes,
-        debug=True,
+        debug=False,
         exception_handlers={
             ClientMetadataUnavailableError: _client_metadata_unavailable,
             _BridgeError: _bridge_error,
+            Exception: _internal_server_error,
         },
     )
 

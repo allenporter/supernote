@@ -79,8 +79,7 @@ async def test_error_uncaught_exception(device_client: DeviceClient) -> None:
             "supernote.server.services.file.FileService.list_folder",
             side_effect=Exception("BOOM"),
         ),
-        pytest.raises(ApiException, match="500"),
+        pytest.raises(ApiException, match="Internal server error") as exc_info,
     ):
         await device_client.list_folder(path="/", equipment_no="test")
-        # Check that BOOM is in the message (via inner attribute or re-raising)
-        # The current Client implementation puts error_detail in the message.
+    assert "BOOM" not in str(exc_info.value)

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+import logging
+from unittest.mock import patch
 
 import pytest
 from aiohttp.test_utils import TestClient
@@ -14,8 +16,11 @@ from supernote.server.components.oauth.client_metadata import (
     ClientMetadataUnavailableError,
 )
 from supernote.server.components.oauth.grants import OAuthGrantStore
+from supernote.server.components.oauth.http import create_auth_app
 from supernote.server.components.oauth.models import MCPScope
+from supernote.server.components.oauth.provider import SupernoteOAuthProvider
 from supernote.server.core import ServerCore
+from supernote.server.services.coordination import CoordinationService
 from supernote.server.services.user import UserService
 from tests.fixtures.oauth import (
     TEST_CLIENT_ID,
@@ -380,3 +385,58 @@ async def test_authorize_accepts_an_indieauth_client(
     assert "/login-bridge?" in resp.headers["location"]
     if client_id.startswith("http://"):
         assert client_id not in client_metadata_documents.fetched
+
+
+def test_create_auth_app_disables_debug_mode(
+    user_service: UserService,
+    oauth_grant_store: OAuthGrantStore,
+    coordination_service: CoordinationService,
+) -> None:
+    """The Starlette OAuth ASGI app runs with debug=False so tracebacks never leak."""
+    auth_app = create_auth_app(
+        user_service=user_service,
+        grant_store=oauth_grant_store,
+        coordination_service=coordination_service,
+        issuer_url="https://supernote.example",
+    )
+    assert auth_app.debug is False
+
+
+async def test_oauth_unhandled_exception_returns_sanitized_json_500(
+    failing_clients: TestClient,
+    consent_session: dict[str, str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Unhandled exceptions inside OAuth routes return sanitized JSON 500 without tracebacks."""
+    secret_detail = "internal-secret-credential-xyz"
+    with (
+        caplog.at_level(logging.ERROR),
+        patch.object(
+            SupernoteOAuthProvider,
+            "get_client",
+            side_effect=RuntimeError(secret_detail),
+        ),
+    ):
+        resp = await failing_clients.get(
+            "/login-bridge/client",
+            params={"client_id": TEST_CLIENT_ID},
+            headers=consent_session,
+        )
+
+    raw_body = await resp.text()
+    assert resp.status == 500
+    assert resp.headers["cache-control"] == "no-store"
+    assert resp.headers["x-frame-options"] == "DENY"
+    assert resp.headers["x-content-type-options"] == "nosniff"
+    assert resp.headers["referrer-policy"] == "no-referrer"
+    assert (
+        resp.headers["content-security-policy"]
+        == "frame-ancestors 'none'; object-src 'none'; base-uri 'self'"
+    )
+    assert await resp.json() == {
+        "error": "server_error",
+        "error_description": "Internal server error",
+    }
+    assert secret_detail not in raw_body
+    assert "Traceback" not in raw_body
+    assert secret_detail in caplog.text
