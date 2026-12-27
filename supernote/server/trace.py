@@ -8,9 +8,12 @@ credential fields are automatically redacted (`***`). See `supernote.guides.conf
 """
 
 import asyncio
+import contextlib
 import json
 import logging
+import os
 import re
+import threading
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
@@ -37,6 +40,8 @@ logger = logging.getLogger(__name__)
 ACCESS_LOG_FORMAT = '%a %t "%r" %s %b "%{Referer}i" "%{User-Agent}i" (%Tf)'
 
 TRUNCATE_BODY_LOG = 10 * 1024
+TRACE_LOG_MAX_BYTES = 10 * 1024 * 1024
+_TRACE_WRITE_LOCK = threading.Lock()
 
 REDACTED_VALUE = "***"
 REDACTED_HEADER_KEYS = frozenset(
@@ -110,11 +115,26 @@ async def _write_trace_log(config: ServerConfig, log_entry: dict[str, Any]) -> N
 
     def write_op() -> None:
         try:
-            trace_log_path.parent.mkdir(parents=True, exist_ok=True)
-            with open(trace_log_path, "a") as f:
-                f.write(json.dumps(log_entry, indent=2) + "\n")
-                f.flush()
-        except Exception as e:
+            line = json.dumps(log_entry) + "\n"
+            with _TRACE_WRITE_LOCK:
+                trace_log_path.parent.mkdir(parents=True, exist_ok=True)
+                if (
+                    trace_log_path.exists()
+                    and trace_log_path.stat().st_size + len(line) > TRACE_LOG_MAX_BYTES
+                ):
+                    with contextlib.suppress(FileNotFoundError):
+                        os.replace(
+                            trace_log_path,
+                            trace_log_path.with_name(f"{trace_log_path.name}.1"),
+                        )
+                fd = os.open(
+                    trace_log_path,
+                    os.O_WRONLY | os.O_CREAT | os.O_APPEND,
+                    0o600,
+                )
+                with os.fdopen(fd, "a", encoding="utf-8") as f:
+                    f.write(line)
+        except (OSError, TypeError, ValueError) as e:
             logger.error(f"Failed to write to trace log: {e}")
 
     await asyncio.to_thread(write_op)
