@@ -1,7 +1,7 @@
 """Structured HTTP request/response trace logging middleware and credential redaction.
 
 `trace_middleware` writes JSON Lines records of incoming HTTP requests and outgoing
-responses to `ServerConfig.trace_log_file` (`<storage_dir>/system/trace.log` by default).
+responses to `ServerConfig.trace_log_file` when configured (disabled by default).
 Unless `ServerConfig.trace_log_unsafe` is enabled, sensitive headers (`x-access-token`,
 `authorization`, `cookie`), query parameters (`signature`, `token`, `code`), and JSON
 credential fields are automatically redacted (`***`). See `supernote.guides.configuration`.
@@ -225,6 +225,8 @@ async def trace_middleware(
 ) -> web.StreamResponse:
     """Middleware that writes HTTP request and response traces to disk."""
     config = request.app[CONFIG_KEY]
+    if not config.trace_log_file:
+        return await handler(request)
     unsafe = config.trace_log_unsafe
 
     try:

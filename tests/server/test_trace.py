@@ -2,6 +2,7 @@
 
 import logging
 from pathlib import Path
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from aiohttp import web
@@ -271,3 +272,38 @@ async def test_trace_redacts_static_sn_api_keys_across_response_bodies_and_prese
     disk_contents = trace_file.read_text(encoding="utf-8")
     assert raw_api_key not in disk_contents
     assert '"key": "***"' in disk_contents
+
+
+@pytest.mark.parametrize("trace_log_file", [None, ""])
+async def test_trace_middleware_disabled_fast_path(trace_log_file: str | None) -> None:
+    """Verify trace_middleware skips body capture and disk writes when trace_log_file is unset or empty."""
+    config = ServerConfig(trace_log_file=trace_log_file)
+    app = web.Application(middlewares=[trace_middleware])
+    app[CONFIG_KEY] = config
+
+    async def echo_handler(request: web.Request) -> web.Response:
+        data = await request.json()
+        return web.json_response({"echo": data})
+
+    app.router.add_post("/api/echo", echo_handler)
+
+    with (
+        patch(
+            "supernote.server.trace._capture_request_body", new_callable=AsyncMock
+        ) as capture_mock,
+        patch(
+            "supernote.server.trace._write_trace_log", new_callable=AsyncMock
+        ) as write_mock,
+    ):
+        server = TestServer(app)
+        await server.start_server()
+        try:
+            async with TestClient(server) as test_client:
+                resp = await test_client.post("/api/echo", json={"hello": "world"})
+                assert resp.status == 200
+                assert await resp.json() == {"echo": {"hello": "world"}}
+        finally:
+            await server.close()
+
+    capture_mock.assert_not_awaited()
+    write_mock.assert_not_awaited()
