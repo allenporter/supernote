@@ -535,3 +535,68 @@ async def test_trace_log_rotation_and_concurrent_writes(tmp_path: Path) -> None:
         for line in path.read_text(encoding="utf-8").splitlines():
             parsed_entries.append(json.loads(line))
     assert len(parsed_entries) >= 4
+
+
+async def test_trace_log_tightens_preexisting_wide_permissions(tmp_path: Path) -> None:
+    """Verify a pre-existing 0o644 trace.log is tightened to 0o600 on write."""
+    trace_file = tmp_path / "trace.log"
+    trace_file.write_text("", encoding="utf-8")
+    trace_file.chmod(0o644)
+    assert stat.S_IMODE(trace_file.stat().st_mode) == 0o644
+
+    config = ServerConfig(trace_log_file=str(trace_file))
+    app = web.Application(middlewares=[trace_middleware])
+    app[CONFIG_KEY] = config
+
+    async def ok_handler(_request: web.Request) -> web.Response:
+        return web.json_response({"ok": True})
+
+    app.router.add_get("/api/ping", ok_handler)
+
+    server = TestServer(app)
+    await server.start_server()
+    try:
+        async with TestClient(server) as test_client:
+            assert (await test_client.get("/api/ping")).status == 200
+    finally:
+        await server.close()
+
+    assert stat.S_IMODE(trace_file.stat().st_mode) == 0o600
+    lines = trace_file.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1
+    assert json.loads(lines[0])["response"]["body"] == {"ok": True}
+
+
+async def test_trace_log_refuses_symlink_target(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Verify a symlinked trace.log is refused without writing to or chmodding its target."""
+    target_file = tmp_path / "target.txt"
+    target_file.write_text("untouched\n", encoding="utf-8")
+    target_file.chmod(0o644)
+
+    trace_link = tmp_path / "trace.log"
+    trace_link.symlink_to(target_file)
+
+    config = ServerConfig(trace_log_file=str(trace_link))
+    app = web.Application(middlewares=[trace_middleware])
+    app[CONFIG_KEY] = config
+
+    async def ok_handler(_request: web.Request) -> web.Response:
+        return web.Response(text="ok")
+
+    app.router.add_get("/api/ping", ok_handler)
+
+    with caplog.at_level(logging.ERROR, logger="supernote.server.trace"):
+        server = TestServer(app)
+        await server.start_server()
+        try:
+            async with TestClient(server) as test_client:
+                resp = await test_client.get("/api/ping")
+                assert resp.status == 200
+        finally:
+            await server.close()
+
+    assert target_file.read_text(encoding="utf-8") == "untouched\n"
+    assert stat.S_IMODE(target_file.stat().st_mode) == 0o644
+    assert any("symlink" in record.getMessage() for record in caplog.records)

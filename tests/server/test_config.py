@@ -475,9 +475,8 @@ def test_server_config_trace_log_flags(tmp_path: Path) -> None:
         assert loaded.trace_log_file == custom_trace
         assert loaded.trace_log_unsafe is True
 
-    empty_dir = tmp_path / "config_empty_trace"
     with patch.dict(os.environ, {"SUPERNOTE_TRACE_LOG_FILE": ""}):
-        disabled_trace = ServerConfig.load(empty_dir)
+        disabled_trace = ServerConfig.load(yaml_dir)
         assert disabled_trace.trace_log_file == ""
 
 

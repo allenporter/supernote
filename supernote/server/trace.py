@@ -10,10 +10,12 @@ See `supernote.guides.configuration`.
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
 import re
+import stat
 import threading
 import time
 from collections.abc import Awaitable, Callable, Mapping
@@ -118,38 +120,44 @@ def _rotate_trace_file(trace_log_path: Path, backup_count: int) -> None:
     for idx in range(backup_count - 1, 0, -1):
         src = trace_log_path.with_name(f"{trace_log_path.name}.{idx}")
         dst = trace_log_path.with_name(f"{trace_log_path.name}.{idx + 1}")
-        if src.exists():
+        with contextlib.suppress(FileNotFoundError):
             os.replace(src, dst)
-    if trace_log_path.exists():
+    with contextlib.suppress(FileNotFoundError):
         os.replace(trace_log_path, trace_log_path.with_name(f"{trace_log_path.name}.1"))
 
 
 def _write_trace_line(trace_log_path: Path, line: str) -> None:
-    """Append a single JSONL line under a lock with rotation and `0o600` file creation."""
+    """Append a single JSONL line under a lock with rotation and `0o600` file permissions."""
     encoded = (line + "\n").encode("utf-8")
     with _TRACE_WRITE_LOCK:
         trace_log_path.parent.mkdir(parents=True, exist_ok=True)
-        if (
-            TRACE_LOG_MAX_BYTES > 0
-            and trace_log_path.exists()
-            and (current_size := trace_log_path.stat().st_size) > 0
-            and current_size + len(encoded) > TRACE_LOG_MAX_BYTES
-        ):
-            _rotate_trace_file(trace_log_path, TRACE_LOG_BACKUP_COUNT)
-        # Open and close per write so deleted/recreated files recover cleanly and tests leak no FDs.
-        fd = os.open(
-            trace_log_path,
-            os.O_WRONLY | os.O_CREAT | os.O_APPEND,
-            0o600,
-        )
         try:
+            st = trace_log_path.lstat()
+        except FileNotFoundError:
+            st = None
+        if st is not None:
+            if stat.S_ISLNK(st.st_mode):
+                raise OSError(
+                    f"Refusing to write trace log through symlink: {trace_log_path}"
+                )
+            if (
+                TRACE_LOG_MAX_BYTES > 0
+                and st.st_size > 0
+                and st.st_size + len(encoded) > TRACE_LOG_MAX_BYTES
+            ):
+                _rotate_trace_file(trace_log_path, TRACE_LOG_BACKUP_COUNT)
+        # Open and close per write so deleted/recreated files recover cleanly and tests leak no FDs.
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(trace_log_path, flags, 0o600)
+        try:
+            if hasattr(os, "fchmod"):
+                os.fchmod(fd, 0o600)
             file_obj = os.fdopen(fd, "wb")
         except Exception:
             os.close(fd)
             raise
         with file_obj:
             file_obj.write(encoded)
-            file_obj.flush()
 
 
 async def _write_trace_log(config: ServerConfig, log_entry: dict[str, Any]) -> None:
