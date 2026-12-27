@@ -11,6 +11,7 @@ import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator
+from enum import Enum
 from typing import Any
 
 import socketio
@@ -31,6 +32,13 @@ DEFAULT_TIMEOUT: float = 5.0
 """Default timeout in seconds for Socket.IO request/response operations."""
 
 
+class _QueueSentinel(Enum):
+    DISCONNECT = object()
+
+
+_DISCONNECT_SENTINEL = _QueueSentinel.DISCONNECT
+
+
 class SupernoteSocketClient:
     """Async Socket.IO client for interacting with the Supernote real-time server."""
 
@@ -38,7 +46,10 @@ class SupernoteSocketClient:
         self.host = host.rstrip("/")
         self._sio = socketio.AsyncClient()
         self._message_queue: asyncio.Queue[
-            SocketMessageData | SocketTaskMessageData | SocketDigestMessageData
+            SocketMessageData
+            | SocketTaskMessageData
+            | SocketDigestMessageData
+            | _QueueSentinel
         ] = asyncio.Queue()
         self._status_queue: asyncio.Queue[str] = asyncio.Queue()
         self._ping_queue: asyncio.Queue[str] = asyncio.Queue()
@@ -51,12 +62,13 @@ class SupernoteSocketClient:
         @self._sio.event
         async def connect() -> None:
             logger.debug("Socket.IO client connected to %s", self.host)
+            self._clear_disconnect_sentinels()
             self._connected = True
 
         @self._sio.event
         async def disconnect() -> None:
             logger.debug("Socket.IO client disconnected")
-            self._connected = False
+            self._mark_disconnected()
 
         @self._sio.on(SocketIoEvent.SERVER_MESSAGE.value)
         async def on_server_message(data: str) -> None:
@@ -117,6 +129,7 @@ class SupernoteSocketClient:
         logger.debug(
             "Connecting to Socket.IO server at %s (type=%s)", self.host, params.type
         )
+        self._clear_disconnect_sentinels()
         await self._sio.connect(
             url,
             socketio_path="socket.io",
@@ -127,8 +140,26 @@ class SupernoteSocketClient:
     async def disconnect(self) -> None:
         """Disconnect from the Socket.IO server."""
         if self._connected:
-            await self._sio.disconnect()
+            try:
+                await self._sio.disconnect()
+            finally:
+                self._mark_disconnected()
+
+    def _clear_disconnect_sentinels(self) -> None:
+        pending: list[
+            SocketMessageData | SocketTaskMessageData | SocketDigestMessageData
+        ] = []
+        while not self._message_queue.empty():
+            item = self._message_queue.get_nowait()
+            if item is not _DISCONNECT_SENTINEL:
+                pending.append(item)
+        for item in pending:
+            self._message_queue.put_nowait(item)
+
+    def _mark_disconnected(self) -> None:
+        if self._connected:
             self._connected = False
+            self._message_queue.put_nowait(_DISCONNECT_SENTINEL)
 
     async def ping(self, timeout: float = DEFAULT_TIMEOUT) -> None:
         """Send a ratta_ping heartbeat request to the server and verify response.
@@ -179,4 +210,7 @@ class SupernoteSocketClient:
             Parsed SocketMessageData, SocketTaskMessageData, or SocketDigestMessageData objects emitted by the server.
         """
         while self._connected or not self._message_queue.empty():
-            yield await self._message_queue.get()
+            item = await self._message_queue.get()
+            if item is _DISCONNECT_SENTINEL:
+                break
+            yield item
