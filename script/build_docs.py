@@ -127,6 +127,12 @@ GUIDE_SPECS: list[GuideSpec] = [
         section="Articles & Research",
         path=ROOT_DIR / "docs" / "articles" / "handwriting_ocr_benchmarks.md",
     ),
+    GuideSpec(
+        slug="local_hybrid_search",
+        title="Searching Handwritten Journals",
+        section="Articles & Research",
+        path=ROOT_DIR / "docs" / "articles" / "local_hybrid_search.md",
+    ),
     # Operations
     GuideSpec(
         slug="monitoring",
