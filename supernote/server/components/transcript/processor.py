@@ -44,7 +44,6 @@ from supernote.server.db.models.note_processing import (
 from supernote.server.db.session import DatabaseSessionManager
 from supernote.server.events import NotePageTranscribedEvent
 from supernote.server.services.file import FileService
-from supernote.server.services.vfs import VirtualFileSystem
 from supernote.server.utils.image import is_image_filename
 from supernote.server.utils.note_content import get_page_content_by_id
 from supernote.server.utils.paths import flatten_vfs_path, get_page_png_path
@@ -261,7 +260,7 @@ class OcrModule(ProcessorModule):
             file_name = file_do.file_name
             file_path = (
                 flatten_vfs_path(
-                    await VirtualFileSystem(session).get_full_path(user_id, file_id)
+                    await self.file_service.get_full_path_by_node(user_id, file_id)
                 )
                 or file_name
             )
