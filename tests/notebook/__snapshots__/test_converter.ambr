@@ -366,6 +366,21 @@
     'width': 1920,
   })
 # ---
+# name: test_notebook_metadata_snapshot[highlightinfo test.pdf.mark]
+  dict({
+    'height': 1872,
+    'keywords': list([
+    ]),
+    'links': list([
+    ]),
+    'signature': 'SN_FILE_VER_20260016',
+    'titles': list([
+    ]),
+    'total_pages': 1,
+    'type': 'mark',
+    'width': 1404,
+  })
+# ---
 # name: test_notebook_metadata_snapshot[horizontal_1090.note]
   dict({
     'height': 2560,
@@ -555,6 +570,36 @@
     'width': 1404,
   })
 # ---
+# name: test_notebook_metadata_snapshot[test white image alpha.pdf.mark]
+  dict({
+    'height': 1872,
+    'keywords': list([
+    ]),
+    'links': list([
+    ]),
+    'signature': 'SN_FILE_VER_20260016',
+    'titles': list([
+    ]),
+    'total_pages': 1,
+    'type': 'mark',
+    'width': 1404,
+  })
+# ---
+# name: test_notebook_metadata_snapshot[test-document.pdf.mark]
+  dict({
+    'height': 1872,
+    'keywords': list([
+    ]),
+    'links': list([
+    ]),
+    'signature': 'SN_FILE_VER_20260016',
+    'titles': list([
+    ]),
+    'total_pages': 1,
+    'type': 'mark',
+    'width': 1404,
+  })
+# ---
 # name: test_notebook_metadata_snapshot[test.note]
   dict({
     'height': 1872,
@@ -703,6 +748,10 @@
     'page_2': None,
   })
 # ---
+# name: test_notebook_text_snapshots[highlightinfo test.pdf.mark]
+  dict({
+  })
+# ---
 # name: test_notebook_text_snapshots[horizontal_1090.note]
   dict({
     'page_0': None,
@@ -754,6 +803,14 @@
   })
 # ---
 # name: test_notebook_text_snapshots[stroller.note]
+  dict({
+  })
+# ---
+# name: test_notebook_text_snapshots[test white image alpha.pdf.mark]
+  dict({
+  })
+# ---
+# name: test_notebook_text_snapshots[test-document.pdf.mark]
   dict({
   })
 # ---

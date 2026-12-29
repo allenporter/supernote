@@ -37,6 +37,7 @@ from .fileformat import (
     Title,
 )
 from .manipulator import merge, reconstruct
+from .mark import MarkHighlight, MarkPage, MarkSidecar, load_mark_sidecar
 from .parser import load, load_notebook, parse_metadata
 from .schema import SupernoteMetadata
 
@@ -51,6 +52,9 @@ __all__ = [
     "Keyword",
     "Layer",
     "Link",
+    "MarkHighlight",
+    "MarkPage",
+    "MarkSidecar",
     "Notebook",
     "Page",
     "PdfConverter",
@@ -63,6 +67,7 @@ __all__ = [
     "VisibilityOverlay",
     "exceptions",
     "load",
+    "load_mark_sidecar",
     "load_notebook",
     "merge",
     "parse_metadata",
