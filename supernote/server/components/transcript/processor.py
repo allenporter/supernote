@@ -44,9 +44,10 @@ from supernote.server.db.models.note_processing import (
 from supernote.server.db.session import DatabaseSessionManager
 from supernote.server.events import NotePageTranscribedEvent
 from supernote.server.services.file import FileService
+from supernote.server.services.vfs import VirtualFileSystem
 from supernote.server.utils.image import is_image_filename
 from supernote.server.utils.note_content import get_page_content_by_id
-from supernote.server.utils.paths import get_page_png_path
+from supernote.server.utils.paths import flatten_vfs_path, get_page_png_path
 from supernote.server.utils.tasks import get_task
 
 from .service import TRANSCRIPT_SERVICE_KEY
@@ -258,6 +259,12 @@ class OcrModule(ProcessorModule):
 
             user_id = file_do.user_id
             file_name = file_do.file_name
+            file_path = (
+                flatten_vfs_path(
+                    await VirtualFileSystem(session).get_full_path(user_id, file_id)
+                )
+                or file_name
+            )
             saved_page_index = int(content.page_index)
             if "prior_status" in kwargs:
                 prior_status = kwargs["prior_status"]
@@ -314,6 +321,7 @@ class OcrModule(ProcessorModule):
                     file_id=file_id,
                     page_index=saved_page_index,
                     file_name=file_do.file_name,
+                    file_path=file_path,
                 )
                 return
 
@@ -325,6 +333,7 @@ class OcrModule(ProcessorModule):
                     else saved_page_index,
                     page_id=page_id,
                     notebook_create_time=file_do.create_time,
+                    file_path=file_path,
                 )
                 if page_meta is not None:
                     page_metadata.page_style = page_meta.page_style
@@ -342,6 +351,7 @@ class OcrModule(ProcessorModule):
                 file_id=file_id,
                 page_index=saved_page_index,
                 file_name=file_name,
+                file_path=file_path,
             )
             logger.info(f"Completed title-only OCR for file {file_id} page {page_id}")
             return
@@ -383,6 +393,7 @@ class OcrModule(ProcessorModule):
             file_id=file_id,
             page_index=saved_page_index,
             file_name=file_do.file_name,
+            file_path=file_path,
         )
 
         logger.info(f"Completed OCR for file {file_id} page {page_id}")
@@ -395,6 +406,7 @@ class OcrModule(ProcessorModule):
         file_id: int,
         page_index: int,
         file_name: str | None,
+        file_path: str | None,
     ) -> None:
         """Transcribe any uncached `<TITLEBITMAP>` crops on `page_index` and prune stale transcripts."""
         ocr_model = self.ocr_model
@@ -446,7 +458,7 @@ class OcrModule(ProcessorModule):
         if not missing_md5s:
             return
 
-        title_prompt = format_title_ocr_prompt(file_name=file_name)
+        title_prompt = format_title_ocr_prompt(file_name=file_name, file_path=file_path)
         for bitmap_md5 in missing_md5s:
             png_key = await self.note_metadata_service.get_title_png_key(
                 user_id=user_id, file_id=file_id, bitmap_md5=bitmap_md5

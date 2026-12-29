@@ -87,6 +87,9 @@ def test_compute_chunk_hash_changes_on_content_model_or_prior_context() -> None:
     assert base != compute_chunk_hash(
         chunk, model_id="m1", custom_type="daily", prior_context="## 2026-01-01\n- prev"
     )
+    assert base != compute_chunk_hash(
+        chunk, model_id="m1", custom_type="daily", source_path="Class/Daily.note"
+    )
 
 
 def test_merge_chunk_segments_combines_adjacent_same_date_range() -> None:

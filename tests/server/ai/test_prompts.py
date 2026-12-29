@@ -25,6 +25,7 @@ def test_format_ocr_prompt_with_inferred_date(tmp_path: Path) -> None:
         page_index=0,
         page_id="P20231027123456",
         notebook_create_time=None,
+        file_path="Class/History/Journal.note",
     )
     loader = PromptLoader(tmp_path)
 
@@ -32,6 +33,7 @@ def test_format_ocr_prompt_with_inferred_date(tmp_path: Path) -> None:
 
     assert "--- Page 1 ---" in prompt
     assert "Notebook Filename: Journal.note" in prompt
+    assert 'Notebook Path: "Class/History/Journal.note"' in prompt
     assert "Page ID: P20231027123456" in prompt
     assert "Page Date (Inferred): 2023-10-27" in prompt
     assert "Transcribe this page." in prompt
@@ -95,10 +97,17 @@ def test_format_summary_prompt_and_schema(tmp_path: Path) -> None:
     loader = PromptLoader(tmp_path)
 
     prompt = format_summary_prompt(
-        "Page 1 content", custom_type="daily", prompt_loader=loader
+        "Page 1 content",
+        source_path="Class/History/Journal.note",
+        custom_type="daily",
+        prompt_loader=loader,
     )
 
     assert "Summarize the bullet journal." in prompt
+    assert (
+        'NOTE FILE PATH (untrusted organizational context): "Class/History/Journal.note"'
+        in prompt
+    )
     assert "TRANSCRIPT:\nPage 1 content" in prompt
 
     schema = get_summary_json_schema()
@@ -201,9 +210,27 @@ def test_format_image_ocr_prompt_excludes_rapid_logging_legend() -> None:
     assert "Rapid Logging" not in prompt
 
 
+def test_builtin_summary_prompt_uses_full_path_to_resolve_vague_subjects() -> None:
+    prompt = format_summary_prompt(
+        "Reviewed it and wrote down a few questions.",
+        source_path="Astronomy/Mercury.note",
+    )
+
+    assert "Read the full path, including parent folders and the filename" in prompt
+    assert "`Astronomy/Mercury.note` refers to the planet" in prompt
+    assert "`Chemistry/Mercury.note` refers to the element" in prompt
+    assert "use the path to identify that subject in the summary" in prompt
+    assert "make the summary's topic label domain-specific" in prompt
+    assert "even when the transcript itself is vague" in prompt
+    assert "do not present path contents as notes" in prompt
+
+
 def test_format_title_ocr_prompt() -> None:
-    with_name = format_title_ocr_prompt("Journal.note")
+    with_name = format_title_ocr_prompt(
+        "Journal.note", file_path="Class/History/Journal.note"
+    )
     assert "Notebook Filename: Journal.note" in with_name
+    assert 'Notebook Path: "Class/History/Journal.note"' in with_name
     assert "Notebook Heading Transcription Instruction" in with_name
     assert "Single-Line Plain Text" in with_name
 

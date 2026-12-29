@@ -179,6 +179,7 @@ class SummaryOcrModule(ProcessorModule):
                 user_email = user.email
                 handwrite_md5 = summary_do.handwrite_md5
                 file_name = _summary_ocr_file_name(summary_do, summary_id)
+                source_path = summary_do.source_path
                 creation_time = summary_do.creation_time
                 summary_item = _to_conversion_summary_item(summary_do)
                 vocabulary = (
@@ -207,6 +208,7 @@ class SummaryOcrModule(ProcessorModule):
                     page_index=page_no,
                     page_id=f"summary_{summary_id}_page_{page_no}",
                     notebook_create_time=creation_time,
+                    file_path=source_path,
                 )
                 prompt = format_ocr_prompt(page_metadata, vocabulary=vocabulary)
                 stripped = (await ocr_model.extract_text(png_bytes, prompt)).strip()
