@@ -50,7 +50,7 @@ def is_annotated_pdf_filename(file_name: str) -> bool:
 
 PDF_MARK_MAX_DIMENSION = 2048
 PDF_COVER_MAX_DIMENSION = 600
-PDF_MARK_MAX_PAGES = 100  # (julie) honestly maybe still too big? I haven't tested gemma4's token limits enough
+PDF_MARK_MAX_PAGES = 100
 PDF_MARK_MAX_PAGE_POINTS = 20_000
 _PDFIUM_LOCK = threading.Lock()
 
@@ -94,14 +94,17 @@ def pdf_mark_page_identities(
     ]
 
 
-def render_pdf_marked_page(
+def _decode_page_geometry(
     pdf_path: str | Path,
     mark_path: str | Path,
     page_index: int,
-    *,
-    max_dimension: int = PDF_MARK_MAX_DIMENSION,
-) -> bytes:
-    """Render one PDF page and its Supernote ink/highlights to a composite PNG."""
+) -> tuple[float, float]:
+    """Return `(page_width, page_height)` in PDF points for one page.
+
+    Opens the document under `_PDFIUM_LOCK` purely to read page geometry, then
+    closes it immediately so callers can do sidecar/compositing work without
+    holding the lock.
+    """
     with _PDFIUM_LOCK:
         document = pdfium.PdfDocument(str(pdf_path))
         try:
@@ -116,23 +119,55 @@ def render_pdf_marked_page(
             pdf_page = document[page_index]
             try:
                 page_width, page_height = map(float, pdf_page.get_size())
-                _validate_page_dimensions(page_width, page_height, page_index)
-                sidecar = _load_mark_sidecar(mark_path)
-                mark_page_index = sidecar.pdf_page_index_for(page_index)
-                # `HIGHLIGHTINFO` keys are sidecar page indices, so highlight rects
-                # must be read through the same mapping the ink raster uses. Passing
-                # the raw PDF index desynchronizes highlights from their handwriting
-                # on any sparse or offset sidecar (e.g. one annotating only page 5).
-                annotations = _highlights_for_pdf_page(sidecar, mark_page_index)
-                overlay, canvas_points, page_offset, scale = _render_mark_overlay(
-                    page_width,
-                    page_height,
-                    sidecar,
-                    mark_page_index,
-                    annotations,
-                    max_dimension=max_dimension,
-                )
+            finally:
+                pdf_page.close()
+        finally:
+            document.close()
+    return page_width, page_height
 
+
+def render_pdf_marked_page(
+    pdf_path: str | Path,
+    mark_path: str | Path,
+    page_index: int,
+    *,
+    max_dimension: int = PDF_MARK_MAX_DIMENSION,
+) -> bytes:
+    """Render one PDF page and its Supernote ink/highlights to a composite PNG."""
+    # Only the PDFium C calls need `_PDFIUM_LOCK`; sidecar decoding, geometry,
+    # and PIL compositing run outside it so concurrent renders overlap.
+    page_width, page_height = _decode_page_geometry(pdf_path, mark_path, page_index)
+    _validate_page_dimensions(page_width, page_height, page_index)
+
+    sidecar = _load_mark_sidecar(mark_path)
+    mark_page_index = sidecar.pdf_page_index_for(page_index)
+    # `HIGHLIGHTINFO` keys are sidecar page indices, so highlight rects
+    # must be read through the same mapping the ink raster uses. Passing
+    # the raw PDF index desynchronizes highlights from their handwriting
+    # on any sparse or offset sidecar (e.g. one annotating only page 5).
+    annotations = _highlights_for_pdf_page(sidecar, mark_page_index)
+    overlay, canvas_points, page_offset, scale = _render_mark_overlay(
+        page_width,
+        page_height,
+        sidecar,
+        mark_page_index,
+        annotations,
+        max_dimension=max_dimension,
+    )
+
+    with _PDFIUM_LOCK:
+        document = pdfium.PdfDocument(str(pdf_path))
+        try:
+            if len(document) > PDF_MARK_MAX_PAGES:
+                raise ValueError(
+                    f"PDF exceeds the {PDF_MARK_MAX_PAGES}-page processing limit"
+                )
+            if page_index < 0 or page_index >= len(document):
+                raise ValueError(
+                    f"PDF page index {page_index} is outside 0..{len(document) - 1}"
+                )
+            pdf_page = document[page_index]
+            try:
                 bitmap = pdf_page.render(scale=scale)  # pyright: ignore[reportArgumentType]
                 try:
                     page_image = bitmap.to_pil().convert("RGB")
