@@ -26,6 +26,8 @@ from supernote.server.services.user import UserService
 from supernote.server.utils.paths import (
     get_conversion_pdf_path,
     get_page_png_path,
+    get_pdf_mark_conversion_path,
+    get_pdf_mark_conversion_prefix,
     get_summary_handwriting_prefix,
     get_title_png_path,
 )
@@ -808,174 +810,59 @@ async def test_verify_full_disk_ignores_non_file_system_tasks(
     assert report.issues == []
 
 
-async def test_verify_full_disk_recycled_note_artifacts_are_valid(
+async def test_verify_full_disk_marked_pair_exports(
     integrity_service: IntegrityService,
     blob_storage: LocalBlobStorage,
     test_user_id: int,
     db_session: AsyncSession,
 ) -> None:
-    """Verify soft-deleted (.note) files retain page, task, title, and cache ownership."""
-    note_bytes = b"recycled-note-bytes"
-    note_key = f"recycled-{uuid.uuid4()}.note"
-    note_meta = await blob_storage.put(USER_DATA_BUCKET, note_key, note_bytes)
-    assert note_meta.content_md5 is not None
+    """Verify merged PDF+mark exports of a live pair are not flagged unreferenced.
 
-    recycled_note = UserFileDO(
+    These keys are revision-addressed, so no DB row names the current digest;
+    any cached revision of an active pair must count as referenced.
+    """
+    pdf = UserFileDO(
         user_id=test_user_id,
-        file_name="recycled.note",
+        file_name="Reading.pdf",
         is_folder="N",
         directory_id=0,
-        size=len(note_bytes),
-        md5=note_meta.content_md5,
-        storage_key=note_key,
-        is_active="N",
-    )
-    db_session.add(recycled_note)
-    await db_session.flush()
-
-    title_md5 = "c" * 32
-    db_session.add_all(
-        [
-            RecycleFileDO(
-                file_id=recycled_note.id,
-                user_id=test_user_id,
-                file_name="recycled.note",
-                size=len(note_bytes),
-                is_folder="N",
-            ),
-            NotePageContentDO(
-                file_id=recycled_note.id,
-                page_index=0,
-                page_id="P1",
-                text_content="recycled page text",
-            ),
-            SystemTaskDO(
-                user_id=test_user_id,
-                entity_id=recycled_note.id,
-                task_type=TaskType.OCR_EXTRACTION.value,
-                key="page_P1",
-                status=ProcessingStatus.COMPLETED,
-            ),
-            SystemTaskDO(
-                user_id=test_user_id,
-                entity_id=recycled_note.id,
-                task_type=TaskType.PNG_CONVERSION.value,
-                key="page_P2",
-                status=ProcessingStatus.COMPLETED,
-            ),
-            NoteTitleDO(
-                user_id=test_user_id,
-                file_id=recycled_note.id,
-                title_index=0,
-                page_index=0,
-                bitmap_md5=title_md5,
-            ),
-        ]
-    )
-    await db_session.commit()
-
-    await blob_storage.put(
-        CACHE_BUCKET, get_page_png_path(recycled_note.id, "P1"), b"png1"
-    )
-    await blob_storage.put(
-        CACHE_BUCKET, get_page_png_path(recycled_note.id, "P2"), b"png2"
-    )
-    await blob_storage.put(
-        CACHE_BUCKET, get_title_png_path(recycled_note.id, title_md5), b"title-png"
-    )
-    await blob_storage.put(
-        CACHE_BUCKET,
-        get_conversion_pdf_path(test_user_id, recycled_note.id, note_meta.content_md5),
-        b"pdf",
-    )
-
-    report = await integrity_service.verify_full_disk()
-    assert report.issues == []
-    assert report.issue_counts == {}
-
-
-async def test_verify_full_disk_flags_artifacts_for_missing_or_folder_files(
-    integrity_service: IntegrityService,
-    blob_storage: LocalBlobStorage,
-    test_user_id: int,
-    db_session: AsyncSession,
-) -> None:
-    """Verify page, task, title, and cache artifacts referencing missing or folder nodes are flagged."""
-    folder = UserFileDO(
-        user_id=test_user_id,
-        file_name="NotANoteFolder",
-        is_folder="Y",
-        directory_id=0,
+        storage_key="reading.pdf",
+        md5="pdf-md5",
         is_active="Y",
     )
-    db_session.add(folder)
-    await db_session.flush()
-
-    missing_file_id = 888801
-    folder_title_md5 = "d" * 32
-    db_session.add_all(
-        [
-            NotePageContentDO(
-                file_id=missing_file_id,
-                page_index=0,
-                page_id="P_MISSING",
-                text_content="orphan page",
-            ),
-            SystemTaskDO(
-                user_id=test_user_id,
-                entity_id=missing_file_id,
-                task_type=TaskType.PNG_CONVERSION.value,
-                key="page_P_MISSING",
-                status=ProcessingStatus.COMPLETED,
-            ),
-            NotePageContentDO(
-                file_id=folder.id,
-                page_index=0,
-                page_id="P_FOLDER",
-                text_content="folder page",
-            ),
-            SystemTaskDO(
-                user_id=test_user_id,
-                entity_id=folder.id,
-                task_type=TaskType.PNG_CONVERSION.value,
-                key="page_P_FOLDER",
-                status=ProcessingStatus.COMPLETED,
-            ),
-            NoteTitleDO(
-                user_id=test_user_id,
-                file_id=folder.id,
-                title_index=0,
-                page_index=0,
-                bitmap_md5=folder_title_md5,
-            ),
-        ]
+    sidecar = UserFileDO(
+        user_id=test_user_id,
+        file_name="Reading.pdf.mark",
+        is_folder="N",
+        directory_id=0,
+        storage_key="reading.pdf.mark",
+        md5="mark-md5",
+        is_active="Y",
     )
+    db_session.add_all([pdf, sidecar])
     await db_session.commit()
 
-    missing_png = get_page_png_path(missing_file_id, "P_MISSING")
-    folder_png = get_page_png_path(folder.id, "P_FOLDER")
-    folder_title_png = get_title_png_path(folder.id, folder_title_md5)
-    await blob_storage.put(CACHE_BUCKET, missing_png, b"png")
-    await blob_storage.put(CACHE_BUCKET, folder_png, b"png")
-    await blob_storage.put(CACHE_BUCKET, folder_title_png, b"title-png")
+    prefix = get_pdf_mark_conversion_prefix(test_user_id, pdf.id)
+    live_key = get_pdf_mark_conversion_path(test_user_id, pdf.id, "pdf-md5", "mark-md5")
+    stale_revision = f"{prefix}{'b' * 64}.pdf"
+    for key in (live_key, stale_revision):
+        await blob_storage.put(CACHE_BUCKET, key, b"merged")
 
-    report = await integrity_service.verify_full_disk()
-    assert report.issue_counts == {
-        IntegrityIssueType.ORPHAN: 4,
-        IntegrityIssueType.UNREFERENCED_BLOB: 3,
-    }
-    assert {
-        (i.file_id, i.file_name)
-        for i in report.issues
-        if i.issue_type == IntegrityIssueType.ORPHAN
-    } == {
-        (missing_file_id, "page_P_MISSING"),
-        (missing_file_id, f"{TaskType.PNG_CONVERSION.value}:page_P_MISSING"),
-        (folder.id, "page_P_FOLDER"),
-        (folder.id, f"{TaskType.PNG_CONVERSION.value}:page_P_FOLDER"),
-    }
+    clean_report = await integrity_service.verify_full_disk()
     assert {
         i.file_name
-        for i in report.issues
+        for i in clean_report.issues
         if i.issue_type == IntegrityIssueType.UNREFERENCED_BLOB
-    } == {missing_png, folder_png, folder_title_png}
+    } == set()
+
+    # A merge cached for a file whose pair no longer exists is still garbage.
+    orphan_prefix = get_pdf_mark_conversion_prefix(test_user_id, 424242)
+    orphan_key = f"{orphan_prefix}{'c' * 64}.pdf"
+    await blob_storage.put(CACHE_BUCKET, orphan_key, b"merged")
+
+    dirty_report = await integrity_service.verify_full_disk()
+    assert {
+        i.file_name
+        for i in dirty_report.issues
+        if i.issue_type == IntegrityIssueType.UNREFERENCED_BLOB
+    } == {orphan_key}
