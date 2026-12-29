@@ -2,8 +2,10 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { downloadFile, fetchDownloadUrl, searchFiles } from '../api/files.js';
 import {
     convertNoteToPng,
+    downloadPdfMarkPdf,
     exportNoteToPdf,
     fetchNoteMetadata,
+    fetchPdfMarkPdfUrl,
     fetchSummaries,
     fetchTranscript,
 } from '../api/notes.js';
@@ -50,6 +52,8 @@ export default {
         const pages = ref([]);
         /** @type {import('vue').Ref<string | null>} */
         const previewUrl = ref(null);
+        /** When true, a marked PDF previews/downloads the untouched base file instead of the merged annotated PDF. */
+        const showOriginalPdf = ref(false);
         const textContent = ref('');
         const isTextTooLarge = ref(false);
         const isLoading = ref(true);
@@ -114,10 +118,16 @@ export default {
         const showSidePanel = computed(() => {
             return (
                 fileCategory.value === 'note' ||
+                (fileCategory.value === 'pdf' && Boolean(props.file?.isPdfMarked)) ||
                 transcriptPages.value.length > 0 ||
                 realSummaries.value.length > 0
             );
         });
+        const canNavigatePages = computed(
+            () =>
+                pages.value.length > 0 ||
+                (fileCategory.value === 'pdf' && Boolean(props.file?.isPdfMarked)),
+        );
 
         const pageMetaByIndex = computed(() => {
             /** @type {Map<number, NotePageMeta>} */
@@ -194,6 +204,14 @@ export default {
          * @param {number} pageIndex
          */
         const handleSelectSidePanelPage = (pageIndex) => {
+            if (fileCategory.value === 'pdf' && props.file?.isPdfMarked) {
+                activePageIndex.value = pageIndex;
+                if (previewUrl.value) {
+                    previewUrl.value = `${previewUrl.value.split('#')[0]}#page=${pageIndex + 1}`;
+                }
+                isMobileSidePanelOpen.value = false;
+                return;
+            }
             scrollToCanvasPage(pageIndex);
             scrollTranscriptToPage(pageIndex);
             isMobileSidePanelOpen.value = false;
@@ -294,9 +312,65 @@ export default {
             if (!props.file || downloading.value) return;
             downloading.value = true;
             try {
-                await downloadFile(props.file.id);
+                if (
+                    fileCategory.value === 'pdf' &&
+                    props.file.isPdfMarked &&
+                    !showOriginalPdf.value
+                ) {
+                    await downloadPdfMarkPdf(props.file.id);
+                } else {
+                    await downloadFile(props.file.id);
+                }
             } catch (e) {
                 showToast(`Failed to download: ${getErrorMessage(e)}`);
+            } finally {
+                downloading.value = false;
+            }
+        };
+
+        /**
+         * Switch the marked-PDF preview between the merged annotated PDF and the
+         * untouched base PDF. Swaps only `previewUrl` — no full `loadFileContent()`
+         * re-fetch, so the side panel/transcript state survives the toggle. The
+         * `activeLoadSeq` guard drops stale results when a file switch (or another
+         * toggle) races this request.
+         */
+        const handleToggleOriginalPdf = async () => {
+            if (!props.file || isLoading.value) return;
+            showOriginalPdf.value = !showOriginalPdf.value;
+            const seq = ++activeLoadSeq;
+            const category = fileCategory.value;
+            if (category !== 'pdf') return;
+            try {
+                const signedUrl = showOriginalPdf.value
+                    ? await fetchDownloadUrl(props.file.id)
+                    : await fetchPdfMarkPdfUrl(props.file.id);
+                if (seq !== activeLoadSeq || !props.file) return;
+                const inlineUrl = signedUrl.includes('?')
+                    ? `${signedUrl}&inline=1`
+                    : `${signedUrl}?inline=1`;
+                previewUrl.value =
+                    typeof props.initialPage === 'number' && props.initialPage >= 0
+                        ? `${inlineUrl}#page=${props.initialPage + 1}`
+                        : inlineUrl;
+            } catch (e) {
+                if (seq !== activeLoadSeq) return;
+                // Restore the previous mode so the toggle reflects what is shown.
+                showOriginalPdf.value = !showOriginalPdf.value;
+                showToast(`Failed to switch PDF version: ${getErrorMessage(e)}`);
+            }
+        };
+
+        /** Download the paired binary `.pdf.mark` sidecar (backup / re-sync to another device). */
+        const handleDownloadSidecar = async () => {
+            // `pdfMarkFileId` is undefined for notes and unpaired PDFs; bail out rather
+            // than request a download with no id.
+            if (!props.file?.pdfMarkFileId || downloading.value) return;
+            downloading.value = true;
+            try {
+                await downloadFile(props.file.pdfMarkFileId);
+            } catch (e) {
+                showToast(`Failed to download sidecar: ${getErrorMessage(e)}`);
             } finally {
                 downloading.value = false;
             }
@@ -350,7 +424,14 @@ export default {
             return true;
         };
 
-        const loadFileContent = async () => {
+        /**
+         * Reload the viewer content. External callers (file switch, pairing
+         * change) pass no options and land on the annotated view; the
+         * Original/Annotated toggle re-invokes this with an explicit mode so
+         * the flag is never read-and-reset here (that would flip the mode back).
+         * @param {{ original?: boolean }} [options]
+         */
+        const loadFileContent = async ({ original = false } = {}) => {
             if (!props.file) return;
             const seq = ++activeLoadSeq;
             abortTextFetch();
@@ -359,6 +440,7 @@ export default {
             clearPendingTargetPage();
             pages.value = [];
             previewUrl.value = null;
+            showOriginalPdf.value = original;
             textContent.value = '';
             isTextTooLarge.value = false;
             transcriptPages.value = [];
@@ -393,11 +475,18 @@ export default {
                     previewUrl.value = signedUrl;
                     transcriptPages.value = transcriptData.pages;
                 } else if (category === 'pdf') {
-                    const signedUrl = await fetchDownloadUrl(props.file.id);
+                    const useMerged = props.file.isPdfMarked && !showOriginalPdf.value;
+                    const signedUrl = useMerged
+                        ? await fetchPdfMarkPdfUrl(props.file.id)
+                        : await fetchDownloadUrl(props.file.id);
                     if (seq !== activeLoadSeq) return;
-                    previewUrl.value = signedUrl.includes('?')
+                    const inlineUrl = signedUrl.includes('?')
                         ? `${signedUrl}&inline=1`
                         : `${signedUrl}?inline=1`;
+                    previewUrl.value =
+                        typeof props.initialPage === 'number' && props.initialPage >= 0
+                            ? `${inlineUrl}#page=${props.initialPage + 1}`
+                            : inlineUrl;
                 } else if (category === 'text') {
                     const fileSize = Number(props.file.size || 0);
                     if (fileSize > MAX_TEXT_PREVIEW_BYTES) {
@@ -426,7 +515,10 @@ export default {
                     }
                 }
 
-                if (category === 'note') {
+                if (
+                    category === 'note' ||
+                    (category === 'pdf' && Boolean(props.file.isPdfMarked))
+                ) {
                     const applied = await fetchAndApplyNoteInsights(props.file.id, seq);
                     if (!applied) return;
                     if (
@@ -452,8 +544,8 @@ export default {
                 if (seq !== activeLoadSeq) return;
                 console.error('Failed to load file content:', e);
                 error.value =
-                    category === 'note'
-                        ? 'Failed to render notebook pages.'
+                    category === 'note' || (category === 'pdf' && Boolean(props.file.isPdfMarked))
+                        ? 'Failed to load document preview or insights.'
                         : `Failed to load file preview: ${getErrorMessage(e)}`;
             } finally {
                 if (seq === activeLoadSeq) {
@@ -496,7 +588,10 @@ export default {
                 }
                 return;
             }
-            if (fileCategory.value !== 'note') {
+            if (
+                fileCategory.value !== 'note' &&
+                !(fileCategory.value === 'pdf' && props.file?.isPdfMarked)
+            ) {
                 transcriptPages.value = [];
                 titleTranscripts.value = {};
                 realSummaries.value = [];
@@ -522,12 +617,21 @@ export default {
          */
         const handleFileSync = (event) => {
             if (!props.file) return;
+            // `pdfMarkFileId` is undefined for notes and unpaired PDFs. Without this
+            // guard, an event carrying neither `id` nor `newId` compares
+            // `String(undefined) === String(undefined)` and reloads the viewer for an
+            // unrelated file.
+            const markFileId = props.file.pdfMarkFileId;
+            const hasMarkPair = Boolean(markFileId);
             const entries = event?.detail?.data;
             if (Array.isArray(entries)) {
                 const matchesFile = entries.some(
                     (item) =>
                         String(item.id) === String(props.file.id) ||
                         String(item.newId) === String(props.file.id) ||
+                        (hasMarkPair &&
+                            (String(item.id) === String(markFileId) ||
+                                String(item.newId) === String(markFileId))) ||
                         item.messageType === 'STARTSYNC',
                 );
                 if (matchesFile) {
@@ -559,12 +663,17 @@ export default {
         });
 
         watch(
-            () => [props.file?.id, fileCategory.value],
-            ([newId, newCategory], [oldId, oldCategory]) => {
+            () => [props.file?.id, fileCategory.value, props.file?.isPdfMarked],
+            ([newId, newCategory, newPdfMarked], [oldId, oldCategory, oldPdfMarked]) => {
                 if (newId !== oldId) {
                     isMobileSidePanelOpen.value = false;
                 }
-                if (newId && (newId !== oldId || newCategory !== oldCategory)) {
+                if (
+                    newId &&
+                    (newId !== oldId ||
+                        newCategory !== oldCategory ||
+                        Boolean(newPdfMarked) !== Boolean(oldPdfMarked))
+                ) {
                     loadFileContent();
                 }
             },
@@ -593,6 +702,7 @@ export default {
             fileExt,
             fileCategory,
             showSidePanel,
+            canNavigatePages,
             zoomPercent,
             canvasMaxWidthPx,
             zoomOut,
@@ -605,6 +715,13 @@ export default {
             error,
             downloading,
             handleDownload,
+            showOriginalPdf,
+            canToggleOriginalPdf: computed(
+                () => fileCategory.value === 'pdf' && Boolean(props.file?.isPdfMarked),
+            ),
+            handleToggleOriginalPdf,
+            handleDownloadSidecar,
+            handleFileSync,
             exportingPdf,
             handleExportPdf,
             isLoadingTranscript,
@@ -655,6 +772,10 @@ export default {
             :is-outline-open="isOutlineOpen"
             :show-side-panel="showSidePanel"
             :is-mobile-side-panel-open="isMobileSidePanelOpen"
+            :show-original="showOriginalPdf"
+            :can-toggle-original="canToggleOriginalPdf"
+            @toggle-original-pdf="handleToggleOriginalPdf"
+            @download-sidecar="handleDownloadSidecar"
             @close="$emit('close')"
             @prev-page="prevPage"
             @next-page="nextPage"
@@ -761,7 +882,7 @@ export default {
                 :is-open-mobile="isMobileSidePanelOpen"
                 :active-tab="activeRightTab"
                 :active-page-index="activePageIndex"
-                :has-canvas-pages="pages.length > 0"
+                :can-navigate-pages="canNavigatePages"
                 :is-loading-transcript="isLoadingTranscript"
                 :transcript-pages="transcriptPages"
                 :display-transcript-pages="displayTranscriptPages"

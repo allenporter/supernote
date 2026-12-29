@@ -25,6 +25,8 @@ export default {
         isOutlineOpen: { type: Boolean, default: false },
         showSidePanel: { type: Boolean, default: false },
         isMobileSidePanelOpen: { type: Boolean, default: false },
+        showOriginal: { type: Boolean, default: false },
+        canToggleOriginal: { type: Boolean, default: false },
     },
     emits: [
         'close',
@@ -37,6 +39,8 @@ export default {
         'export-pdf',
         'toggle-outline',
         'toggle-side-panel',
+        'toggle-original-pdf',
+        'download-sidecar',
     ],
     /**
      * @param {{
@@ -195,8 +199,38 @@ export default {
             </div>
         </div>
 
-        <!-- Right: Info Popover, Export PDF, Download & Mobile Inspector Toggle -->
+        <!-- Right: Version Toggle, Sidecar Download, Info Popover, Export PDF, Download & Mobile Inspector Toggle -->
         <div class="flex items-center gap-1 sm:gap-1.5 shrink-0">
+            <!-- Original/Annotated segmented toggle for marked PDFs -->
+            <div v-if="canToggleOriginal" data-viewer-version-toggle
+                class="flex items-center bg-stone-100/90 rounded-lg p-0.5 shrink-0"
+                role="group" aria-label="PDF version">
+                <button @click="$emit('toggle-original-pdf')" :disabled="showOriginal" type="button"
+                    data-viewer-version-original
+                    :aria-pressed="showOriginal" title="Show the original PDF without annotations"
+                    :class="showOriginal ? 'bg-stone-200/80 text-slate-900' : 'text-stone-500 hover:text-slate-900'"
+                    class="px-1.5 sm:px-2 py-0.5 rounded-md text-[11px] font-semibold transition-colors disabled:cursor-default">
+                    <span class="hidden sm:inline">Original</span><span class="sm:hidden">Orig</span>
+                </button>
+                <button @click="$emit('toggle-original-pdf')" :disabled="!showOriginal" type="button"
+                    data-viewer-version-annotated
+                    :aria-pressed="!showOriginal" title="Show the PDF with handwritten annotations"
+                    :class="!showOriginal ? 'bg-stone-200/80 text-slate-900' : 'text-stone-500 hover:text-slate-900'"
+                    class="px-1.5 sm:px-2 py-0.5 rounded-md text-[11px] font-semibold transition-colors disabled:cursor-default">
+                    <span class="hidden sm:inline">Annotated</span><span class="sm:hidden">Ann</span>
+                </button>
+            </div>
+
+            <!-- Download the paired binary .pdf.mark sidecar -->
+            <button v-if="canToggleOriginal" @click="$emit('download-sidecar')" :disabled="downloading" type="button"
+                data-viewer-sidecar-download
+                aria-label="Download .mark sidecar" title="Download the .pdf.mark annotation file"
+                class="p-1.5 sm:px-2 sm:py-1.5 text-stone-600 hover:text-slate-900 hover:bg-stone-100 rounded-lg text-xs font-medium transition-colors disabled:opacity-50 disabled:cursor-wait">
+                <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path>
+                </svg>
+            </button>
+
             <!-- Progressive Disclosure: Technical File Info -->
             <div v-if="hasInfoDetails" ref="infoContainerRef" class="relative hidden sm:block">
                 <button @click.stop="showInfoPopover = !showInfoPopover" type="button"

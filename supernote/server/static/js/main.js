@@ -79,9 +79,12 @@ createApp({
             loadDirectory,
             createNewFolder,
             deleteSelectedItems,
+            deletePdfMarkPairItem,
             moveSelectedItems,
+            movePdfMarkPairItem,
             uploadFiles,
             renameSelectedItem,
+            renamePdfMarkPairItem,
             publishDocument,
             resetFileSystem,
         } = useFileSystem();
@@ -154,12 +157,16 @@ createApp({
         });
 
         /**
-         * @param {string | number} itemId
+         * @param {FileItem} item
          * @param {string} newName
          */
-        async function handleRenameItem(itemId, newName) {
-            await renameSelectedItem(itemId, newName);
-            const crumb = breadcrumbs.value.find((c) => String(c.id) === String(itemId));
+        async function handleRenameItem(item, newName) {
+            if (item.isPdfMarked && item.pdfMarkFileId) {
+                await renamePdfMarkPairItem(item.id, item.pdfMarkFileId, newName);
+            } else {
+                await renameSelectedItem(item.id, newName);
+            }
+            const crumb = breadcrumbs.value.find((c) => String(c.id) === String(item.id));
             if (crumb) {
                 crumb.name = newName;
             }
@@ -471,7 +478,9 @@ createApp({
             selectedIds,
             createNewFolder,
             deleteSelectedItems,
+            deletePdfMarkPairItem,
             moveSelectedItems,
+            movePdfMarkPairItem,
             uploadFiles,
             publishDocument,
             handleRenameItem,
