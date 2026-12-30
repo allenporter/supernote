@@ -57,7 +57,13 @@ def processable_name_filter(
     *,
     include_pdfs: bool = False,
 ) -> ColumnElement[bool]:
-    """Match notes, paired PDFs (when enabled), and standalone image filenames."""
+    """Match notes, paired PDFs (when enabled), and standalone image filenames.
+
+    PDF matching requires a same-directory `.pdf.mark` sidecar: `enable_pdf_processing`
+    gates whether paired PDFs enter *background* AI processing (enqueue/recovery/
+    reprocess/discovery), never on-demand rendering, so unpaired PDFs are never
+    matched here regardless of the toggle.
+    """
     filters: list[ColumnElement[bool]] = [UserFileDO.file_name.ilike("%.note")]
     if include_pdfs:
         filters.append(
@@ -329,21 +335,57 @@ def _paired_pdf_sidecar_exists() -> ColumnElement[bool]:
     )
 
 
+async def _existing_paired_pdf_keys(
+    session_manager: DatabaseSessionManager,
+    pdf_keys: set[tuple[int, int]],
+) -> set[tuple[int, int]]:
+    """Return the subset of `(user_id, file_id)` PDF keys that still have a sidecar.
+
+    Discovery matches PDFs by name with an EXISTS sidecar predicate, but the
+    sidecar may be deleted between that query and the enqueue pass; re-checking
+    here keeps unpaired PDFs out of background processing. Chunked like
+    `filter_processable_file_items` to stay under SQLite's bound-parameter cap.
+    """
+    paired_keys: set[tuple[int, int]] = set()
+    async with session_manager.session() as session:
+        for chunk in _chunked(sorted(pdf_keys)):
+            rows = (
+                await session.execute(
+                    select(UserFileDO.user_id, UserFileDO.id).where(
+                        UserFileDO.is_active == "Y",
+                        UserFileDO.is_folder == "N",
+                        or_(
+                            *(
+                                and_(
+                                    UserFileDO.user_id == uid,
+                                    UserFileDO.id == fid,
+                                )
+                                for uid, fid in chunk
+                            )
+                        ),
+                        _paired_pdf_sidecar_exists(),
+                    )
+                )
+            ).all()
+            paired_keys.update((uid, fid) for uid, fid in rows)
+    return paired_keys
+
+
 def _module_kind_inclusion(
     module: ProcessorModule,
     *,
-    enable_pdfs: bool,
+    enable_pdfs: bool = False,
 ) -> ColumnElement[bool]:
     """Build a name predicate matching document kinds the module actually backfills.
 
-    Notes are always processed; PDFs and standalone images are included only when
-    the module's capability flags (and the `enable_pdf_processing` toggle) allow it.
-    Paired-PDF candidates additionally require a same-directory `.pdf.mark` sidecar.
+    Notes are always processed; standalone images only when the module supports
+    them. PDFs are included only when `enable_pdfs` is on — and even then each
+    candidate must have a same-directory `.pdf.mark` sidecar, because background
+    discovery may only pick up *paired* PDFs (the toggle gates AI processing for
+    pairs, never rendering or unpaired PDFs).
     """
     allowed: list[ColumnElement[bool]] = [UserFileDO.file_name.ilike("%.note")]
-    # `getattr` default matches `ProcessorModule.supports_pdfs`; read defensively so
-    # stub modules without the attribute keep note-only behavior.
-    if enable_pdfs and getattr(module, "supports_pdfs", True):
+    if enable_pdfs:
         allowed.append(
             and_(
                 UserFileDO.file_name.ilike("%.pdf"),
@@ -444,7 +486,7 @@ async def find_missing_file_work_items(
     image_exclude_patterns: Sequence[str] = DEFAULT_IMAGE_EXCLUDE_PATTERNS,
     user_id: int | None = None,
 ) -> list[ProcessorWorkItem]:
-    """Find active notes or allowed PDF/image files with missing or outdated tasks."""
+    """Find active notes, allowed standalone images, and paired PDFs (when enabled) with missing or outdated tasks."""
     conditions = _build_missing_file_conditions(
         task_graph,
         enable_pdfs=enable_pdf_processing,
@@ -467,12 +509,29 @@ async def find_missing_file_work_items(
         candidates = (await session.execute(stmt)).all()
 
     items: list[ProcessorWorkItem] = []
+    pdf_ids = {
+        (uid, file_id)
+        for file_id, uid, file_name in candidates
+        if file_name.lower().endswith(".pdf")
+    }
+    paired_pdf_keys = (
+        await _existing_paired_pdf_keys(session_manager, pdf_ids)
+        if pdf_ids and enable_pdf_processing
+        else set()
+    )
     for file_id, uid, file_name in candidates:
-        if not file_name.lower().endswith(".note"):
+        lowered_name = file_name.lower()
+        if lowered_name.endswith(".pdf"):
+            # The name/module predicates already require a sidecar via EXISTS, but
+            # re-verify per candidate batch: the sidecar may have been deleted
+            # between the discovery query and this enqueue pass, and unpaired PDFs
+            # must never enter background processing.
+            if (uid, file_id) not in paired_pdf_keys:
+                continue
+        elif not lowered_name.endswith(".note"):
             full_path = await file_service.get_full_path_by_node(uid, file_id)
             if not should_process_file_path(
                 full_path,
-                enable_pdf_processing=enable_pdf_processing,
                 enable_image_processing=enable_image_processing,
                 image_include_patterns=image_include_patterns,
                 image_exclude_patterns=image_exclude_patterns,

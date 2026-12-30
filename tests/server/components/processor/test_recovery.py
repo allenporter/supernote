@@ -30,9 +30,10 @@ from supernote.server.services.file import FileService
 from tests.fixtures.processor import StubProcessorModule
 
 
-async def test_processable_name_filter_includes_only_paired_pdfs(
+async def test_processable_name_filter_covers_notes_images_and_paired_pdfs(
     session_manager: DatabaseSessionManager,
 ) -> None:
+    """Notes/images always match; PDFs match only with `include_pdfs` and a sidecar."""
     async with session_manager.session() as session:
         session.add_all(
             [
@@ -60,24 +61,48 @@ async def test_processable_name_filter_includes_only_paired_pdfs(
                     is_active="Y",
                     is_folder="N",
                 ),
+                UserFileDO(
+                    id=293,
+                    user_id=1,
+                    directory_id=11,
+                    file_name="diagram.png",
+                    is_active="Y",
+                    is_folder="N",
+                ),
             ]
         )
         await session.commit()
 
-        rows = (
+        pdf_rows = (
             (
                 await session.execute(
                     select(UserFileDO.id).where(
-                        processable_name_filter(False, include_pdfs=True)
+                        processable_name_filter(True, include_pdfs=True)
                     )
                 )
             )
             .scalars()
             .all()
         )
+        no_pdf_rows = (
+            (
+                await session.execute(
+                    select(UserFileDO.id).where(processable_name_filter(True))
+                )
+            )
+            .scalars()
+            .all()
+        )
 
-    assert 290 in rows
-    assert 292 not in rows
+    # Paired PDF 290 matches with `include_pdfs`; unpaired PDF 292 never does.
+    assert 293 in pdf_rows
+    assert 290 in pdf_rows
+    assert 291 not in pdf_rows
+    assert 292 not in pdf_rows
+    # Without `include_pdfs`, no PDFs match at all.
+    assert 290 not in no_pdf_rows
+    assert 292 not in no_pdf_rows
+    assert 293 in no_pdf_rows
 
 
 async def test_find_incomplete_work_items_skips_completed_and_unknown_entity_types(
@@ -639,7 +664,7 @@ async def test_find_missing_file_work_items_gates_pdfs_and_module_kinds(
     session_manager: DatabaseSessionManager,
     file_service: FileService,
 ) -> None:
-    """Verify PDF gating honors `enable_pdf_processing`, sidecar pairing, and `supports_pdfs`."""
+    """Verify discovery picks up only paired PDFs when enabled and honors `supports_standalone_images`."""
     now_ms = int(time.time() * 1000)
     async with session_manager.session() as session:
         session.add_all(
@@ -726,13 +751,14 @@ async def test_find_missing_file_work_items_gates_pdfs_and_module_kinds(
                 TaskType.OCR_EXTRACTION,
                 name="AiNoteOnlyModule",
                 scope=TaskScope.PAGE,
-                supports_pdfs=False,
                 supports_standalone_images=False,
             ),
         ]
     )
 
-    # Toggle disabled: paired PDFs must not be discovered even though a page task is missing.
+    # Toggle disabled: no PDFs are discovered at all — paired or unpaired.
+    # Notes with a completed PAGE_HASHING row but a missing page task still
+    # surface via the graph.
     disabled_items = await find_missing_file_work_items(
         session_manager,
         file_service,
@@ -743,8 +769,9 @@ async def test_find_missing_file_work_items_gates_pdfs_and_module_kinds(
     assert ProcessorWorkItem(TaskEntityType.FILE, 1, 312) not in disabled_items
     assert all(item.entity_id != 314 for item in disabled_items)
 
-    # Toggle enabled: paired PDFs with missing page tasks are discovered; unpaired
-    # PDFs are still excluded because background processing requires a sidecar.
+    # Toggle enabled: the paired PDF (312 + sidecar 313) is discovered so its
+    # missing page task gets backfilled; the unpaired PDF (314) never is, and
+    # the note still surfaces.
     enabled_items = await find_missing_file_work_items(
         session_manager,
         file_service,
@@ -754,27 +781,28 @@ async def test_find_missing_file_work_items_gates_pdfs_and_module_kinds(
     )
     assert ProcessorWorkItem(TaskEntityType.FILE, 1, 312) in enabled_items
     assert all(item.entity_id != 314 for item in enabled_items)
+    assert ProcessorWorkItem(TaskEntityType.FILE, 1, 311) in enabled_items
 
-    # `supports_pdfs=False` modules exclude the PDF even when the toggle is on.
-    note_only_graph = TaskGraph.build(
+    # Image-supporting modules still pick up standalone images; notes with no
+    # tasks are discovered regardless of the toggle.
+    image_graph = TaskGraph.build(
         [
             StubProcessorModule(
-                TaskType.OCR_EXTRACTION,
-                name="NoteOnlyModule",
+                TaskType.PNG_CONVERSION,
+                name="ImagePageModule",
                 scope=TaskScope.PAGE,
-                supports_pdfs=False,
-                supports_standalone_images=False,
             )
         ]
     )
-    note_only_items = await find_missing_file_work_items(
+    image_items = await find_missing_file_work_items(
         session_manager,
         file_service,
-        note_only_graph,
+        image_graph,
         enable_pdf_processing=True,
         user_id=1,
     )
-    assert ProcessorWorkItem(TaskEntityType.FILE, 1, 312) not in note_only_items
+    assert ProcessorWorkItem(TaskEntityType.FILE, 1, 311) in image_items
+    assert all(item.entity_id != 314 for item in image_items)
 
 
 async def test_filter_processable_file_items_gates_pdfs_only(
