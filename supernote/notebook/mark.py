@@ -43,7 +43,23 @@ class MarkHighlight:
     """One device highlighter/underline annotation from the `HIGHLIGHTINFO` block."""
 
     page: int
-    """0-based index of the annotated page within the sidecar."""
+    """0-based index of the annotated page within the sidecar.
+
+    This is the raw JSON key from the decoded `HIGHLIGHTINFO` block, kept verbatim
+    (no further interpretation). The codebase treats that key as a *sidecar* page
+    index — the same index space as `MarkSidecar.page()` and the ink raster — so
+    callers resolve PDF pages through `MarkSidecar.pdf_page_index_for` before
+    filtering by this value (see `_highlights_for_pdf_page` in
+    `supernote/server/utils/pdf_mark.py`).
+
+    Verification status: real-device exports checked so far (`highlightinfo test`,
+    `multipage-highlightinfo-test`) key HIGHLIGHTINFO consistently with the sidecar
+    page sequence, but all of them map 1:1 onto their PDF pages, so they cannot
+    distinguish sidecar-index keying from PDF-index (or `PAGE<N>`-value) keying. A
+    genuinely sparse export — e.g. annotating only pages 3 and 5 of a several-page
+    PDF — would settle it; until one is examined, the sidecar-index reading stays
+    an assumption pinned by synthetic-offset tests rather than device truth.
+    """
 
     annotation_type: int
     """Device annotation kind: `0` = rectangle highlight, `1` = underline."""

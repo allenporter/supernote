@@ -25,6 +25,9 @@ BAD_JULIE_DOCUMENT_MARK = TEST_DATA_DIR / "bad_julie" / "test-document.pdf.mark"
 BAD_JULIE_WHITE_IMAGE_MARK = (
     TEST_DATA_DIR / "bad_julie" / "test white image alpha.pdf.mark"
 )
+BAD_JULIE_MULTIPAGE_HIGHLIGHTINFO_MARK = (
+    TEST_DATA_DIR / "bad_julie" / "multipage-highlightinfo-test.pdf.mark"
+)
 NELINORY_MARK = TEST_DATA_DIR / "nelinory" / "A5X_TestNote.pdf.mark"
 NELINORY_NOTE = TEST_DATA_DIR / "nelinory" / "A5X_TestNote_2.11.26.note"
 SCHAEFER_MARK = TEST_DATA_DIR / "schaefer-dev" / "garmin_connect_20260016.pdf.mark"
@@ -35,6 +38,7 @@ def test_load_mark_sidecar_accepts_genuine_fixtures() -> None:
     for path in (
         BAD_JULIE_HIGHLIGHTINFO_MARK,
         BAD_JULIE_DOCUMENT_MARK,
+        BAD_JULIE_MULTIPAGE_HIGHLIGHTINFO_MARK,
         NELINORY_MARK,
         SCHAEFER_MARK,
     ):
@@ -85,6 +89,30 @@ def test_highlightinfo_decoded_from_real_device_file() -> None:
     # Filtering by page returns only that page's annotations.
     assert sidecar.highlights_for(0) == highlights
     assert sidecar.highlights_for(1) == ()
+
+
+def test_multipage_highlightinfo_decoded_from_real_device_file() -> None:
+    """A multi-page device export decodes per-page highlights across all sidecar pages."""
+    sidecar = load_mark_sidecar(BAD_JULIE_MULTIPAGE_HIGHLIGHTINFO_MARK)
+    # Every sidecar page declares its PDF page via the footer PAGE<N> key, and the
+    # mapping is 1:1 (sidecar page i annotates PDF page i+1).
+    assert [page.document_page for page in sidecar.notebook.pages] == [1, 2, 3]
+    assert [sidecar.pdf_page_index_for(i) for i in range(3)] == [0, 1, 2]
+    # HIGHLIGHTINFO carries annotations on all three pages, keyed by sidecar page
+    # index (matching `document_page - 1` while the mapping is 1:1).
+    assert sorted({highlight.page for highlight in sidecar.highlights}) == [0, 1, 2]
+    assert len(sidecar.highlights_for(0)) == 2
+    assert len(sidecar.highlights_for(1)) == 2
+    assert len(sidecar.highlights_for(2)) == 1
+    for highlight in sidecar.highlights:
+        assert isinstance(highlight, MarkHighlight)
+        assert highlight.annotation_type == 0
+        assert highlight.rects
+        for x0, y0, x1, y1 in highlight.rects:
+            assert x1 > x0
+            assert y1 > y0
+    # No sidecar page exists beyond the last one.
+    assert sidecar.pdf_page_index_for(3) is None
 
 
 def test_ink_image_extracts_raster_with_requested_size() -> None:
