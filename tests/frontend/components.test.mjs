@@ -281,7 +281,11 @@ test('FileViewer.js: reloads content when a PDF gains its .pdf.mark pairing in p
         fileRef.value = { ...fileRef.value, isPdfMarked: true, pdfMarkFileId: '2' };
         await flushAsync();
         assert.equal(markUrls.length, 1, 'annotated pairing must reload the preview');
-        assert.equal(scope.result.previewUrl?.value, 'http://localhost/annotated.pdf?inline=1');
+        assert.equal(
+            scope.result.previewUrl?.value,
+            'http://localhost/annotated.pdf?inline=1',
+            'the cache-first merge endpoint serves the annotated preview',
+        );
     } finally {
         scope.unmount();
         globalThis.fetch = origFetch;
@@ -301,6 +305,15 @@ async function mountMarkedPdfViewer() {
     const requests = [];
     /** @type {Array<{ href: string, clicked: boolean }>} */
     const createdLinks = [];
+    /**
+     * Whether the server has a cached annotated-PDF export for the open file.
+     * Tests flip this to simulate the merge becoming available while the viewer
+     * is open (e.g. another client downloaded it). The cache-first `/to/pdf`
+     * endpoint serves a URL when cached and errors otherwise; because probing
+     * that endpoint can build the merge, the poller retries only a few times —
+     * tests advance the simulated clock to walk through its retry budget.
+     */
+    const cacheState = { mergedCached: true };
     const fileRef = ref({
         id: '788898670727660012',
         name: 'Paper.pdf',
@@ -347,10 +360,27 @@ async function mountMarkedPdfViewer() {
             });
         }
         if (url === '/api/extended/file/pdf/mark/to/pdf') {
+            if (!cacheState.mergedCached) {
+                // Uncached merge: the cache-first endpoint errors instead of
+                // serving a URL, which the viewer treats as "not ready yet".
+                return new Response(JSON.stringify({ error: 'not cached' }), {
+                    status: 404,
+                    headers: { 'Content-Type': 'application/json' },
+                });
+            }
             return new Response(JSON.stringify({ url: 'http://localhost/annotated.pdf' }), {
                 status: 200,
                 headers: { 'Content-Type': 'application/json' },
             });
+        }
+        if (url === '/api/extended/file/note/cover') {
+            return new Response(
+                JSON.stringify({ success: true, url: 'http://localhost/cover.png' }),
+                {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' },
+                },
+            );
         }
         return new Response(JSON.stringify({ success: true }), {
             status: 200,
@@ -361,7 +391,7 @@ async function mountMarkedPdfViewer() {
     const scope = await mountComposable(() => FileViewer.setup(props, { emit() {} }));
     // Let the initial onMounted load settle.
     await flushAsync();
-    return { scope, fileRef, requests, createdLinks };
+    return { scope, fileRef, requests, createdLinks, cacheState };
 }
 
 function restoreViewerGlobals(origFetch, origWindow, origDocument) {
@@ -457,6 +487,113 @@ test('FileViewer.js: marked PDF toggle switches preview between annotated and or
             'http://localhost/annotated.pdf?inline=1',
             'the new file must preview annotated',
         );
+    } finally {
+        scope?.unmount();
+        await restore();
+    }
+});
+
+test('FileViewer.js: marked PDF shows its cover placeholder and upgrades when the merge is cached', async () => {
+    const origFetch = globalThis.fetch;
+    const origWindow = globalThis.window;
+    const origDocument = globalThis.document;
+    const restore = restoreViewerGlobals(origFetch, origWindow, origDocument);
+
+    let scope;
+    let cacheState;
+    let requests;
+    try {
+        // Simulate a fresh sync: the merged export is not cached yet, so the
+        // viewer must render its cover placeholder instead of blocking. The
+        // initial (cache-first) probe fires once the merge is uncached, so flip
+        // the cache state before mounting to keep the scenario deterministic.
+        ({ scope, cacheState, requests } = await mountMarkedPdfViewer());
+        cacheState.mergedCached = false;
+        scope.result.handleFileSync({ detail: { data: [{ id: '788898670727660012' }] } });
+        await flushAsync();
+
+        assert.equal(
+            scope.result.previewUrl?.value,
+            null,
+            'an uncached merge must not block the preview on a build',
+        );
+        assert.equal(scope.result.isLoading?.value, false);
+        assert.equal(
+            scope.result.coverPreviewUrl?.value,
+            'http://localhost/cover.png',
+            'the cover placeholder must render immediately',
+        );
+        assert.equal(scope.result.showMergedPdfPlaceholder?.value, true);
+
+        // The poller upgrades to the iframe once the export becomes cached. It
+        // probes through the same cache-first endpoint, so give it a couple of
+        // interval ticks to catch the flip (real time; the first probe fired on
+        // load already missed).
+        cacheState.mergedCached = true;
+        for (let i = 0; i < 3 && !scope.result.previewUrl?.value; i += 1) {
+            await new Promise((resolve) => setTimeout(resolve, 4500));
+            await flushAsync();
+        }
+        assert.equal(
+            scope.result.previewUrl?.value,
+            'http://localhost/annotated.pdf?inline=1',
+            'the poller must swap in the merged PDF once cached',
+        );
+        assert.equal(scope.result.showMergedPdfPlaceholder?.value, false);
+
+        // Unmounting stops polling: no further probes are issued.
+        scope.unmount();
+        const probeCount = requests.filter(
+            (r) => r.url === '/api/extended/file/pdf/mark/to/pdf',
+        ).length;
+        await new Promise((resolve) => setTimeout(resolve, 4500));
+        assert.equal(
+            requests.filter((r) => r.url === '/api/extended/file/pdf/mark/to/pdf').length,
+            probeCount,
+            'unmounting must stop the merge poller',
+        );
+        return;
+    } finally {
+        scope?.unmount();
+        await restore();
+    }
+});
+
+test('FileViewer.js: marked PDF without a cover falls back to the spinner placeholder', async () => {
+    const origFetch = globalThis.fetch;
+    const origWindow = globalThis.window;
+    const origDocument = globalThis.document;
+    const restore = restoreViewerGlobals(origFetch, origWindow, origDocument);
+
+    let scope;
+    try {
+        ({ scope } = await mountMarkedPdfViewer());
+        // An uncached merge plus a server that cannot render covers (page 0 not
+        // ready yet) keeps the bare spinner until the poller finds the export.
+        globalThis.fetch = async (url) => {
+            if (url === '/api/extended/file/pdf/mark/to/pdf') {
+                return new Response(JSON.stringify({ error: 'not cached' }), {
+                    status: 404,
+                    headers: { 'Content-Type': 'application/json' },
+                });
+            }
+            if (url === '/api/extended/file/note/cover') {
+                return new Response(JSON.stringify({ success: true, url: null }), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' },
+                });
+            }
+            return new Response(JSON.stringify({ success: true }), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+            });
+        };
+        scope.result.handleFileSync({ detail: { data: [{ id: '788898670727660012' }] } });
+        await flushAsync();
+
+        assert.equal(scope.result.coverPreviewUrl?.value, null);
+        assert.equal(scope.result.showMergedPdfPlaceholder?.value, true);
+        assert.equal(scope.result.isLoading?.value, false);
     } finally {
         scope?.unmount();
         await restore();

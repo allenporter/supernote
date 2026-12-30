@@ -191,6 +191,25 @@ export async function downloadPdfMarkPdf(fileId) {
 }
 
 /**
+ * Resolve the merged annotated-PDF URL, preferring the server's cache. The
+ * `/to/pdf` endpoint is cache-first (it skips the merge when the current
+ * revision exists), so a cached export resolves immediately; an unpaired file
+ * or any failure resolves to `null` and callers keep showing their cover
+ * placeholder instead of erroring. Note: probing this endpoint on an uncached
+ * file can start a build, so callers that poll must bound their retries (see
+ * the FileViewer merged-PDF poller).
+ * @param {string | number} fileId
+ * @returns {Promise<string | null>}
+ */
+export async function fetchCachedPdfMarkUrl(fileId) {
+    try {
+        return await fetchPdfMarkPdfUrl(fileId);
+    } catch {
+        return null;
+    }
+}
+
+/**
  * Fetch a lightweight single-page cover preview URL (page 0) for a notebook or PDF.
  * @param {string | number} fileId
  * @returns {Promise<string | null>}
