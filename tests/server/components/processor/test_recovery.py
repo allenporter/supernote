@@ -14,6 +14,7 @@ from supernote.server.components.processor.base import (
 from supernote.server.components.processor.queries import clear_failed_tasks
 from supernote.server.components.processor.recovery import (
     MAX_TASK_RETRIES,
+    filter_processable_file_items,
     find_incomplete_work_items,
     find_missing_file_work_items,
     find_missing_summary_work_items,
@@ -580,3 +581,91 @@ async def test_find_missing_summary_work_items_skips_failed_and_backfills_stale_
     items = await find_missing_summary_work_items(session_manager, graph, user_id=1)
 
     assert items == [ProcessorWorkItem(TaskEntityType.SUMMARY, 1, 602)]
+
+
+async def test_filter_processable_file_items_drops_pdf_work_items(
+    session_manager: DatabaseSessionManager,
+) -> None:
+    """PDF FILE items are dropped; notes, images, non-FILE entities, and rows with no VFS entry pass through."""
+    async with session_manager.session() as session:
+        session.add_all(
+            [
+                UserFileDO(
+                    id=701,
+                    user_id=1,
+                    directory_id=0,
+                    file_name="paper.pdf",
+                    storage_key="k701",
+                    is_active="Y",
+                    is_folder="N",
+                ),
+                UserFileDO(
+                    id=702,
+                    user_id=1,
+                    directory_id=0,
+                    file_name="notes.note",
+                    storage_key="k702",
+                    is_active="Y",
+                    is_folder="N",
+                ),
+                UserFileDO(
+                    id=703,
+                    user_id=1,
+                    directory_id=0,
+                    file_name="scan.png",
+                    storage_key="k703",
+                    is_active="Y",
+                    is_folder="N",
+                ),
+                UserFileDO(
+                    id=704,
+                    user_id=1,
+                    directory_id=0,
+                    file_name="paper.pdf.mark",
+                    storage_key="k704",
+                    is_active="Y",
+                    is_folder="N",
+                ),
+            ]
+        )
+        await session.commit()
+
+    items = [
+        ProcessorWorkItem(TaskEntityType.FILE, 1, 701),  # plain PDF -> dropped
+        ProcessorWorkItem(TaskEntityType.FILE, 1, 702),  # note -> kept
+        ProcessorWorkItem(TaskEntityType.FILE, 1, 703),  # image -> kept
+        ProcessorWorkItem(
+            TaskEntityType.FILE, 1, 704
+        ),  # sidecar -> kept (not is_pdf_filename)
+        ProcessorWorkItem(TaskEntityType.FILE, 1, 799),  # no VFS row -> kept
+        ProcessorWorkItem(TaskEntityType.SUMMARY, 1, 800),  # non-FILE -> kept
+    ]
+
+    kept = await filter_processable_file_items(session_manager, items)
+
+    assert kept == [item for item in items if item.entity_id != 701]
+
+
+async def test_filter_processable_file_items_keeps_deleted_pdf_rows_out(
+    session_manager: DatabaseSessionManager,
+) -> None:
+    """Inactive/deleted PDF rows are not re-gated; only active PDF nodes are dropped."""
+    async with session_manager.session() as session:
+        session.add(
+            UserFileDO(
+                id=710,
+                user_id=1,
+                directory_id=0,
+                file_name="old.pdf",
+                storage_key="k710",
+                is_active="N",
+                is_folder="N",
+            )
+        )
+        await session.commit()
+
+    items = [ProcessorWorkItem(TaskEntityType.FILE, 1, 710)]
+
+    kept = await filter_processable_file_items(session_manager, items)
+
+    assert kept == items

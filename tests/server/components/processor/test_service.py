@@ -660,6 +660,97 @@ async def test_recover_stalled_tasks_time_threshold(
     )
 
 
+async def test_recover_tasks_skips_pdf_work_items(
+    processor_service: ProcessorService, session_manager: DatabaseSessionManager
+) -> None:
+    """Stale PDF task rows must not be re-enqueued into a DAG that cannot hash them."""
+    async with session_manager.session() as session:
+        session.add_all(
+            [
+                UserFileDO(
+                    id=901,
+                    user_id=1,
+                    directory_id=0,
+                    file_name="paper.pdf",
+                    storage_key="k901",
+                    is_active="Y",
+                    is_folder="N",
+                ),
+                UserFileDO(
+                    id=902,
+                    user_id=1,
+                    directory_id=0,
+                    file_name="notes.note",
+                    storage_key="k902",
+                    is_active="Y",
+                    is_folder="N",
+                ),
+                SystemTaskDO(
+                    user_id=1,
+                    entity_type=TaskEntityType.FILE.value,
+                    entity_id=901,
+                    task_type=TaskType.PAGE_HASHING,
+                    key="global",
+                    status=ProcessingStatus.FAILED,
+                ),
+                SystemTaskDO(
+                    user_id=1,
+                    entity_type=TaskEntityType.FILE.value,
+                    entity_id=902,
+                    task_type=TaskType.PAGE_HASHING,
+                    key="global",
+                    status=ProcessingStatus.FAILED,
+                ),
+            ]
+        )
+        await session.commit()
+
+    await processor_service.recover_tasks()
+
+    assert ProcessingFile(1, 902) in processor_service.processing_files
+    assert ProcessingFile(1, 901) not in processor_service.processing_files
+    assert processor_service.queue.qsize() == 1
+    assert await processor_service.queue.get() == ProcessorWorkItem(
+        TaskEntityType.FILE, 1, 902
+    )
+
+
+async def test_recover_stalled_tasks_skips_pdf_work_items(
+    processor_service: ProcessorService, session_manager: DatabaseSessionManager
+) -> None:
+    """The stall poller applies the same PDF gate as startup recovery."""
+    stale_ms = int(time.time() * 1000) - (600 * 1000)
+    async with session_manager.session() as session:
+        session.add_all(
+            [
+                UserFileDO(
+                    id=903,
+                    user_id=1,
+                    directory_id=0,
+                    file_name="paper.pdf",
+                    storage_key="k903",
+                    is_active="Y",
+                    is_folder="N",
+                ),
+                SystemTaskDO(
+                    user_id=1,
+                    entity_type=TaskEntityType.FILE.value,
+                    entity_id=903,
+                    task_type=TaskType.PAGE_HASHING,
+                    key="global",
+                    status=ProcessingStatus.PROCESSING,
+                    update_time=stale_ms,
+                ),
+            ]
+        )
+        await session.commit()
+
+    await processor_service.recover_stalled_tasks()
+
+    assert ProcessingFile(1, 903) not in processor_service.processing_files
+    assert processor_service.queue.qsize() == 0
+
+
 async def test_page_parallelism(
     processor_service: ProcessorService, session_manager: DatabaseSessionManager
 ) -> None:
