@@ -1210,3 +1210,47 @@ async def test_cover_conversion_failure_discards_failed_preview_tasks(
         )
     # Only the preview-stage row is discarded; unrelated stages are untouched.
     assert [row.task_type for row in remaining] == [TaskType.OCR_EXTRACTION.value]
+
+
+async def test_cover_conversion_caps_oversized_plain_pdf_source(
+    conversion_service: ConversionService,
+    session_manager: DatabaseSessionManager,
+    blob_storage: BlobStorage,
+    test_user_id: int,
+) -> None:
+    """An oversized plain PDF degrades to no cover instead of loading into memory.
+
+    Source reads are capped at `MAX_SOURCE_PDF_BYTES`; the storage layer raises
+    ValueError past the cap and the caller treats it like any unreadable file.
+    """
+    file_id = 5042
+    async with session_manager.session() as session:
+        session.add(
+            UserFileDO(
+                id=file_id,
+                user_id=test_user_id,
+                directory_id=0,
+                file_name="Huge.pdf",
+                is_folder="N",
+                storage_key="huge.pdf",
+                md5="huge-md5",
+            )
+        )
+        await session.commit()
+
+    async def _oversized_get_bytes(bucket: str, key: str, **kwargs) -> bytes:
+        # Mirror the real cap violation: exceed MAX_SOURCE_PDF_BYTES mid-read.
+        if kwargs.get("max_bytes") is None or kwargs["max_bytes"] < 1024:
+            raise AssertionError(
+                f"cover source read must enforce a max_bytes cap, got {kwargs!r}"
+            )
+        raise ValueError(
+            f"Blob exceeds maximum allowed size of {kwargs['max_bytes']} bytes."
+        )
+
+    with patch.object(blob_storage, "get_bytes", new=_oversized_get_bytes):
+        pages = await conversion_service.convert_file_cover_to_png(
+            "test@example.com", file_id, page_indices={0}
+        )
+
+    assert pages == []

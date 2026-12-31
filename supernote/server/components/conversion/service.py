@@ -83,6 +83,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+MAX_SOURCE_PDF_BYTES: int = 100 * 1024 * 1024
+
 __all__ = [
     "CONVERSION_SERVICE_KEY",
     "ConversionService",
@@ -383,7 +385,9 @@ class ConversionService:
         rows are inserted, and there is no page-count limit, so a cover can be
         produced for any size of document. The render is keyed by the file MD5
         so resyncs invalidate it, and corrupt or oversized PDFs degrade to no
-        cover (the caller falls back to the generic PDF icon).
+        cover (the caller falls back to the generic PDF icon). Reads are capped
+        at `MAX_SOURCE_PDF_BYTES` so an oversized document cannot exhaust
+        memory before the render fails.
         """
         if not file_md5:
             return []
@@ -391,7 +395,9 @@ class ConversionService:
         if await self.blob_storage.exists(CACHE_BUCKET, cover_key):
             return [0]
         try:
-            pdf_bytes = await self.blob_storage.get_bytes(USER_DATA_BUCKET, storage_key)
+            pdf_bytes = await self.blob_storage.get_bytes(
+                USER_DATA_BUCKET, storage_key, max_bytes=MAX_SOURCE_PDF_BYTES
+            )
         except (FileNotFoundError, ValueError) as err:
             logger.debug("Skipping PDF cover render for file %s: %s", file_id, err)
             return []
