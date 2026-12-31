@@ -94,4 +94,4 @@ For each page, OCR prompts resolve in order: notebook filename stem (`Daily.note
 
 ## Picking a vision model
 
-See [Choosing an AI Provider](./ai_providers.md) for the full OCR and search benchmarks, local Ollama/vLLM examples, and API data-retention policies. For full provider settings, see the [Configuration Reference](../reference/configuration.md); for agent setup, see the [MCP Guide](./mcp.md); and for internal queue details, see the [Async Note Processing Pipeline](../architecture/note_processing_design.md).
+For a side-by-side look at how Supernote's on-device recognition, Apple Vision, and Gemini Flash models compare on real handwritten pages, see [Benchmarking Handwriting OCR on Supernote Pages](../articles/handwriting_ocr_benchmarks.md). See [Choosing an AI Provider](./ai_providers.md) for local Ollama/vLLM examples and API data-retention policies, the [Configuration Reference](../reference/configuration.md) for full provider settings, the [MCP Guide](./mcp.md) for agent setup, and the [Async Note Processing Pipeline](../architecture/note_processing_design.md) for internal queue details.

@@ -15,7 +15,7 @@ In hybrid mode, the server runs both keyword matching and semantic (embedding) s
 
 ## Picking an embedding model
 
-We benchmarked cloud and local embedding models across 100 notebook pages and 60 queries in [evals/search/RESULTS.md](../../evals/search/RESULTS.md).
+We benchmarked cloud and local embedding models across 100 notebook pages and 60 queries in [Searching Handwritten Journals for AI Context](../articles/local_hybrid_search.md) (full tables in [evals/search/RESULTS.md](../../evals/search/RESULTS.md)).
 
 - Google Gemini (`gemini-embedding-2`) is the recommended cloud default. It scored highest across exact, paraphrase, and multilingual queries (~69 ms median latency) and turns on automatically when you set `SUPERNOTE_GEMINI_API_KEY`.
 - Ollama (`embeddinggemma`) is the recommended local option. Everything stays on your own machine, latency is ~24 ms, and hybrid accuracy stays close to cloud models.

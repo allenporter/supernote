@@ -8,16 +8,15 @@ My notebooks aren't neat paragraphs of cursive. They mix prose with Bullet Journ
 - Apple Vision (`vision-accurate` and `vision-fast`), running locally on macOS over rendered page PNGs.
 - Multimodal LLMs (`gemini-3.5-flash-lite`, `gemini-3.6-flash`, and `gemini-3.8-flash`), running with a structured Markdown prompt over rendered page PNGs.
 
-The short version: on plain English prose and bilingual notes, Supernote's offline recognizer (1.2% mean CER on English, 4.4% on French/Spanish) and local Apple Vision (3.0% mean CER on English) already work well. Where traditional OCR falls apart is Bullet Journal signifiers, strikethroughs, and two-column layouts, where symbol recall drops to 0%–27%. The surprise on the LLM side was that the smallest model (`gemini-3.5-flash-lite`) beat both larger Flash models on character error rate (2.3% vs. 4.2% and 5.6%) while running 5–8× faster.
+The short version: on plain English prose and multilingual notes, Supernote's offline recognizer (1.2% mean CER on English, 4.4% on French, Spanish, and Turkish) and local Apple Vision (3.0% mean CER on English) already work well. Where traditional OCR falls apart is Bullet Journal signifiers, strikethroughs, and two-column layouts, where symbol recall drops to 0%–27% on handwritten Bullet Journal pages. The surprise on the LLM side was that the smallest model (`gemini-3.5-flash-lite`) beat both larger Flash models on character error rate (2.3% vs. 4.2% and 5.6%) while running 5–8× faster.
 
 ## The 30-page test suite
 
-The suite contains 25 real vector-stroke `.note` pages (Nomad dot-grid Bullet Journals, guitar fretboard and tuning diagrams, bilingual French/English and Spanish/English study notes, English prose, an empty template, and a few deliberate edge cases) plus 5 synthetic Bullet Journal pages rendered as raster bitmaps.
+The suite contains 25 real vector-stroke `.note` pages (Nomad dot-grid Bullet Journals, guitar fretboard and tuning diagrams, French, Spanish, and Turkish study notes, English prose, an empty template, and a few deliberate edge cases) plus 5 synthetic Bullet Journal pages rendered as raster bitmaps.
 
-A single accuracy score hides how engines fail on structured notes, so the harness tracks four metrics:
+A single accuracy score hides how engines fail on structured notes, so the harness tracks three metrics:
 
 - **Mean / Median CER (Character Error Rate):** Normalized Levenshtein edit distance against ground truth. Sensitive to reading order, punctuation, and symbols.
-- **Content CER:** Case-insensitive CER after stripping Bullet Journal signifiers and strikethrough markers, isolating word accuracy from formatting.
 - **Word F1:** Order- and case-insensitive word multiset F1. Useful for judging searchability without penalizing column-vs-row reading order on 2D layouts.
 - **BuJo Symbol Recall, Indent, and Strike:** Fraction of Bullet Journal items whose signifier (`•`, `X`, `>`, `<`, `o`, `-`, `*`), 2-space nesting, and `~~strikethrough~~` survive transcription.
 
@@ -32,7 +31,11 @@ A single accuracy score hides how engines fail on structured notes, so the harne
 | Gemini Flash | `gemini-3.6-flash` | 30 | 4.2% | 0.4% | 99.7% | 97.3% | 6,626 ms |
 | Gemini Flash (reasoning) | `gemini-3.8-flash` | 30 | 5.6% | 0.0% | 96.5% | 97.3% | 9,932 ms |
 
-Supernote on-device ran on the 25 vector-stroke `.note` pages (the 5 synthetic Bullet Journal fixtures are raster bitmaps without a stroke layer). `gemini-3.8-flash` hit one timeout at the 90-second per-page limit on a dense guitar tablature page. Full per-category tables and raw JSON transcripts are in [OCR Provider Benchmarks](../../evals/ocr/README.md).
+Supernote on-device ran on the 25 vector-stroke `.note` pages (the 5 synthetic Bullet Journal fixtures are raster bitmaps without a stroke layer). Apple Vision's 49.7% overall BuJo symbol recall is lifted by those 5 synthetic raster pages (67.7%), compared to 0%–9.1% on handwritten Bullet Journal pages. `gemini-3.8-flash` hit one timeout at the 90-second per-page limit on a dense guitar tablature page. Full per-category tables and raw JSON transcripts are in [OCR Provider Benchmarks](../../evals/ocr/README.md).
+
+<p align="center">
+  <img src="../../evals/ocr/pareto_frontier.svg" alt="OCR Quality vs. Latency Pareto Frontier comparing Word F1 and handwritten BuJo symbol recall across local and Gemini models" width="840">
+</p>
 
 ## Category breakdown
 
@@ -47,15 +50,21 @@ Aggregate averages hide huge swings across page types:
 | Diagrams & 2D layouts (6 pages) | 24.6% / 55.2% | 30.2% / 64.1% | 4.5% / 99.0% |
 | Edge cases (4 pages) | 54.0% / 42.5% | 43.6% / 53.4% | 2.2% / 100.0% |
 
+The six categories above cover 24 real pages; the 1 empty template page (0.0% CER across all engines) and 5 synthetic Bullet Journal raster pages are in the full report.
+
 ### Straight prose and bilingual notes
 
-On English prose, Supernote's offline MyScript engine sits at 1.2% mean CER (97.8% Word F1) in 509 ms with no network calls or setup. With matching language dictionaries selected, it stays at 4.4% mean CER on French and Spanish study notes.
+On English prose, Supernote's offline MyScript engine sits at 1.2% mean CER (97.8% Word F1) in 509 ms with no network calls or setup. With matching language dictionaries selected, it stays at 4.4% mean CER across French, Spanish, and Turkish study notes.
 
 Apple Vision's `vision-accurate` model is also solid for local macOS batch runs on exported PNGs or PDFs: 3.0% CER on English prose at 292 ms per page, and 5.2%–7.5% CER on bilingual Spanish/English pages with automatic language detection. Skip `vision-fast` for handwriting (72.8% mean CER); it uses Vision's older contour detector meant for printed text.
 
 ### Bullet Journal signifiers and strikethroughs
 
 Here is a single handwritten Nomad page (`bujo_monthly_november_backlog`) mixing nested project lists, Bullet Journal signifiers (`-`, `X`, `<`, `•`), and a crossed-out item.
+
+<p align="center">
+  <img src="../static-assets/articles/bujo_monthly_november_backlog.png" alt="Handwritten Supernote Nomad dot-grid Bullet Journal page showing November Backlog and A13 project lists with nested signifiers and a crossed-out task" width="440">
+</p>
 
 Ground truth:
 
@@ -142,7 +151,7 @@ A few limits to keep in mind before reading too much into these numbers:
 - With only 30 pages, this suite surfaces structural failure modes (strikethroughs, columns, signifiers, timeouts), while small percentage gaps between close models are mostly noise.
 - Most of the handwritten Bullet Journal and guitar pages come from a small set of real Supernote notebooks, so handwriting diversity is narrow, and 5 Bullet Journal pages are synthetic fixtures.
 - Vision LLMs have slight run-to-run variation on ambiguous strokes (for instance, reading `1108 SAT` as `11.08 SAT` or `>` as `•`).
-- Supernote's on-device recognizer ignores Marker and Highlighter strokes by design, which accounts for most of its errors on the 4 `edge_cases` fixtures (giant marker digits and highlighter overlays).
+- Supernote's on-device recognizer ignores Marker and Highlighter strokes by design, which accounts for most of its errors on the 4 edge-case fixtures (giant marker digits and highlighter overlays).
 - Local open-weight vision models (such as Ollama `gemma3:27b` or `qwen2.5-vl`) aren't in this checked-in run yet, even though they sit right between Apple Vision and cloud APIs for privacy-focused setups.
 
 If your notebooks are mostly prose or language notes, Supernote's built-in offline recognition (or Apple Vision on macOS for batch exports) already handles search well without an API key. A lightweight vision LLM only starts paying off once you rely on Bullet Journal signifiers, strikethroughs, nested outlines, or 2D diagrams that downstream tools have to parse.

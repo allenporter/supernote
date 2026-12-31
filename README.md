@@ -133,6 +133,10 @@ docker exec -it supernote supernote admin --url http://localhost:8080 user add y
 - [MCP Server & AI Assistants](docs/guides/mcp.md)
 - [Webhooks, iCal (`.ics`) & Integrations](docs/guides/webhooks_and_integrations.md)
 
+### Articles & Research
+- [Benchmarking Handwriting OCR on Supernote Pages](docs/articles/handwriting_ocr_benchmarks.md) (on-device MyScript vs. Apple Vision vs. Gemini on Bullet Journals and diagrams)
+- [Searching Handwritten Journals for AI Context](docs/articles/local_hybrid_search.md) (keyword, vector, and hybrid retrieval benchmarks across local Ollama and cloud embeddings)
+
 ### Reference & Operations
 - [Configuration Reference](docs/reference/configuration.md) (`config.yaml` & `SUPERNOTE_*` environment variables)
 - [CLI Reference](docs/reference/cli_reference.md) (`supernote` local, cloud, and admin commands)
