@@ -5,8 +5,7 @@ A `.pdf.mark` sidecar uses the same binary block and RLE/vector stroke format as
 carry a base64-encoded `HIGHLIGHTINFO` block with device highlighter/underline
 annotations. This module exposes the sidecar-specific parsing concerns—`FILE_TYPE`
 validation, mark-page to PDF-page mapping, highlight decoding, and per-page ink
-extraction—without any PDF rendering or geometry (that stays with callers such as
-`supernote.server.utils.pdf_mark`).
+extraction—without any PDF rendering or geometry (that stays with callers).
 """
 
 from __future__ import annotations
@@ -21,7 +20,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from . import color, exceptions, utils
+from . import color, exceptions
 from .converter import ImageConverter
 from .fileformat import Notebook
 from .parser import load, parse_metadata
@@ -49,8 +48,7 @@ class MarkHighlight:
     (no further interpretation). The codebase treats that key as a *sidecar* page
     index — the same index space as `MarkSidecar.page()` and the ink raster — so
     callers resolve PDF pages through `MarkSidecar.pdf_page_index_for` before
-    filtering by this value (see `_highlights_for_pdf_page` in
-    `supernote/server/utils/pdf_mark.py`).
+    filtering by this value.
 
     Verification status: real-device exports checked so far (`highlightinfo test`,
     `multipage-highlightinfo-test`) key HIGHLIGHTINFO consistently with the sidecar
@@ -85,10 +83,13 @@ class MarkPage:
     _path: Path = field(repr=False, compare=False)
     _policy: str = field(repr=False, compare=False)
 
-    def ink_image(self, size: tuple[int, int] | None = None) -> Image.Image:
-        """Return this page's handwritten ink as an RGB `Image`.
+    def _load_native(self) -> Image.Image:
+        """Decode this page's ink at native resolution via `ImageConverter`.
 
-        When ``size`` is given, the raster is resized (LANCZOS) to it first.
+        The flattened native raster preserves the device white-ink value (254)
+        distinctly from the transparent background (255), which resampled output
+        cannot; layer compositing, visibility, and X2 high-res grayscale decoding
+        are all handled by the converter itself.
         """
         with self._path.open("rb") as stream:
             notebook = load(
@@ -97,97 +98,53 @@ class MarkPage:
                 policy=self._policy,
                 page_number=self.page_number,
             )
-        image = ImageConverter(notebook).convert(self.page_number)
+        return ImageConverter(notebook).convert(self.page_number)
+
+    def render_ink(
+        self, size: tuple[int, int] | None = None
+    ) -> tuple[Image.Image, "np.ndarray[Any, Any]"]:
+        """Return this page's ink raster and white-ink mask from one native decode.
+
+        The mask is computed at native resolution before any resizing (white ink
+        is the palette value 254, one step away from transparent 255); when
+        ``size`` is given, both are resized to it — LANCZOS for the raster, and
+        the mask re-thresholded at 50% coverage to stay binary.
+        """
+        image = self._load_native()
+        rgb = np.asarray(image.convert("RGB"))
+        white = color.DEFAULT_COLORPALETTE.white
+        mask = (rgb == white).all(axis=2)
         if size is not None:
             image = image.resize(size, Image.Resampling.LANCZOS)
-        return image.convert("RGB")
+            resized = Image.fromarray((mask * 255).astype(np.uint8), mode="L").resize(
+                size, Image.Resampling.LANCZOS
+            )
+            mask = np.asarray(resized) >= 128
+        return image.convert("RGB"), mask
+
+    def ink_image(self, size: tuple[int, int] | None = None) -> Image.Image:
+        """Return this page's handwritten ink as an RGB `Image`.
+
+        When ``size`` is given, the raster is resized (LANCZOS) to it first.
+        """
+        image, _ = self.render_ink(size=size)
+        return image
 
     def white_ink_mask(self, size: tuple[int, int] | None = None) -> "np.ndarray":
         """Return a boolean mask of pixels drawn with the device's white ink.
 
         The device encodes white marker strokes as a distinct color code that the
         notebook decoder maps to ``palette.white`` (grayscale value 254), one step
-        away from the transparent/background value (255). The flattened RGB ink
-        image cannot distinguish them reliably after resampling, so this mask is
-        built from the decoded pre-flatten layer raster at native resolution where
-        the exact white value is preserved.
+        away from the transparent/background value (255). The mask is derived from
+        the native-resolution flattened decode, where the exact white value is
+        preserved and layer occlusion is handled correctly; it is computed
+        together with the ink raster in a single pass via `render_ink`.
 
         When ``size`` is given, the native-resolution mask is resized (LANCZOS) to
         it and re-thresholded at 50% coverage, preserving binary semantics.
         """
-        with self._path.open("rb") as stream:
-            notebook = load(
-                stream,
-                metadata=self._notebook.metadata,
-                policy=self._policy,
-                page_number=self.page_number,
-            )
-        mask = _decode_white_ink_mask(notebook, self.page_number)
-        if size is not None and mask.shape != (size[1], size[0]):
-            resized = Image.fromarray((mask * 255).astype(np.uint8), mode="L").resize(
-                size, Image.Resampling.LANCZOS
-            )
-            mask = np.asarray(resized) >= 128
+        _, mask = self.render_ink(size=size)
         return mask
-
-
-def _decode_white_ink_mask(
-    notebook: Notebook, page_number: int
-) -> np.ndarray[Any, Any]:
-    """Decode a sidecar page and mark every pixel drawn with palette white ink.
-
-    Only 8-bit single-channel layer bitmaps can carry the exact white/background
-    distinction; higher-depth decodes (RGB/PNG/etc.) fold white into the backdrop
-    already, so they contribute an all-False mask rather than guessing.
-    """
-    page = utils.WorkaroundPageWrapper.from_page(notebook.page(page_number))
-    converter = ImageConverter(notebook)
-    palette = color.DEFAULT_COLORPALETTE
-    horizontal = page.is_horizontal()
-
-    layers_by_name = {
-        str(layer.name): layer for layer in page.layers if layer.name is not None
-    }
-    mask: "np.ndarray[Any, Any] | None" = None
-    binary_sources: list[tuple[Any, bytes]] = []
-    if page.is_layer_supported():
-        visibility = converter._get_layer_visibility(page)
-        for layer_name in reversed(page.layer_order):
-            if not converter._is_layer_visible(  # type: ignore[no-untyped-call]
-                layer_name, visibility
-            ):
-                continue
-            layer = layers_by_name.get(layer_name)
-            if layer is None or layer.content is None:
-                continue
-            binary_sources.append((layer, layer.content))
-    elif page.content is not None:
-        binary_sources.append((page, page.content))
-
-    for target, binary in binary_sources:
-        try:
-            decoder = converter.find_decoder(target, default_protocol="RATTA_RLE")
-            bitmap, size, bits_per_pixel = decoder.decode(
-                binary,
-                notebook.width,
-                notebook.height,
-                palette=palette,
-                horizontal=horizontal,
-            )
-        except exceptions.DecoderException:
-            continue
-        if bits_per_pixel != 8:
-            continue
-        raster = np.frombuffer(bitmap, dtype=np.uint8).reshape(size[1], size[0])
-        layer_mask = raster == palette.white
-        mask = layer_mask if mask is None else (mask | layer_mask)
-
-    if mask is None:
-        page_width, page_height = notebook.width, notebook.height
-        if horizontal:
-            page_height, page_width = page_width, page_height
-        return np.zeros((page_height, page_width), dtype=bool)
-    return mask
 
 
 @dataclass(frozen=True)
@@ -329,7 +286,11 @@ def _decode_highlight_annotations(
 
     highlights: list[MarkHighlight] = []
     for raw_page_index, raw_page_annotations in raw_annotations.items():
-        if not isinstance(raw_page_index, str) or not raw_page_index.isdecimal():
+        if (
+            not isinstance(raw_page_index, str)
+            or not raw_page_index.isascii()
+            or not raw_page_index.isdecimal()
+        ):
             continue
         page_index = int(raw_page_index)
         if not isinstance(raw_page_annotations, list):
@@ -349,7 +310,12 @@ def _coerce_highlight(page_index: int, item: Any) -> MarkHighlight | None:
     annotation_type = item.get("annotationType")
     color_type = item.get("colorType", 0)
     rects_value = item.get("mupdfRectList")
-    if annotation_type not in (0, 1) or not isinstance(rects_value, list):
+    if (
+        type(annotation_type) is not int
+        or annotation_type not in (0, 1)
+        or type(color_type) is not int
+        or not isinstance(rects_value, list)
+    ):
         return None
     rects: list[tuple[float, float, float, float]] = []
     for rect in rects_value:

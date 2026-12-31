@@ -8,14 +8,22 @@ compositing) is covered server-side in `tests/server/utils/test_pdf_mark.py`.
 
 from __future__ import annotations
 
+import base64
+import json
+import struct
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
 from PIL import Image, ImageChops
 
 from supernote.notebook import color, exceptions
-from supernote.notebook.mark import MarkHighlight, load_mark_sidecar
+from supernote.notebook.mark import (
+    MAX_HIGHLIGHT_BLOCK_BYTES,
+    MarkHighlight,
+    load_mark_sidecar,
+)
 
 TEST_DATA_DIR = Path(__file__).parent.parent / "testdata"
 BAD_JULIE_HIGHLIGHTINFO_MARK = (
@@ -160,3 +168,209 @@ def test_pages_view_matches_notebook_pages() -> None:
     assert [page.document_page for page in pages] == [
         notebook_page.document_page for notebook_page in sidecar.notebook.pages
     ]
+
+
+def test_mark_page_index_maps_sparse_document_page_offsets() -> None:
+    """Explicit footer `PAGE<N>` keys map non-1:1 sidecar-to-PDF offsets exactly."""
+    sidecar = load_mark_sidecar(BAD_JULIE_MULTIPAGE_HIGHLIGHTINFO_MARK)
+    # Re-key the three sidecar pages onto sparse PDF pages (6, <unset>, 7): the
+    # explicit-key branch must resolve only the pages it names, never falling back
+    # to positional mapping for the unset middle page.
+    for page, document_page in zip(sidecar.notebook.pages, (6, None, 8), strict=True):
+        page._document_page = document_page
+    assert sidecar.pdf_page_index_for(5) == 0
+    assert sidecar.pdf_page_index_for(6) is None
+    assert sidecar.pdf_page_index_for(4) is None
+
+
+# ---------------------------------------------------------------------------
+# Synthetic MARK containers for HIGHLIGHTINFO validation tests.
+# ---------------------------------------------------------------------------
+
+
+def _build_mark_container(
+    tmp_path: Path,
+    name: str,
+    highlight_info_value: str,
+    body: bytes | None,
+) -> Path:
+    """Assemble a minimal MARK container with one blank page and a HIGHLIGHTINFO pointer.
+
+    Layout mirrors the device format: 4-byte type prefix + signature, then
+    length-prefixed `<KEY:VALUE>` metadata blocks (header, page, optional
+    HIGHLIGHTINFO body, footer), then the 4-byte little-endian footer address
+    tail. The header's `HIGHLIGHTINFO` value is iterated to a fixpoint because
+    its digit count shifts the body address.
+    """
+
+    def block(payload: bytes) -> bytes:
+        return struct.pack("<I", len(payload)) + payload
+
+    def assemble(hi_value: str) -> bytes:
+        header = block(b"<FILE_TYPE:MARK>" + f"<HIGHLIGHTINFO:{hi_value}>".encode())
+        page_block = block(b"<PAGESTYLE:style_white><PAGEID:synthetic-page-0>")
+        body_block = block(body) if body is not None else b""
+        data = bytearray(b"markSN_FILE_VER_20260016")
+        sig_len = len(data)  # parser reads the signature at offset 0
+        data += header
+        page_addr = len(data)
+        data += page_block
+        hl_addr = page_addr + len(page_block) if body is not None else 0
+        footer_addr = hl_addr + len(body_block)
+        data += body_block
+        data += block(b"<FILE_FEATURE:%d><PAGE:%d>" % (sig_len, page_addr))
+        data += struct.pack("<I", footer_addr)
+        return bytes(data)
+
+    sig_len = len(b"markSN_FILE_VER_20260016")
+    # `"0"` is the placeholder meaning "resolve to wherever the body lands"; any
+    # other value (including deliberately invalid ones like past-EOF addresses or
+    # non-numerics) is written verbatim into the header.
+    if highlight_info_value == "0":
+        # Resolve the body address to a fixpoint: its digit count shifts the
+        # header length, which shifts the address itself.
+        hi_value = "0"
+        for _ in range(8):
+            candidate = assemble(hi_value)
+            header_len = struct.unpack("<I", candidate[sig_len : sig_len + 4])[0]
+            page_len = struct.unpack(
+                "<I", candidate[sig_len + 4 + header_len : sig_len + 8 + header_len]
+            )[0]
+            new_value = str(sig_len + 4 + header_len + 4 + page_len)
+            if new_value == hi_value:
+                break
+            hi_value = new_value
+    else:
+        hi_value = highlight_info_value
+    path = tmp_path / name
+    path.write_bytes(assemble(hi_value))
+    return path
+
+
+def _highlightinfo_body(annotations: dict[str, Any]) -> bytes:
+    """Base64-encode an annotations mapping as the HIGHLIGHTINFO block body."""
+    return base64.b64encode(json.dumps(annotations).encode())
+
+
+_ONE_RECT = {"x0": 1.0, "y0": 2.0, "x1": 3.0, "y1": 4.0}
+
+
+def test_highlightinfo_rejects_address_outside_file(tmp_path: Path) -> None:
+    """A HIGHLIGHTINFO address past EOF raises instead of reading garbage."""
+    probe = _build_mark_container(
+        tmp_path, "probe.pdf.mark", "0", _highlightinfo_body({"0": []})
+    )
+    data = probe.read_bytes()
+    sig_len = len(b"markSN_FILE_VER_20260016")
+    header_len = struct.unpack("<I", data[sig_len : sig_len + 4])[0]
+    page_len = struct.unpack(
+        "<I", data[sig_len + 4 + header_len : sig_len + 8 + header_len]
+    )[0]
+    # The probe's body address; re-key the header onto an address past EOF. The
+    # digit count is stable, so no fixpoint iteration is needed.
+    beyond_eof = str(sig_len + 4 + header_len + 4 + page_len + len(data) + 10)
+    path = _build_mark_container(
+        tmp_path, "eof.pdf.mark", beyond_eof, _highlightinfo_body({"0": []})
+    )
+    with pytest.raises(exceptions.ParserException, match="outside the file"):
+        load_mark_sidecar(path)
+
+
+def test_highlightinfo_rejects_non_integer_address(tmp_path: Path) -> None:
+    """A non-numeric HIGHLIGHTINFO address raises a ParserException."""
+    path = _build_mark_container(
+        tmp_path, "abc.pdf.mark", "abc", _highlightinfo_body({"0": []})
+    )
+    with pytest.raises(
+        exceptions.ParserException, match="invalid HIGHLIGHTINFO address"
+    ):
+        load_mark_sidecar(path)
+
+
+def test_highlightinfo_rejects_oversized_block(tmp_path: Path) -> None:
+    """A block claiming more than MAX_HIGHLIGHT_BLOCK_BYTES raises."""
+    path = _build_mark_container(
+        tmp_path,
+        "big.pdf.mark",
+        "0",  # placeholder; fixpoint resolves the real address inside the builder
+        b"\x00" * (MAX_HIGHLIGHT_BLOCK_BYTES + 1),
+    )
+    with pytest.raises(
+        exceptions.ParserException, match="invalid HIGHLIGHTINFO block size"
+    ):
+        load_mark_sidecar(path)
+
+
+def test_highlightinfo_rejects_corrupt_base64_body(tmp_path: Path) -> None:
+    """A body that is not valid base64 raises a ParserException."""
+    path = _build_mark_container(tmp_path, "badb64.pdf.mark", "0", b"!!!not-base64!!!")
+    with pytest.raises(exceptions.ParserException, match="unable to decode"):
+        load_mark_sidecar(path)
+
+
+def test_highlightinfo_rejects_non_json_body(tmp_path: Path) -> None:
+    """Valid base64 that decodes to non-JSON raises a ParserException."""
+    path = _build_mark_container(
+        tmp_path, "nonjson.pdf.mark", "0", base64.b64encode(b"not json at all")
+    )
+    with pytest.raises(exceptions.ParserException, match="unable to decode"):
+        load_mark_sidecar(path)
+
+
+def test_highlightinfo_rejects_non_object_json_body(tmp_path: Path) -> None:
+    """A JSON array body (not a page-to-annotations object) raises."""
+    path = _build_mark_container(
+        tmp_path, "list.pdf.mark", "0", base64.b64encode(b"[1,2,3]")
+    )
+    with pytest.raises(exceptions.ParserException, match="page-to-annotations object"):
+        load_mark_sidecar(path)
+
+
+def test_highlightinfo_decodes_synthetic_valid_entry(tmp_path: Path) -> None:
+    """A synthetic but well-formed HIGHLIGHTINFO block decodes into MarkHighlight."""
+    path = _build_mark_container(
+        tmp_path,
+        "valid.pdf.mark",
+        "0",
+        _highlightinfo_body(
+            {"0": [{"annotationType": 0, "colorType": 1, "mupdfRectList": [_ONE_RECT]}]}
+        ),
+    )
+    sidecar = load_mark_sidecar(path)
+    assert len(sidecar.highlights) == 1
+    highlight = sidecar.highlights[0]
+    assert highlight.page == 0
+    assert highlight.annotation_type == 0
+    assert highlight.color_type == 1
+    assert highlight.rects == ((1.0, 2.0, 3.0, 4.0),)
+
+
+def test_highlightinfo_skips_invalid_annotation_entries(tmp_path: Path) -> None:
+    """Bool/invalid annotationType, bad colorType, and non-ASCII page keys are skipped."""
+    entries = {
+        # bool annotationType (True == 1 in Python) must not pass as an int
+        "0": [
+            {"annotationType": True, "colorType": 0, "mupdfRectList": [_ONE_RECT]},
+            {"annotationType": 2, "colorType": 0, "mupdfRectList": [_ONE_RECT]},
+            {"annotationType": "0", "colorType": 0, "mupdfRectList": [_ONE_RECT]},
+        ],
+        # colorType must be an int; None/str/dict are rejected
+        "1": [
+            {"annotationType": 0, "colorType": None, "mupdfRectList": [_ONE_RECT]},
+            {"annotationType": 0, "colorType": "x", "mupdfRectList": [_ONE_RECT]},
+            {"annotationType": 0, "colorType": {"a": 1}, "mupdfRectList": [_ONE_RECT]},
+        ],
+        # non-ASCII Unicode decimal digits are not accepted as page keys
+        "\u0660": [{"annotationType": 0, "colorType": 0, "mupdfRectList": [_ONE_RECT]}],
+        # a valid entry on the same page still decodes
+        "2": [{"annotationType": 1, "colorType": 3, "mupdfRectList": [_ONE_RECT]}],
+    }
+    path = _build_mark_container(
+        tmp_path, "mixed.pdf.mark", "0", _highlightinfo_body(entries)
+    )
+    sidecar = load_mark_sidecar(path)
+    assert len(sidecar.highlights) == 1
+    highlight = sidecar.highlights[0]
+    assert highlight.page == 2
+    assert highlight.annotation_type == 1
+    assert highlight.color_type == 3
