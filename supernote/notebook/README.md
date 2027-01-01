@@ -219,7 +219,7 @@ editor.save("meeting_notes_updated.note")
 
 ### Remapping Colors (`ColorPalette`)
 
-Supernote `.note` files encode strokes using 4 shades: `black`, `darkgray`, `gray`, and `white`. You can pass a custom `supernote.notebook.ColorPalette` in `MODE_RGB` or `MODE_GRAYSCALE` to `ImageConverter`, `SvgConverter`, or `PdfConverter`:
+Supernote `.note` files encode strokes using 4 shades: `black`, `darkgray`, `gray`, and `white`. Decoded layers keep white (`palette.white`) distinct from the transparent background value, so consumers that composite over their own backdrop (such as the annotated-PDF renderer) can recover exact white-stroke pixels with `MarkPage.white_ink_mask` on `.pdf.mark` sidecar pages. You can pass a custom `supernote.notebook.ColorPalette` in `MODE_RGB` or `MODE_GRAYSCALE` to `ImageConverter`, `SvgConverter`, or `PdfConverter`:
 
 ```python
 from supernote.notebook import (
