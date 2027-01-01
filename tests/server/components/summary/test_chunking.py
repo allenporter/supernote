@@ -87,8 +87,14 @@ def test_compute_chunk_hash_changes_on_content_model_or_prior_context() -> None:
     assert base != compute_chunk_hash(
         chunk, model_id="m1", custom_type="daily", prior_context="## 2026-01-01\n- prev"
     )
-    assert base != compute_chunk_hash(
-        chunk, model_id="m1", custom_type="daily", source_path="Class/Daily.note"
+
+
+def test_compute_chunk_hash_changes_when_page_path_header_changes() -> None:
+    """A rename or move invalidates the cache through `formatted_text`, not a separate key."""
+    original = PageChunk((_page(0),))
+    moved = PageChunk((_page(0, text='Notebook Filename: "Class/Daily.note"\nBody'),))
+    assert compute_chunk_hash(original, model_id="m1", custom_type="daily") != (
+        compute_chunk_hash(moved, model_id="m1", custom_type="daily")
     )
 
 

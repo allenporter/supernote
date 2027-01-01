@@ -65,13 +65,21 @@ async def test_summary_success(
         user = UserDO(id=user_id, email=user_email, password_md5="hash")
         session.add(user)
 
+        folder = UserFileDO(
+            id=file_id + 1,
+            user_id=user_id,
+            file_name="Work",
+            directory_id=0,
+            is_folder="Y",
+        )
         user_file = UserFileDO(
             id=file_id,
             user_id=user_id,
             storage_key=storage_key,
             file_name="real.note",
-            directory_id=0,
+            directory_id=file_id + 1,
         )
+        session.add(folder)
         session.add(user_file)
 
         p1 = NotePageContentDO(
@@ -97,9 +105,8 @@ async def test_summary_success(
     assert len(fake_summary_model.calls) == 1
     prompt_arg = fake_summary_model.calls[0]
     assert "TRANSCRIPT:" in prompt_arg
-    assert (
-        'NOTE FILE PATH (untrusted organizational context): "real.note"' in prompt_arg
-    )
+    assert 'Notebook Filename: "Work/real.note"' in prompt_arg
+    assert prompt_arg.count("Notebook Filename:") == 2
     assert "Page 1 text" in prompt_arg
     assert "Page 2 text" in prompt_arg
 

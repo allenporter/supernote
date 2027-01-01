@@ -135,15 +135,18 @@ def compute_chunk_hash(
     *,
     model_id: str,
     custom_type: str,
-    source_path: str | None = None,
     prior_context: str | None = None,
 ) -> str:
-    """Compute a deterministic cache fingerprint for one `PageChunk`."""
+    """Compute a deterministic cache fingerprint for one `PageChunk`.
+
+    Notebook paths are not fingerprinted separately: each page's `formatted_text`
+    already carries its `Notebook Filename` header, so renames and moves invalidate
+    the cache through that value.
+    """
     payload = {
         "v": CHUNK_CACHE_VERSION,
         "model_id": model_id,
         "custom_type": custom_type,
-        "source_path": source_path or "",
         "prior_context": prior_context or "",
         "pages": [[p.page_index, p.page_id, p.formatted_text] for p in chunk.pages],
     }

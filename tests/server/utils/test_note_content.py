@@ -118,9 +118,23 @@ def test_format_page_metadata_includes_optional_fields() -> None:
     )
     assert rendered == (
         "--- Page 2 ---\n"
-        "Notebook Filename: Daily.note\n"
+        'Notebook Filename: "Daily.note"\n'
         "Page ID: P20261123090500abc\n"
         "Page Date (Inferred): 2026-11-23\n"
         "Page Keywords: Sprint\n"
         "---"
     )
+
+
+def test_format_page_metadata_quotes_vfs_path_with_control_characters() -> None:
+    """A user-authored path stays on one JSON-quoted header line."""
+    rendered = format_page_metadata(
+        page_index=0,
+        page_id="P1",
+        file_name='Work/"Draft"\nNotes.note',
+    )
+
+    header_line = next(
+        line for line in rendered.splitlines() if line.startswith("Notebook Filename:")
+    )
+    assert header_line == 'Notebook Filename: "Work/\\"Draft\\"\\nNotes.note"'

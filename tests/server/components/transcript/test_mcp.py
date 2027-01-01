@@ -113,7 +113,7 @@ async def test_transcript_mcp_get_notebook_transcript_over_protocol(
     assert "First page notes." in full["transcript"]
     assert "Second page notes." in full["transcript"]
     assert "--- Page 1 ---" in full["transcript"]
-    assert "Notebook Filename: journal.note" in full["transcript"]
+    assert 'Notebook Filename: "journal.note"' in full["transcript"]
     assert "Page ID: P20260115090000a" in full["transcript"]
     assert "Page Date (Inferred): 2026-01-15" in full["transcript"]
     assert "Page Date (Inferred): 2026-01-16" in full["transcript"]

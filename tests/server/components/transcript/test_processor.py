@@ -62,13 +62,22 @@ async def test_process_ocr_success(
     await blob_storage.put(CACHE_BUCKET, png_path, png_content)
 
     async with session_manager.session() as session:
+        folder = UserFileDO(
+            id=file_id + 1,
+            user_id=user_id,
+            storage_key=None,
+            file_name="Work",
+            directory_id=0,
+            is_folder="Y",
+        )
         user_file = UserFileDO(
             id=file_id,
             user_id=user_id,
             storage_key=storage_key,
             file_name="real.note",
-            directory_id=0,
+            directory_id=file_id + 1,
         )
+        session.add(folder)
         session.add(user_file)
 
         content = NotePageContentDO(
@@ -88,8 +97,8 @@ async def test_process_ocr_success(
     called_png, called_prompt = fake_ocr_model.calls[0]
     assert called_png == png_content
     assert "--- Page 1 ---" in called_prompt
-    assert "Notebook Filename: real.note" in called_prompt
-    assert 'Notebook Path: "real.note"' in called_prompt
+    assert 'Notebook Filename: "Work/real.note"' in called_prompt
+    assert called_prompt.count("Notebook Filename:") == 1
     assert "Page ID: p0" in called_prompt
 
     # Verify DB Updates
@@ -845,7 +854,7 @@ async def test_ocr_module_transcribes_title_crops_skips_cached_and_prunes_stale(
     # 1 page OCR call + 4 title crop OCR calls.
     assert len(model.calls) == 5
     assert all(
-        "Notebook Filename: Headings.note" in prompt for _, prompt in model.calls[1:]
+        'Notebook Filename: "Headings.note"' in prompt for _, prompt in model.calls[1:]
     )
 
     async with session_manager.session() as session:

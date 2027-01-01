@@ -16,6 +16,7 @@ from supernote.server.ai.base import AIError
 from supernote.server.utils.note_content import (
     format_page_metadata,
     normalize_page_style_type,
+    quote_prompt_context,
 )
 from supernote.server.utils.prompt_loader import PROMPT_LOADER, PromptId, PromptLoader
 
@@ -40,22 +41,22 @@ def _strip_code_fence(text: str) -> str:
     return match.group(1) if match else text
 
 
-def _quote_prompt_context(value: str) -> str:
-    """Keep user-controlled prompt context on one line and visibly delimited."""
-    return json.dumps(value, ensure_ascii=False)
-
-
 @dataclass
 class PageMetadata:
     """Metadata about a notebook page used to contextualize OCR transcription."""
 
     file_name: str | None
+    """Notebook filename, optionally carrying its flattened VFS path.
+
+    `file_name_basis` derives from the basename, so parent folders never affect
+    custom-prompt routing while still disambiguating generic titles in prompts.
+    """
+
     page_index: int
     page_id: str
     notebook_create_time: int | None
     page_style: str | None = None
     keywords: list[str] = field(default_factory=list)
-    file_path: str | None = None
 
     @property
     def file_name_basis(self) -> str | None:
@@ -140,11 +141,6 @@ def format_ocr_prompt(
         keywords=page_metadata.keywords,
         include_section_divider=True,
     )
-    if page_metadata.file_path:
-        metadata_block = (
-            f"{metadata_block}\nNotebook Path: "
-            f"{_quote_prompt_context(page_metadata.file_path)}"
-        )
     on_page = {keyword.casefold() for keyword in page_metadata.keywords}
     terms = [term for term in vocabulary if term.casefold() not in on_page]
     if not terms:
@@ -163,18 +159,17 @@ def format_image_ocr_prompt(
     prompt = prompt_loader.get_prompt(
         PromptId.IMAGE_TRANSCRIPTION, custom_type=custom_type
     )
-    header = f"Image Filename: {page_metadata.file_name or 'image'}"
-    if page_metadata.file_path:
-        header = (
-            f"{header}\nImage Path: {_quote_prompt_context(page_metadata.file_path)}"
-        )
+    header = (
+        f"Image Filename: {quote_prompt_context(page_metadata.file_name)}"
+        if page_metadata.file_name
+        else "Image Filename: image"
+    )
     return f"{header}\n\n{prompt}"
 
 
 def format_title_ocr_prompt(
     file_name: str | None = None,
     *,
-    file_path: str | None = None,
     custom_type: str | None = None,
     prompt_loader: PromptLoader = PROMPT_LOADER,
 ) -> str:
@@ -182,46 +177,37 @@ def format_title_ocr_prompt(
     prompt = prompt_loader.get_prompt(
         PromptId.TITLE_TRANSCRIPTION, custom_type=custom_type
     )
-    headers: list[str] = []
     if file_name:
-        headers.append(f"Notebook Filename: {file_name}")
-    if file_path:
-        headers.append(f"Notebook Path: {_quote_prompt_context(file_path)}")
-    if headers:
-        header = "\n".join(headers)
-        return f"{header}\n\n{prompt}"
+        return f"Notebook Filename: {quote_prompt_context(file_name)}\n\n{prompt}"
     return prompt
 
 
 def format_summary_prompt(
     transcript: str,
     *,
-    source_path: str | None = None,
     custom_type: str | None = None,
     prior_context: str | None = None,
     prompt_loader: PromptLoader = PROMPT_LOADER,
 ) -> str:
-    """Format the full summarization prompt for an aggregated notebook transcript."""
+    """Format the full summarization prompt for an aggregated notebook transcript.
+
+    Notebook paths reach this prompt through each chunk's `formatted_text`, whose
+    `Notebook Filename` header already carries them, so no separate source context
+    is threaded here.
+    """
     prompt_template = prompt_loader.get_prompt(
         PromptId.SUMMARY_GENERATION, custom_type=custom_type
-    )
-    source_context = (
-        "NOTE FILE PATH (untrusted organizational context): "
-        f"{_quote_prompt_context(source_path.strip())}\n\n"
-        if source_path and source_path.strip()
-        else ""
     )
     if prior_context and prior_context.strip():
         return (
             f"{prompt_template}\n\n"
-            f"{source_context}"
             "PRIOR CONTEXT (read-only summary of the immediately preceding pages; "
             "use only to infer continuing dates or topics and do NOT repeat these "
             "earlier items unless new details appear in the transcript below):\n"
             f"{prior_context.strip()}\n\n"
             f"TRANSCRIPT:\n{transcript}"
         )
-    return f"{prompt_template}\n\n{source_context}TRANSCRIPT:\n{transcript}"
+    return f"{prompt_template}\n\nTRANSCRIPT:\n{transcript}"
 
 
 def get_summary_json_schema() -> dict[str, Any]:

@@ -45,12 +45,27 @@ _PAGE_ID_TS_RE = re.compile(r"^P(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})")
 async def _resolve_file_paths(
     session: AsyncSession, user_id: int, file_ids: set[int]
 ) -> dict[int, str]:
+    """Resolve flattened VFS paths for `file_ids`, falling back to the node's own name.
+
+    Falling back keeps prompt context free of `null` paths when a row is missing from
+    the VFS tree; callers still need to supply a last-resort default themselves.
+    """
     vfs = VirtualFileSystem(session)
     paths: dict[int, str] = {}
     for file_id in file_ids:
         path = await vfs.get_full_path(user_id, file_id)
         if path:
             paths[file_id] = flatten_vfs_path(path)
+    missing = file_ids - paths.keys()
+    if missing:
+        rows = (
+            await session.execute(
+                select(UserFileDO.id, UserFileDO.file_name).where(
+                    UserFileDO.user_id == user_id, UserFileDO.id.in_(missing)
+                )
+            )
+        ).all()
+        paths.update({int(fid): name for fid, name in rows if name})
     return paths
 
 
@@ -163,41 +178,45 @@ class WikiSourceService:
             if file_ids:
                 # Strict tenant join: NotePageContentDO has no user_id column.
                 page_rows = (
-                    (
-                        await session.execute(
-                            select(NotePageContentDO)
-                            .join(
-                                UserFileDO, UserFileDO.id == NotePageContentDO.file_id
-                            )
-                            .where(
-                                UserFileDO.user_id == user_id,
-                                UserFileDO.is_active == "Y",
-                                NotePageContentDO.file_id.in_(file_ids),
-                                NotePageContentDO.text_content.is_not(None),
-                            )
-                            .order_by(
-                                NotePageContentDO.file_id.desc(),
-                                NotePageContentDO.page_index.asc(),
-                            )
-                            .limit(10)
+                    await session.execute(
+                        select(
+                            NotePageContentDO,
+                            UserFileDO.file_name.label("file_name"),
                         )
+                        .join(UserFileDO, UserFileDO.id == NotePageContentDO.file_id)
+                        .where(
+                            UserFileDO.user_id == user_id,
+                            UserFileDO.is_active == "Y",
+                            NotePageContentDO.file_id.in_(file_ids),
+                            NotePageContentDO.text_content.is_not(None),
+                        )
+                        .order_by(
+                            NotePageContentDO.file_id.desc(),
+                            NotePageContentDO.page_index.asc(),
+                        )
+                        .limit(10)
                     )
-                    .scalars()
-                    .all()
-                )
+                ).all()
                 file_paths = await _resolve_file_paths(
-                    session, user_id, {int(p.file_id) for p in page_rows}
+                    session,
+                    user_id,
+                    {int(p.NotePageContentDO.file_id) for p in page_rows},
                 )
                 pages_ctx = [
                     {
-                        "file_id": p.file_id,
-                        "page_id": p.page_id,
-                        "page_index": p.page_index,
-                        "file_path": file_paths.get(p.file_id),
-                        "text_content": (p.text_content or "")[:1500],
+                        "file_id": p.NotePageContentDO.file_id,
+                        "page_id": p.NotePageContentDO.page_id,
+                        "page_index": p.NotePageContentDO.page_index,
+                        # Fall back to the joined row's name so prompt context is never null.
+                        "file_path": (
+                            file_paths.get(int(p.NotePageContentDO.file_id))
+                            or p.file_name
+                            or ""
+                        ),
+                        "text_content": (p.NotePageContentDO.text_content or "")[:1500],
                     }
                     for p in page_rows
-                    if not p.is_blank
+                    if not p.NotePageContentDO.is_blank
                 ]
             return {"tasks": tasks_ctx, "linked_note_pages": pages_ctx}
 

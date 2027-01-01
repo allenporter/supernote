@@ -33,7 +33,7 @@ async def test_gemini_ocr_model(
     parts = payload["contents"][0]["parts"]
     assert len(parts) == 2
     assert parts[0]["text"] == ocr_prompt
-    assert "Notebook Filename: real.note" in parts[0]["text"]
+    assert 'Notebook Filename: "real.note"' in parts[0]["text"]
     assert parts[1]["inlineData"] == {
         "data": base64.b64encode(b"fake-png-data")
         .decode("ascii")

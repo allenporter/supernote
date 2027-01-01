@@ -364,7 +364,17 @@ class SummaryModule(ProcessorModule):
             logger.info(f"No OCR pages found for file {file_id}. Skipping summary.")
             return
 
-        # Format transcript pages with Page markers and inferred dates
+        source_path = (
+            flatten_vfs_path(
+                await self.file_service.get_full_path_by_node(user_id, file_id)
+            )
+            or file_do.file_name
+        )
+        custom_type = Path(file_do.file_name).stem.lower()
+
+        # Format transcript pages with Page markers and inferred dates.
+        # The page header carries the full VFS path (not just the basename) so a
+        # generic title stays disambiguated in prompts and chunk cache keys.
         formatted_pages: list[FormattedPage] = []
         for p in pages:
             if not p.is_blank:
@@ -372,7 +382,7 @@ class SummaryModule(ProcessorModule):
                 metadata = format_page_metadata(
                     page_index=p.page_index,
                     page_id=page_id_str,
-                    file_name=file_do.file_name,
+                    file_name=source_path,
                     notebook_create_time=file_do.create_time,
                     keywords=keywords_map.get(page_id_str),
                     include_section_divider=True,
@@ -395,14 +405,6 @@ class SummaryModule(ProcessorModule):
             )
             return
 
-        source_path = (
-            flatten_vfs_path(
-                await self.file_service.get_full_path_by_node(user_id, file_id)
-            )
-            or file_do.file_name
-        )
-        custom_type = Path(file_do.file_name).stem.lower()
-
         chunks = partition_pages(
             formatted_pages,
             max_pages_per_chunk=self.config.max_pages_per_chunk,
@@ -424,7 +426,6 @@ class SummaryModule(ProcessorModule):
                     candidate_cache,
                     model_id=summary_model.model_id,
                     custom_type=custom_type,
-                    source_path=source_path,
                 ):
                     cached_chunks = candidate_cache
 
@@ -439,7 +440,6 @@ class SummaryModule(ProcessorModule):
                 chunk,
                 model_id=summary_model.model_id,
                 custom_type=custom_type,
-                source_path=source_path,
                 prior_context=effective_prior,
             )
             if self.config.incremental and chunk_hash in cached_chunks:
@@ -448,7 +448,6 @@ class SummaryModule(ProcessorModule):
             else:
                 prompt = format_summary_prompt(
                     chunk.transcript,
-                    source_path=source_path,
                     custom_type=custom_type,
                     prior_context=effective_prior,
                 )
@@ -499,7 +498,6 @@ class SummaryModule(ProcessorModule):
         *,
         model_id: str,
         custom_type: str,
-        source_path: str,
     ) -> bool:
         """Return True if every chunk in `chunks` already exists in `cached_chunks`."""
         prior_context: str | None = None
@@ -509,7 +507,6 @@ class SummaryModule(ProcessorModule):
                 chunk,
                 model_id=model_id,
                 custom_type=custom_type,
-                source_path=source_path,
                 prior_context=effective_prior,
             )
             if chunk_hash not in cached_chunks:
