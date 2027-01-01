@@ -43,7 +43,6 @@ CACHE_BUCKET = "supernote-cache"
 
 # Maximum upload size for file uploads
 MAX_UPLOAD_SIZE = 1024 * 1024 * 1024  # 1GB
-MAX_UPLOAD_PARTS = 10_000  # Match S3 multipart upload part ceiling
 
 # Bounded request body drain before returning HTTP 413 so streaming clients
 # can read the JSON error response without hitting TCP ECONNRESET.

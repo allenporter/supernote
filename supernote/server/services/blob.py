@@ -143,10 +143,6 @@ class BlobStorage(ABC):
         Excludes temporary staging files and unmerged multipart `.part.N` chunks.
         """
 
-    async def list_chunk_sizes(self, bucket: str, key: str) -> dict[int, int]:
-        """Return `{part_number: size_bytes}` for staged `.part.N` chunks of `key`."""
-        return {}
-
     @abstractmethod
     async def cleanup(self) -> CleanupStats:
         """Remove expired temporary staging files and abandoned upload chunks."""
@@ -334,34 +330,6 @@ class LocalBlobStorage(BlobStorage):
             entries.append((key, size))
         entries.sort(key=lambda item: item[0])
         return entries
-
-    async def list_chunk_sizes(self, bucket: str, key: str) -> dict[int, int]:
-        """Return `{part_number: size_bytes}` for staged `.part.N` chunks of `key`."""
-        blob_path = self._get_path(bucket, key)
-        return await asyncio.to_thread(self._list_chunk_sizes_sync, blob_path)
-
-    @staticmethod
-    def _list_chunk_sizes_sync(blob_path: Path) -> dict[int, int]:
-        parent = blob_path.parent
-        if not parent.is_dir():
-            return {}
-        prefix = f"{blob_path.name}.part."
-        sizes: dict[int, int] = {}
-        try:
-            with os.scandir(parent) as entries:
-                for entry in entries:
-                    if not entry.name.startswith(prefix):
-                        continue
-                    suffix = entry.name[len(prefix) :]
-                    if not suffix.isascii() or not suffix.isdigit():
-                        continue
-                    try:
-                        sizes[int(suffix)] = entry.stat().st_size
-                    except FileNotFoundError:
-                        continue
-        except FileNotFoundError:
-            return {}
-        return sizes
 
     def _iter_bucket_files(
         self, bucket: str, prefix: str | None = None

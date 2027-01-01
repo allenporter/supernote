@@ -549,22 +549,3 @@ async def test_get_bytes_raises_for_missing_blob(tmp_path: Path) -> None:
 
     with pytest.raises(FileNotFoundError):
         await storage.get_bytes("test-bucket", "missing-blob")
-
-
-async def test_list_chunk_sizes_returns_staged_part_sizes_for_key(
-    tmp_path: Path,
-) -> None:
-    """Verify list_chunk_sizes enumerates only numeric .part.N files for the requested key."""
-    storage = LocalBlobStorage(tmp_path)
-    assert await storage.list_chunk_sizes("user-data", "upload.note") == {}
-
-    await storage.put("user-data", "upload.note.part.1", b"12345")
-    await storage.put("user-data", "upload.note.part.2", b"123")
-    await storage.put("user-data", "upload.note", b"primary")
-    await storage.put("user-data", "upload.note.part.bad", b"ignored")
-    await storage.put("user-data", "other.note.part.1", b"other")
-
-    assert await storage.list_chunk_sizes("user-data", "upload.note") == {
-        1: 5,
-        2: 3,
-    }

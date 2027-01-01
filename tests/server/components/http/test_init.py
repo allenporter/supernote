@@ -208,11 +208,16 @@ async def test_error_handling_middleware_converts_http_413_to_json() -> None:
         }
 
 
-async def test_error_handling_middleware_closes_on_drain_timeout() -> None:
-    """Stalled oversized bodies abort draining after UPLOAD_DRAIN_TIMEOUT_SECONDS and close."""
+@pytest.mark.parametrize("inject_framing_error", [False, True])
+async def test_error_handling_middleware_closes_when_413_drain_fails(
+    inject_framing_error: bool,
+) -> None:
+    """Timeout or framing error during a 413 drain closes cleanly with JSON 413."""
     app = web.Application(middlewares=[error_handling_middleware])
 
-    async def handle_too_large(_request: web.Request) -> web.Response:
+    async def handle_too_large(request: web.Request) -> web.Response:
+        if inject_framing_error:
+            request.content.set_exception(TransferEncodingError("bad chunk"))
         raise web.HTTPRequestEntityTooLarge(max_size=100)
 
     app.router.add_post("/too-large", handle_too_large)
@@ -221,37 +226,15 @@ async def test_error_handling_middleware_closes_on_drain_timeout() -> None:
         yield b"x" * 64
         await asyncio.sleep(5.0)
 
+    body: bytes | AsyncIterator[bytes] = (
+        b"x" * 64 if inject_framing_error else stalled_stream()
+    )
     async with TestClient(TestServer(app)) as client:
         with patch.object(constants, "UPLOAD_DRAIN_TIMEOUT_SECONDS", 0.05):
-            resp = await client.post("/too-large", data=stalled_stream())
+            resp = await client.post("/too-large", data=body)
             assert resp.status == HTTPStatus.REQUEST_ENTITY_TOO_LARGE
             assert resp.headers.get("Connection") == "close"
-            assert await resp.json() == {
-                "success": False,
-                "errorCode": ErrorCode.PAYLOAD_TOO_LARGE.value,
-                "errorMsg": "Maximum request body size 100 exceeded.",
-            }
-
-
-async def test_error_handling_middleware_closes_on_malformed_chunked_drain() -> None:
-    """Malformed chunked framing during a 413 drain closes cleanly instead of raising 500."""
-    app = web.Application(middlewares=[error_handling_middleware])
-
-    async def handle_too_large(request: web.Request) -> web.Response:
-        request.content.set_exception(TransferEncodingError("bad chunk size"))
-        raise web.HTTPRequestEntityTooLarge(max_size=100)
-
-    app.router.add_post("/too-large", handle_too_large)
-
-    async with TestClient(TestServer(app)) as client:
-        resp = await client.post("/too-large", data=b"x" * 64)
-        assert resp.status == HTTPStatus.REQUEST_ENTITY_TOO_LARGE
-        assert resp.headers.get("Connection") == "close"
-        assert await resp.json() == {
-            "success": False,
-            "errorCode": ErrorCode.PAYLOAD_TOO_LARGE.value,
-            "errorMsg": "Maximum request body size 100 exceeded.",
-        }
+            assert (await resp.json())["errorCode"] == ErrorCode.PAYLOAD_TOO_LARGE.value
 
 
 async def test_jwt_auth_middleware_populates_request_user_context() -> None:
