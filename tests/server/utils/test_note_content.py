@@ -20,7 +20,7 @@ from supernote.server.utils.note_content import (
 async def test_get_page_content_by_id_undefers_previous_text(
     db_session: AsyncSession,
 ) -> None:
-    """Verify get_page_content_by_id eagerly loads deferred previous_text."""
+    """Verify get_page_content_by_id eagerly loads deferred previous_text and edit_tracking columns."""
     db_session.add(
         NotePageContentDO(
             file_id=42,
@@ -29,6 +29,10 @@ async def test_get_page_content_by_id_undefers_previous_text(
             content_hash="h1",
             text_content="Current text",
             previous_text="Prior text",
+            ocr_text="Machine OCR",
+            is_user_edited=True,
+            text_revision=4,
+            ocr_newer=True,
         )
     )
     await db_session.commit()
@@ -38,6 +42,10 @@ async def test_get_page_content_by_id_undefers_previous_text(
     assert row is not None
     assert row.text_content == "Current text"
     assert row.previous_text == "Prior text"
+    assert row.ocr_text == "Machine OCR"
+    assert row.is_user_edited is True
+    assert row.text_revision == 4
+    assert row.ocr_newer is True
     assert await get_page_content_by_id(db_session, 42, "missing") is None
 
 

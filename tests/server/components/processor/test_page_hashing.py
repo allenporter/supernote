@@ -3,8 +3,9 @@ from pathlib import Path
 import pytest
 from prometheus_client import REGISTRY
 from sqlalchemy import select
-from sqlalchemy.orm import undefer
+from sqlalchemy.orm import undefer, undefer_group
 
+from supernote.models.base import ProcessingStatus, TaskType
 from supernote.server.components.processor.page_hashing import (
     PageHashingModule,
 )
@@ -704,4 +705,97 @@ async def test_page_hashing_deleted_page_texts_falls_back_to_previous_text_and_s
         "moved_pages": [],
         "deleted_pages": ["edited_then_deleted", "blank_deleted"],
         "deleted_page_texts": {"edited_then_deleted": "• Pending OCR task"},
+    }
+
+
+async def test_page_hashing_preserves_user_edited_page_and_flags_ocr_newer(
+    page_hashing_module: PageHashingModule,
+    session_manager: DatabaseSessionManager,
+    blob_storage: BlobStorage,
+) -> None:
+    """Verify ink changes on a user-edited page preserve human text/embedding and invalidate only PNG+OCR."""
+    note_path = TEST_DATA_DIR / "nelinory" / "A5X_TestNote_With_Pdf_Template.note"
+    await _seed_user_note_file(
+        session_manager, blob_storage, user_id=7, file_id=1052, note_path=note_path
+    )
+    assert await page_hashing_module.run(1052, session_manager, user_id=7) is True
+
+    async with session_manager.session() as session:
+        p0 = (
+            await session.execute(
+                select(NotePageContentDO)
+                .options(undefer_group("edit_tracking"))
+                .where(
+                    NotePageContentDO.file_id == 1052,
+                    NotePageContentDO.page_index == 0,
+                )
+            )
+        ).scalar_one()
+        page_id = p0.page_id
+        p0.content_hash = "old_ink_hash"
+        p0.text_content = "Human-curated transcript"
+        p0.ocr_text = "Original OCR transcript"
+        p0.is_user_edited = True
+        p0.text_revision = 3
+        p0.ocr_newer = False
+        p0.embedding = "[0.1, 0.2]"
+        p0.embedding_model = "test-embed-v1"
+        session.add_all(
+            [
+                SystemTaskDO(
+                    user_id=7,
+                    entity_id=1052,
+                    task_type=t.value,
+                    key=f"page_{page_id}",
+                    status=ProcessingStatus.COMPLETED,
+                )
+                for t in (
+                    TaskType.PNG_CONVERSION,
+                    TaskType.OCR_EXTRACTION,
+                    TaskType.EMBEDDING_GENERATION,
+                    TaskType.RAPID_LOG,
+                )
+            ]
+        )
+        await session.commit()
+
+    await page_hashing_module.process(1052, session_manager)
+
+    async with session_manager.session() as session:
+        p0 = (
+            await session.execute(
+                select(NotePageContentDO)
+                .options(
+                    undefer(NotePageContentDO.previous_text),
+                    undefer_group("edit_tracking"),
+                )
+                .where(
+                    NotePageContentDO.file_id == 1052,
+                    NotePageContentDO.page_id == page_id,
+                )
+            )
+        ).scalar_one()
+        remaining_types = set(
+            (
+                await session.execute(
+                    select(SystemTaskDO.task_type).where(
+                        SystemTaskDO.user_id == 7,
+                        SystemTaskDO.entity_id == 1052,
+                        SystemTaskDO.key == f"page_{page_id}",
+                    )
+                )
+            ).scalars()
+        )
+
+    assert p0.content_hash != "old_ink_hash"
+    assert p0.text_content == "Human-curated transcript"
+    assert p0.is_user_edited is True
+    assert p0.text_revision == 3
+    assert p0.ocr_text is None
+    assert p0.ocr_newer is True
+    assert p0.embedding == "[0.1, 0.2]"
+    assert p0.embedding_model == "test-embed-v1"
+    assert remaining_types == {
+        TaskType.EMBEDDING_GENERATION.value,
+        TaskType.RAPID_LOG.value,
     }

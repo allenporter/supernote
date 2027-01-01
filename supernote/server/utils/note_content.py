@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import undefer
+from sqlalchemy.orm import undefer, undefer_group
 
 from supernote.server.db.models.note_processing import (
     NotePageContentDO,
@@ -27,7 +27,10 @@ async def get_page_content_by_id(
         (
             await session.execute(
                 select(NotePageContentDO)
-                .options(undefer(NotePageContentDO.previous_text))
+                .options(
+                    undefer(NotePageContentDO.previous_text),
+                    undefer_group("edit_tracking"),
+                )
                 .where(NotePageContentDO.file_id == file_id)
                 .where(NotePageContentDO.page_id == page_id)
             )

@@ -1,6 +1,6 @@
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import undefer
+from sqlalchemy.orm import undefer, undefer_group
 
 from supernote.models.base import ProcessingStatus
 from supernote.server.db.models.note_processing import (
@@ -75,7 +75,10 @@ async def test_note_page_content_crud(db_session: AsyncSession) -> None:
 
     stmt = (
         select(NotePageContentDO)
-        .options(undefer(NotePageContentDO.previous_text))
+        .options(
+            undefer(NotePageContentDO.previous_text),
+            undefer_group("edit_tracking"),
+        )
         .where(NotePageContentDO.id == content.id)
     )
     result = await db_session.execute(stmt)
@@ -86,6 +89,27 @@ async def test_note_page_content_crud(db_session: AsyncSession) -> None:
     assert fetched.page_id == "page_123"
     assert fetched.text_content == "Sample OCR text"
     assert fetched.previous_text == "Prior OCR text"
+    assert fetched.ocr_text is None
+    assert fetched.is_user_edited is False
+    assert fetched.text_revision == 0
+    assert fetched.ocr_newer is False
+    assert fetched.effective_ocr_text == "Sample OCR text"
+
+    fetched.ocr_text = "Original OCR text"
+    fetched.text_content = "Human-edited text"
+    fetched.is_user_edited = True
+    fetched.text_revision = 2
+    fetched.ocr_newer = True
+    await db_session.commit()
+    db_session.expire_all()
+
+    edited = (await db_session.execute(stmt)).scalar_one()
+    assert edited.text_content == "Human-edited text"
+    assert edited.ocr_text == "Original OCR text"
+    assert edited.effective_ocr_text == "Original OCR text"
+    assert edited.is_user_edited is True
+    assert edited.text_revision == 2
+    assert edited.ocr_newer is True
 
 
 async def test_system_task_crud(db_session: AsyncSession) -> None:

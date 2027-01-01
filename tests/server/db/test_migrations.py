@@ -98,7 +98,7 @@ def test_migration_upgrades_successfully(migrated_db: str) -> None:
         # Check if the 'alembic_version' table exists and has the head revision
         result = conn.execute(text("SELECT version_num FROM alembic_version"))
         version = result.scalar()
-        assert version == "f4d5e6f7a8b9"
+        assert version == "f5e6f7a8b9c0"
 
         # Check if a known table exists (e.g. users)
         result = conn.execute(text("SELECT count(*) FROM users"))
@@ -194,7 +194,7 @@ def test_orphaned_v0_20_0_migration_self_healing(tmp_path: Path) -> None:
     engine = create_engine(migration_db_url)
     with engine.connect() as conn:
         version = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
-        assert version == "f4d5e6f7a8b9"
+        assert version == "f5e6f7a8b9c0"
 
         # Verify task columns and types
         tasks = conn.execute(
@@ -1470,4 +1470,55 @@ def test_system_task_entity_type_migration_upgrade_and_downgrade(
             text("SELECT id, file_id FROM f_system_task ORDER BY id")
         ).all()
         assert rows == [(1001, 55)]
+    engine.dispose()
+
+
+def test_add_ocr_edit_tracking_migration_upgrade_and_downgrade(
+    tmp_path: Path, alembic_config: Config
+) -> None:
+    """Verify migration f5e6f7a8b9c0 adds and drops edit-tracking columns cleanly."""
+    db_path = tmp_path / "ocr_edit_tracking_migration.db"
+    shutil.copy(Path("tests/fixtures/db_v1_populated.sqlite").absolute(), db_path)
+    url = f"sqlite:///{db_path}"
+    alembic_config.set_main_option("sqlalchemy.url", url)
+
+    command.upgrade(alembic_config, "f4d5e6f7a8b9")
+    engine = create_engine(url)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO f_note_page_content "
+                "(id, file_id, page_index, page_id, content_hash, text_content, create_time, update_time) "
+                "VALUES (9001, 77, 0, 'P20260101000000abc', 'h1', 'Original OCR', 100, 100)"
+            )
+        )
+
+    command.upgrade(alembic_config, "f5e6f7a8b9c0")
+    with engine.connect() as conn:
+        cols_up = {
+            row[1]
+            for row in conn.execute(
+                text("PRAGMA table_info(f_note_page_content)")
+            ).fetchall()
+        }
+        assert {"ocr_text", "is_user_edited", "text_revision", "ocr_newer"} <= cols_up
+        row = conn.execute(
+            text(
+                "SELECT text_content, ocr_text, is_user_edited, text_revision, ocr_newer "
+                "FROM f_note_page_content WHERE id = 9001"
+            )
+        ).one()
+        assert row == ("Original OCR", None, 0, 0, 0)
+
+    command.downgrade(alembic_config, "f4d5e6f7a8b9")
+    with engine.connect() as conn:
+        cols_down = {
+            row[1]
+            for row in conn.execute(
+                text("PRAGMA table_info(f_note_page_content)")
+            ).fetchall()
+        }
+        assert not (
+            {"ocr_text", "is_user_edited", "text_revision", "ocr_newer"} & cols_down
+        )
     engine.dispose()
