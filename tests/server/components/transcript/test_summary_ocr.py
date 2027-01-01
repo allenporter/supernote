@@ -4,11 +4,17 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from typing import cast
 
 from supernote.models.base import ProcessingStatus, TaskEntityType, TaskType
 from supernote.models.events import DomainEntityType, DomainEventType
-from supernote.models.summary import AddSummaryDTO, UpdateSummaryDTO
+from supernote.models.summary import AddSummaryDTO, SummaryItem, UpdateSummaryDTO
+from supernote.server.ai.models.ocr import OcrModel
 from supernote.server.components.ai import OCR_MODEL_KEY
+from supernote.server.components.conversion import (
+    ConversionService,
+    ConvertedBlob,
+)
 from supernote.server.components.events import EVENT_LOG_SERVICE_KEY
 from supernote.server.components.processor import (
     PROCESSOR_SERVICE_KEY,
@@ -16,7 +22,8 @@ from supernote.server.components.processor import (
 )
 from supernote.server.components.summary import SUMMARY_SERVICE_KEY
 from supernote.server.components.transcript import TRANSCRIPT_SERVICE_KEY
-from supernote.server.constants import USER_DATA_BUCKET
+from supernote.server.components.transcript.summary_ocr import SummaryOcrModule
+from supernote.server.constants import CACHE_BUCKET, USER_DATA_BUCKET
 from supernote.server.core import ServerCore
 from supernote.server.db.models.summary import SummaryDO
 from supernote.server.db.session import DatabaseSessionManager
@@ -42,6 +49,159 @@ async def _drain_processor(component_core: ServerCore) -> None:
     await component_core.event_bus.wait_idle()
     processor = component_core.app[PROCESSOR_SERVICE_KEY]
     await asyncio.wait_for(processor.queue.join(), timeout=10.0)
+
+
+class _CapturingDigestOcrModel(OcrModel):
+    """OCR double that records each prompt string for Digest header assertions."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    @property
+    def provider(self) -> str:
+        return "fake_ai"
+
+    @property
+    def model_id(self) -> str:
+        return "fake-ocr-v1"
+
+    async def extract_text(self, png_data: bytes, prompt: str) -> str:
+        self.calls.append(prompt)
+        return f"Transcribed ({len(png_data)} bytes)"
+
+
+class _StubConversionService:
+    """Minimal `ConversionService` stub that renders each summary page as one cached PNG."""
+
+    def __init__(self, blob_storage: BlobStorage, page_count: int = 1) -> None:
+        self._blob_storage = blob_storage
+        self._page_count = page_count
+
+    async def convert_summary_to_png(
+        self, user: str, summary: SummaryItem
+    ) -> list[int]:
+        """Cache a PNG per page and return the page numbers."""
+        md5 = summary.handwrite_md5 or "stub"
+        for page_no in range(self._page_count):
+            key = f"conversions/0/summary_1/handwrite_{md5}_page_{page_no}.png"
+            await self._blob_storage.put(CACHE_BUCKET, key, b"png")
+        return list(range(self._page_count))
+
+    async def get_summary_png_page(
+        self, user: str, summary: SummaryItem, page_no: int
+    ) -> ConvertedBlob | None:
+        """Resolve the cached PNG blob for `page_no`."""
+        md5 = summary.handwrite_md5 or "stub"
+        return ConvertedBlob(
+            storage_key=f"conversions/0/summary_1/handwrite_{md5}_page_{page_no}.png",
+            file_name=f"summary_{summary.id}_page_{page_no}.png",
+        )
+
+
+async def _build_summary_ocr_module(
+    component_core: ServerCore,
+    load_components: LoadComponents,
+    blob_storage: BlobStorage,
+) -> tuple[SummaryOcrModule, _CapturingDigestOcrModel]:
+    """Load the pipeline and rebuild `SummaryOcrModule` around a capturing OCR model.
+
+    The registered module binds `OCR_MODEL_KEY` at setup time, so swapping the app value
+    would not reach it; this constructs a fresh module wired to `_CapturingDigestOcrModel`.
+    Returns `(module, model)` — callers assert on `model.calls` prompt strings.
+    """
+    await load_components(
+        "ai", "fake_ai", "processor", "summary", "transcript", configs=FAKE_OCR_CONFIG
+    )
+    model = _CapturingDigestOcrModel()
+    module = SummaryOcrModule(
+        blob_storage=blob_storage,
+        # Deliberately not a `ConversionService` subclass: the stub implements only the
+        # two methods this pipeline calls. The cast silences ty's structural check.
+        conversion_service=cast(
+            ConversionService, _StubConversionService(blob_storage)
+        ),
+        transcript_service=component_core.app[TRANSCRIPT_SERVICE_KEY],
+        ocr_model=model,
+    )
+    return module, model
+
+
+async def test_summary_ocr_prompt_header_carries_flattened_source_path(
+    component_core: ServerCore,
+    load_components: LoadComponents,
+    session_manager: DatabaseSessionManager,
+    blob_storage: BlobStorage,
+    test_user_id: int,
+) -> None:
+    """Digest OCR prompts head with the flattened source path, not the raw container path."""
+    module, model = await _build_summary_ocr_module(
+        component_core, load_components, blob_storage
+    )
+
+    async with session_manager.session() as session:
+        summary_do = SummaryDO(
+            user_id=test_user_id,
+            unique_identifier="digest-path-header-1",
+            content="Excerpt",
+            source_path="/Document/Work/Garmin_Connect.pdf",
+            handwrite_inner_name="digest_path.mark",
+            handwrite_md5="99999999999999999999999999999999",
+        )
+        session.add(summary_do)
+        await session.commit()
+        summary_id = int(summary_do.id)
+
+    await module.process(summary_id, session_manager, user_id=test_user_id)
+
+    assert model.calls, "no OCR prompt was composed for the Digest"
+    header_line = next(
+        line
+        for line in model.calls[0].splitlines()
+        if line.startswith("Notebook Filename:")
+    )
+    assert header_line == 'Notebook Filename: "Document/Work/Garmin_Connect.pdf"'
+
+    transcript_service = component_core.app[TRANSCRIPT_SERVICE_KEY]
+    transcript = await transcript_service.get_summary_transcript(
+        test_user_id, summary_id
+    )
+    assert transcript is not None
+
+
+async def test_summary_ocr_prompt_header_falls_back_to_digest_title(
+    component_core: ServerCore,
+    load_components: LoadComponents,
+    session_manager: DatabaseSessionManager,
+    blob_storage: BlobStorage,
+    test_user_id: int,
+) -> None:
+    """Digests without a recorded source path head with the title, never an empty or null header."""
+    module, model = await _build_summary_ocr_module(
+        component_core, load_components, blob_storage
+    )
+
+    async with session_manager.session() as session:
+        summary_do = SummaryDO(
+            user_id=test_user_id,
+            unique_identifier="digest-title-header-1",
+            content="Excerpt",
+            name="Reading Notes",
+            handwrite_inner_name="digest_title.mark",
+            handwrite_md5="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        )
+        session.add(summary_do)
+        await session.commit()
+        summary_id = int(summary_do.id)
+
+    await module.process(summary_id, session_manager, user_id=test_user_id)
+
+    assert model.calls, "no OCR prompt was composed for the Digest"
+    header_line = next(
+        line
+        for line in model.calls[0].splitlines()
+        if line.startswith("Notebook Filename:")
+    )
+    assert header_line == 'Notebook Filename: "Reading Notes"'
 
 
 async def test_summary_create_triggers_processor_ocr_and_persists_transcript(

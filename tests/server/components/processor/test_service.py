@@ -2387,7 +2387,7 @@ async def test_standalone_image_pipeline_end_to_end_and_search(
     ok = await processor.process_file(file_id, user_id=test_user_id)
     assert ok is True
     assert len(captured_prompts) == 1
-    assert "Image Filename: whiteboard.jpg" in captured_prompts[0]
+    assert 'Image Filename: "Screenshot/whiteboard.jpg"' in captured_prompts[0]
     assert "Rapid Logging" not in captured_prompts[0]
 
     png_key = get_page_png_path(file_id, "img")

@@ -47,6 +47,7 @@ from supernote.server.db.session import DatabaseSessionManager
 from supernote.server.events import LocalEventBus, SummaryTranscribedEvent
 from supernote.server.exceptions import FileNotFound
 from supernote.server.services.blob import BlobStorage
+from supernote.server.utils.paths import flatten_vfs_path
 
 from .service import TranscriptService
 from .vocabulary import notebook_terms
@@ -56,12 +57,15 @@ __all__ = ["SummaryOcrModule"]
 logger = logging.getLogger(__name__)
 
 
-def _summary_ocr_file_name(summary: SummaryDO, summary_id: int) -> str:
-    """Resolve a human-readable source filename for OCR prompt context."""
-    if summary.source_path:
-        name = Path(summary.source_path).name
-        if name:
-            return name
+def _summary_ocr_source_name(summary: SummaryDO, summary_id: int) -> str:
+    """Resolve the Digest's prompt context name: its flattened source path when known.
+
+    Falls back to the basename of that path, then the Digest title, so a heading is
+    always available even for summaries written before `source_path` was recorded.
+    """
+    if summary.source_path and summary.source_path.strip():
+        flattened = flatten_vfs_path(summary.source_path)
+        return flattened or Path(summary.source_path).name
     if summary.name:
         return summary.name
     return f"summary_{summary_id}.mark"
@@ -178,7 +182,7 @@ class SummaryOcrModule(ProcessorModule):
                     return
                 user_email = user.email
                 handwrite_md5 = summary_do.handwrite_md5
-                file_name = _summary_ocr_file_name(summary_do, summary_id)
+                file_name = _summary_ocr_source_name(summary_do, summary_id)
                 creation_time = summary_do.creation_time
                 summary_item = _to_conversion_summary_item(summary_do)
                 vocabulary = (

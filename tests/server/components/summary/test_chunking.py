@@ -89,6 +89,15 @@ def test_compute_chunk_hash_changes_on_content_model_or_prior_context() -> None:
     )
 
 
+def test_compute_chunk_hash_changes_when_page_path_header_changes() -> None:
+    """A rename or move invalidates the cache through `formatted_text`, not a separate key."""
+    original = PageChunk((_page(0),))
+    moved = PageChunk((_page(0, text='Notebook Filename: "Class/Daily.note"\nBody'),))
+    assert compute_chunk_hash(original, model_id="m1", custom_type="daily") != (
+        compute_chunk_hash(moved, model_id="m1", custom_type="daily")
+    )
+
+
 def test_merge_chunk_segments_combines_adjacent_same_date_range() -> None:
     chunk1 = normalize_segments(
         [

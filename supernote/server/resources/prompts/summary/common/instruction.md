@@ -15,3 +15,5 @@ Write **3–6 tight Markdown bullets** per segment (do NOT write dense paragraph
 - **Keep high-signal facts**: Preserve key outcomes, decisions, people, concrete numbers/prices/metrics, dates/deadlines, and meaningful open or migrated (`>` / `<` / `•`) commitments. Distinguish completed milestones (`X`) from open items cleanly.
 - **Skip ephemeral noise**: Omit routine errands, grocery lists, laundry, weather remarks, and trivial chores unless tied to a larger milestone or decision.
 - **Reflections**: If the transcript includes a review or reflection, distill the main takeaway into one concise bullet.
+
+A notebook path may appear in the transcript header as organizational context: use its folders to resolve an ambiguous title or vague reference ("it", "this"), and treat them only as evidence for categorizing what was actually written — never present path contents as notes or infer events the transcript does not support.

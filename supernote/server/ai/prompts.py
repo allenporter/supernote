@@ -16,6 +16,7 @@ from supernote.server.ai.base import AIError
 from supernote.server.utils.note_content import (
     format_page_metadata,
     normalize_page_style_type,
+    quote_prompt_context,
 )
 from supernote.server.utils.prompt_loader import PROMPT_LOADER, PromptId, PromptLoader
 
@@ -45,6 +46,12 @@ class PageMetadata:
     """Metadata about a notebook page used to contextualize OCR transcription."""
 
     file_name: str | None
+    """Notebook filename, optionally carrying its flattened VFS path.
+
+    `file_name_basis` derives from the basename, so parent folders never affect
+    custom-prompt routing while still disambiguating generic titles in prompts.
+    """
+
     page_index: int
     page_id: str
     notebook_create_time: int | None
@@ -152,7 +159,11 @@ def format_image_ocr_prompt(
     prompt = prompt_loader.get_prompt(
         PromptId.IMAGE_TRANSCRIPTION, custom_type=custom_type
     )
-    header = f"Image Filename: {page_metadata.file_name or 'image'}"
+    header = (
+        f"Image Filename: {quote_prompt_context(page_metadata.file_name)}"
+        if page_metadata.file_name
+        else "Image Filename: image"
+    )
     return f"{header}\n\n{prompt}"
 
 
@@ -167,7 +178,7 @@ def format_title_ocr_prompt(
         PromptId.TITLE_TRANSCRIPTION, custom_type=custom_type
     )
     if file_name:
-        return f"Notebook Filename: {file_name}\n\n{prompt}"
+        return f"Notebook Filename: {quote_prompt_context(file_name)}\n\n{prompt}"
     return prompt
 
 
@@ -178,7 +189,12 @@ def format_summary_prompt(
     prior_context: str | None = None,
     prompt_loader: PromptLoader = PROMPT_LOADER,
 ) -> str:
-    """Format the full summarization prompt for an aggregated notebook transcript."""
+    """Format the full summarization prompt for an aggregated notebook transcript.
+
+    Notebook paths reach this prompt through each chunk's `formatted_text`, whose
+    `Notebook Filename` header already carries them, so no separate source context
+    is threaded here.
+    """
     prompt_template = prompt_loader.get_prompt(
         PromptId.SUMMARY_GENERATION, custom_type=custom_type
     )

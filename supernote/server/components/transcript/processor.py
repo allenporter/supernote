@@ -44,9 +44,10 @@ from supernote.server.db.models.note_processing import (
 from supernote.server.db.session import DatabaseSessionManager
 from supernote.server.events import NotePageTranscribedEvent
 from supernote.server.services.file import FileService
+from supernote.server.services.vfs import VirtualFileSystem
 from supernote.server.utils.image import is_image_filename
 from supernote.server.utils.note_content import get_page_content_by_id
-from supernote.server.utils.paths import get_page_png_path
+from supernote.server.utils.paths import flatten_vfs_path, get_page_png_path
 from supernote.server.utils.tasks import get_task
 
 from .service import TRANSCRIPT_SERVICE_KEY
@@ -258,6 +259,11 @@ class OcrModule(ProcessorModule):
 
             user_id = file_do.user_id
             file_name = file_do.file_name
+            # Resolve on the already-open session: `get_full_path_by_node` opens its own.
+            vfs = VirtualFileSystem(session)
+            file_path = (
+                flatten_vfs_path(await vfs.get_full_path(user_id, file_id)) or file_name
+            )
             saved_page_index = int(content.page_index)
             if "prior_status" in kwargs:
                 prior_status = kwargs["prior_status"]
@@ -313,13 +319,13 @@ class OcrModule(ProcessorModule):
                     user_id=user_id,
                     file_id=file_id,
                     page_index=saved_page_index,
-                    file_name=file_do.file_name,
+                    file_name=file_path,
                 )
                 return
 
             if not title_only:
                 page_metadata = PageMetadata(
-                    file_name=file_name,
+                    file_name=file_path,
                     page_index=page_index
                     if page_index is not None
                     else saved_page_index,
@@ -341,7 +347,7 @@ class OcrModule(ProcessorModule):
                 user_id=user_id,
                 file_id=file_id,
                 page_index=saved_page_index,
-                file_name=file_name,
+                file_name=file_path,
             )
             logger.info(f"Completed title-only OCR for file {file_id} page {page_id}")
             return
@@ -382,7 +388,7 @@ class OcrModule(ProcessorModule):
             user_id=user_id,
             file_id=file_id,
             page_index=saved_page_index,
-            file_name=file_do.file_name,
+            file_name=file_path,
         )
 
         logger.info(f"Completed OCR for file {file_id} page {page_id}")
@@ -519,7 +525,9 @@ class OcrModule(ProcessorModule):
     ) -> None:
         if not self.file_service.event_bus or text_content == (previous_text or ""):
             return
-        file_path = await self.file_service.get_full_path_by_node(user_id, file_id)
+        file_path = flatten_vfs_path(
+            await self.file_service.get_full_path_by_node(user_id, file_id)
+        )
         await self.file_service.event_bus.publish(
             NotePageTranscribedEvent(
                 user_id=user_id,

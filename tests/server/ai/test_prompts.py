@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from supernote.server.ai.prompts import (
@@ -21,7 +22,7 @@ def test_format_ocr_prompt_with_inferred_date(tmp_path: Path) -> None:
     (journal_dir / "prompt.md").write_text("Transcribe this page.", encoding="utf-8")
 
     page_metadata = PageMetadata(
-        file_name="Journal.note",
+        file_name="Class/History/Journal.note",
         page_index=0,
         page_id="P20231027123456",
         notebook_create_time=None,
@@ -31,7 +32,8 @@ def test_format_ocr_prompt_with_inferred_date(tmp_path: Path) -> None:
     prompt = format_ocr_prompt(page_metadata, prompt_loader=loader)
 
     assert "--- Page 1 ---" in prompt
-    assert "Notebook Filename: Journal.note" in prompt
+    assert 'Notebook Filename: "Class/History/Journal.note"' in prompt
+    assert prompt.count("Notebook Filename:") == 1
     assert "Page ID: P20231027123456" in prompt
     assert "Page Date (Inferred): 2023-10-27" in prompt
     assert "Transcribe this page." in prompt
@@ -95,10 +97,13 @@ def test_format_summary_prompt_and_schema(tmp_path: Path) -> None:
     loader = PromptLoader(tmp_path)
 
     prompt = format_summary_prompt(
-        "Page 1 content", custom_type="daily", prompt_loader=loader
+        "Page 1 content",
+        custom_type="daily",
+        prompt_loader=loader,
     )
 
     assert "Summarize the bullet journal." in prompt
+    assert "NOTE FILE PATH" not in prompt
     assert "TRANSCRIPT:\nPage 1 content" in prompt
 
     schema = get_summary_json_schema()
@@ -196,14 +201,85 @@ def test_format_image_ocr_prompt_excludes_rapid_logging_legend() -> None:
         notebook_create_time=None,
     )
     prompt = format_image_ocr_prompt(page_metadata)
-    assert "Image Filename: whiteboard.jpg" in prompt
+    assert 'Image Filename: "whiteboard.jpg"' in prompt
     assert "Visual Scene / Photo Summary" in prompt
     assert "Rapid Logging" not in prompt
 
 
+def test_nested_path_header_is_single_quoted_and_never_unescaped(
+    tmp_path: Path,
+) -> None:
+    """A path carrying quotes or newlines stays on one JSON-quoted header line."""
+    ocr_dir = tmp_path / "ocr" / "common"
+    ocr_dir.mkdir(parents=True)
+    (ocr_dir / "prompt.md").write_text("Transcribe this page.", encoding="utf-8")
+    loader = PromptLoader(tmp_path)
+
+    prompt = format_ocr_prompt(
+        PageMetadata(
+            file_name='Work/"Draft"\nNotes.note',
+            page_index=0,
+            page_id="P1",
+            notebook_create_time=None,
+        ),
+        prompt_loader=loader,
+    )
+
+    header_line = next(
+        line for line in prompt.splitlines() if line.startswith("Notebook Filename:")
+    )
+    assert header_line == 'Notebook Filename: "Work/\\"Draft\\"\\nNotes.note"'
+    assert json.loads(header_line.removeprefix("Notebook Filename: ")) == (
+        'Work/"Draft"\nNotes.note'
+    )
+
+
+def test_missing_path_omits_the_filename_header(tmp_path: Path) -> None:
+    ocr_dir = tmp_path / "ocr" / "common"
+    ocr_dir.mkdir(parents=True)
+    (ocr_dir / "prompt.md").write_text("Transcribe this page.", encoding="utf-8")
+    loader = PromptLoader(tmp_path)
+
+    prompt = format_ocr_prompt(
+        PageMetadata(
+            file_name=None, page_index=0, page_id="P1", notebook_create_time=None
+        ),
+        prompt_loader=loader,
+    )
+
+    assert "Notebook Filename:" not in prompt
+    assert "Transcribe this page." in prompt
+
+
+def test_path_routed_filename_still_selects_custom_prompt_by_basename(
+    tmp_path: Path,
+) -> None:
+    """Parent folders disambiguate the header but never change custom-prompt routing."""
+    daily_dir = tmp_path / "ocr" / "daily"
+    daily_dir.mkdir(parents=True)
+    (daily_dir / "prompt.md").write_text(
+        "Daily prompt from basename.", encoding="utf-8"
+    )
+    loader = PromptLoader(tmp_path)
+
+    page_metadata = PageMetadata(
+        file_name="Work/Projects/Daily.note",
+        page_index=0,
+        page_id="P1",
+        notebook_create_time=None,
+    )
+    assert page_metadata.file_name_basis == "daily"
+
+    prompt = format_ocr_prompt(page_metadata, prompt_loader=loader)
+
+    assert 'Notebook Filename: "Work/Projects/Daily.note"' in prompt
+    assert "Daily prompt from basename." in prompt
+
+
 def test_format_title_ocr_prompt() -> None:
-    with_name = format_title_ocr_prompt("Journal.note")
-    assert "Notebook Filename: Journal.note" in with_name
+    with_name = format_title_ocr_prompt("Class/History/Journal.note")
+    assert 'Notebook Filename: "Class/History/Journal.note"' in with_name
+    assert with_name.count("Notebook Filename:") == 1
     assert "Notebook Heading Transcription Instruction" in with_name
     assert "Single-Line Plain Text" in with_name
 

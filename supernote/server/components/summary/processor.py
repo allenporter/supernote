@@ -364,7 +364,17 @@ class SummaryModule(ProcessorModule):
             logger.info(f"No OCR pages found for file {file_id}. Skipping summary.")
             return
 
-        # Format transcript pages with Page markers and inferred dates
+        source_path = (
+            flatten_vfs_path(
+                await self.file_service.get_full_path_by_node(user_id, file_id)
+            )
+            or file_do.file_name
+        )
+        custom_type = Path(file_do.file_name).stem.lower()
+
+        # Format transcript pages with Page markers and inferred dates.
+        # The page header carries the full VFS path (not just the basename) so a
+        # generic title stays disambiguated in prompts and chunk cache keys.
         formatted_pages: list[FormattedPage] = []
         for p in pages:
             if not p.is_blank:
@@ -372,7 +382,7 @@ class SummaryModule(ProcessorModule):
                 metadata = format_page_metadata(
                     page_index=p.page_index,
                     page_id=page_id_str,
-                    file_name=file_do.file_name,
+                    file_name=source_path,
                     notebook_create_time=file_do.create_time,
                     keywords=keywords_map.get(page_id_str),
                     include_section_divider=True,
@@ -394,14 +404,6 @@ class SummaryModule(ProcessorModule):
                 f"All pages in file {file_id} are blank; skipping summary generation."
             )
             return
-
-        source_path = (
-            flatten_vfs_path(
-                await self.file_service.get_full_path_by_node(user_id, file_id)
-            )
-            or file_do.file_name
-        )
-        custom_type = Path(file_do.file_name).stem.lower()
 
         chunks = partition_pages(
             formatted_pages,

@@ -1,11 +1,17 @@
 """Helpers for querying `NotePageContentDO`, inferring dates from `PAGEID`, and formatting page headers.
 
 Provides `get_page_content_by_id`, `infer_page_date` (which extracts `YYYY-MM-DD` timestamps
-embedded in Supernote `P<YYYYMMDDHHMMSS>...` page identifiers), and `format_page_metadata`
-used by `supernote.server.ai.prompts`, `supernote.server.components.summary.processor.SummaryModule`,
+embedded in Supernote `P<YYYYMMDDHHMMSS>...` page identifiers), `quote_prompt_context`, and
+`format_page_metadata` used by `supernote.server.ai.prompts`,
+`supernote.server.components.summary.processor.SummaryModule`,
 and `supernote.server.components.search.service.SearchService`.
+
+Page headers are user-facing prompt context: filenames (and the flattened VFS paths they may
+carry) are authored by users, so they are JSON-quoted to keep them on one line and visibly
+delimited against the surrounding instructions.
 """
 
+import json
 import re
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -20,6 +26,11 @@ from supernote.server.db.models.note_processing import (
 )
 
 _DEVICE_STYLE_SUFFIX_RE = re.compile(r"_(?:a5x2|a5x|a6x2|a6x|n5|n6)$", re.IGNORECASE)
+
+
+def quote_prompt_context(value: str) -> str:
+    """Keep user-controlled prompt context on one line and visibly delimited."""
+    return json.dumps(value, ensure_ascii=False)
 
 
 async def get_page_content_by_id(
@@ -141,7 +152,7 @@ def format_page_metadata(
     """
     lines = [f"--- Page {page_index + 1} ---"]
     if file_name:
-        lines.append(f"Notebook Filename: {file_name}")
+        lines.append(f"Notebook Filename: {quote_prompt_context(file_name)}")
 
     if notebook_create_time:
         nb_dt = datetime.fromtimestamp(notebook_create_time / 1000)
