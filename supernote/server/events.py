@@ -152,6 +152,7 @@ class VfsItemPurgedEvent(Event):
     name: str
     is_folder: bool = False
     md5: str | None = None
+    parent_id: int | None = None
 
 
 @dataclass

@@ -105,6 +105,7 @@ async def test_recycle_bin_lifecycle(
             name="rec_item.note",
             is_folder=False,
             md5=md5,
+            parent_id=0,
         )
     ]
 
@@ -240,6 +241,7 @@ async def test_recycle_bin_opportunistic_retention_cleanup(
             name="expired.note",
             is_folder=False,
             md5=md5,
+            parent_id=0,
         )
     ]
 
@@ -437,6 +439,7 @@ async def test_purge_recycle_publishes_purged_event_with_md5(
         name="purge_md5.note",
         is_folder=False,
         md5=md5,
+        parent_id=0,
     )
 
 
