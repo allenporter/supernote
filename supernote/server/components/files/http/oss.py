@@ -55,7 +55,7 @@ def _resolve_upload_limit(payload: Mapping[str, Any]) -> int:
     if (
         isinstance(signed_limit, int)
         and not isinstance(signed_limit, bool)
-        and signed_limit > 0
+        and signed_limit >= 0
     ):
         return min(constants.MAX_UPLOAD_SIZE, signed_limit)
     return constants.MAX_UPLOAD_SIZE
@@ -187,6 +187,7 @@ async def handle_oss_upload_part(request: web.Request) -> web.Response:
         params.part_number < 1
         or params.total_chunks < 1
         or params.part_number > params.total_chunks
+        or params.total_chunks > constants.MAX_UPLOAD_PARTS
     ):
         return web.json_response(
             create_error_response(
@@ -216,17 +217,32 @@ async def handle_oss_upload_part(request: web.Request) -> web.Response:
         )
 
     max_bytes = _resolve_upload_limit(payload)
-    _check_upload_content_length(request, max_bytes)
+    chunk_sizes = await blob_storage.list_chunk_sizes(USER_DATA_BUCKET, params.path)
+    other_chunks_bytes = sum(
+        size for part_no, size in chunk_sizes.items() if part_no != params.part_number
+    )
+    part_max_bytes = max(0, max_bytes - other_chunks_bytes)
+    source_keys = (
+        [get_file_chunk_path(params.path, i) for i in range(1, params.total_chunks + 1)]
+        if should_consume
+        else []
+    )
 
-    reader = await request.multipart()
-    field = await reader.next()
-    if isinstance(field, BodyPartReader) and field.name == "file":
+    try:
+        _check_upload_content_length(request, part_max_bytes)
+
+        reader = await request.multipart()
+        field = await reader.next()
+        if not (isinstance(field, BodyPartReader) and field.name == "file"):
+            return web.json_response(
+                create_error_response("No file field", "E400").to_dict(), status=400
+            )
+
         chunk_key = get_file_chunk_path(params.path, params.part_number)
-
         metadata = await blob_storage.put(
             USER_DATA_BUCKET,
             chunk_key,
-            _stream_upload_field(field, max_bytes=max_bytes),
+            _stream_upload_field(field, max_bytes=part_max_bytes),
         )
         chunk_md5 = metadata.content_md5
         total_bytes = metadata.size
@@ -245,10 +261,6 @@ async def handle_oss_upload_part(request: web.Request) -> web.Response:
             logger.info(
                 f"Implicitly merging {params.total_chunks} chunks for {params.path}"
             )
-            source_keys = [
-                get_file_chunk_path(params.path, i)
-                for i in range(1, params.total_chunks + 1)
-            ]
 
             async def combined_stream() -> AsyncGenerator[bytes]:
                 merged_bytes = 0
@@ -261,33 +273,29 @@ async def handle_oss_upload_part(request: web.Request) -> web.Response:
                             )
                         yield chunk
 
-            try:
-                await blob_storage.put(USER_DATA_BUCKET, params.path, combined_stream())
-            except PayloadTooLarge:
-                await asyncio.gather(
-                    *[blob_storage.delete(USER_DATA_BUCKET, key) for key in source_keys]
-                )
-                raise
+            await blob_storage.put(USER_DATA_BUCKET, params.path, combined_stream())
             logger.info(f"Successfully merged chunks for {params.path}")
 
             # Cleanup chunks
             await asyncio.gather(
                 *[blob_storage.delete(USER_DATA_BUCKET, key) for key in source_keys]
             )
+    except PayloadTooLarge:
+        if source_keys:
+            await asyncio.gather(
+                *[blob_storage.delete(USER_DATA_BUCKET, key) for key in source_keys]
+            )
+        raise
 
-        # Return FileChunkVO with chunk MD5
-        resp_vo = FileChunkVO(
-            upload_id=params.upload_id,
-            part_number=params.part_number,
-            total_chunks=params.total_chunks,
-            chunk_md5=chunk_md5,
-            status="success",
-        )
-        return web.json_response(resp_vo.to_dict())
-
-    return web.json_response(
-        create_error_response("No file field", "E400").to_dict(), status=400
+    # Return FileChunkVO with chunk MD5
+    resp_vo = FileChunkVO(
+        upload_id=params.upload_id,
+        part_number=params.part_number,
+        total_chunks=params.total_chunks,
+        chunk_md5=chunk_md5,
+        status="success",
     )
+    return web.json_response(resp_vo.to_dict())
 
 
 @routes.get("/api/oss/download")

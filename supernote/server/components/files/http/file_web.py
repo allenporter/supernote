@@ -556,13 +556,18 @@ async def handle_file_upload_apply(request: web.Request) -> web.Response:
     url_signer: UrlSigner = request.app[URL_SIGNER_KEY]
 
     req_data = await parse_json_dto(request, FileUploadApplyDTO)
-    await file_service.check_upload_apply_web(
+    quota_headroom = await file_service.check_upload_apply_web(
         user_email, req_data.directory_id, req_data.file_name, req_data.size
     )
     inner_name = generate_inner_name(req_data.file_name, None)
     encoded_name = urllib.parse.quote(inner_name)
 
-    extra_claims = {"max_bytes": req_data.size} if req_data.size > 0 else None
+    max_bytes = quota_headroom
+    if req_data.size > 0:
+        max_bytes = (
+            req_data.size if max_bytes is None else min(req_data.size, max_bytes)
+        )
+    extra_claims = {"max_bytes": max_bytes} if max_bytes is not None else None
 
     base_url = get_request_base_url(request)
     full_path = f"/api/oss/upload?path={encoded_name}"
