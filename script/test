@@ -13,6 +13,8 @@ if [ ${#PYTEST_ARGS[@]} -eq 0 ]; then
 fi
 
 if command -v uv >/dev/null 2>&1; then
+  export UV_PROJECT_ENVIRONMENT="$PWD/.venv"
+  export VIRTUAL_ENV="$PWD/.venv"
   if [ ! -x ".venv/bin/pytest" ]; then
     ./script/bootstrap
   fi
