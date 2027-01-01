@@ -80,6 +80,7 @@ supernote-server = "supernote.cli.server:main"
 "supernote.alembic" = ["env.py", "script.py.mako", "versions/*.py"]
 "supernote.notebook" = ["resources/fonts/*"]
 "supernote.server" = ["static/**/*"]
+"supernote.server.components.wiki" = ["templates/*.md"]
 "supernote.server.resources.prompts" = ["**/*.md"]
 
 [tool.mypy]
