@@ -13,9 +13,11 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator
+from typing import Sequence, cast
 
 from sqlalchemy import and_, or_, select
+from sqlalchemy.orm import aliased
 from sqlalchemy.sql import ColumnElement
 
 from supernote.models.base import ProcessingStatus, TaskEntityType
@@ -33,14 +35,12 @@ from supernote.server.utils.image import (
 )
 from supernote.server.utils.pdf_mark import is_pdf_filename
 
-from .base import ProcessorWorkItem, TaskGraph, TaskScope
+from .base import ProcessorModule, ProcessorWorkItem, TaskGraph, TaskScope
 
 logger = logging.getLogger(__name__)
 
 STALLED_TASK_THRESHOLD_SECONDS = 300
 MAX_TASK_RETRIES = 5
-_SQL_PARAM_CHUNK_SIZE = 400
-"""Keys per batched predicate, leaving room under SQLite's 999 bound-parameter cap."""
 
 _IMAGE_NAME_SUFFIX_PATTERNS: tuple[str, ...] = (
     "%.png",
@@ -52,9 +52,20 @@ _IMAGE_NAME_SUFFIX_PATTERNS: tuple[str, ...] = (
 )
 
 
-def processable_name_filter(enable_image_processing: bool) -> ColumnElement[bool]:
-    """Return a SQLAlchemy predicate matching `.note` and (when enabled) standalone image filenames."""
+def processable_name_filter(
+    enable_image_processing: bool,
+    *,
+    include_pdfs: bool = False,
+) -> ColumnElement[bool]:
+    """Match notes, paired PDFs (when enabled), and standalone image filenames."""
     filters: list[ColumnElement[bool]] = [UserFileDO.file_name.ilike("%.note")]
+    if include_pdfs:
+        filters.append(
+            and_(
+                UserFileDO.file_name.ilike("%.pdf"),
+                _paired_pdf_sidecar_exists(),
+            )
+        )
     if enable_image_processing:
         filters.extend(
             UserFileDO.file_name.ilike(pattern)
@@ -66,12 +77,16 @@ def processable_name_filter(enable_image_processing: bool) -> ColumnElement[bool
 def should_process_file_path(
     file_path: str,
     *,
+    enable_pdf_processing: bool = False,
     enable_image_processing: bool = True,
     image_include_patterns: Sequence[str] = (),
     image_exclude_patterns: Sequence[str] = DEFAULT_IMAGE_EXCLUDE_PATTERNS,
 ) -> bool:
-    """Return True when `file_path` is a `.note` file or an allowed standalone image."""
-    if file_path.lower().endswith(".note"):
+    """Return True for notes, allowed PDFs, and allowed standalone images."""
+    lowered_path = file_path.lower()
+    if lowered_path.endswith(".note"):
+        return True
+    if lowered_path.endswith(".pdf") and enable_pdf_processing:
         return True
     return is_indexable_image_path(
         file_path,
@@ -130,68 +145,6 @@ async def _query_incomplete_work_items(
     return items
 
 
-def _chunked(keys: Iterable[tuple[int, int]]) -> Iterator[Sequence[tuple[int, int]]]:
-    """Split `(user_id, entity_id)` keys into predicate-sized batches."""
-    ordered = list(keys)
-    for start in range(0, len(ordered), _SQL_PARAM_CHUNK_SIZE):
-        yield ordered[start : start + _SQL_PARAM_CHUNK_SIZE]
-
-
-async def filter_processable_file_items(
-    session_manager: DatabaseSessionManager,
-    items: Sequence[ProcessorWorkItem],
-) -> list[ProcessorWorkItem]:
-    """Drop PDF work items that must not re-enter background processing.
-
-    Recovery and stall-retry queries only see `SystemTaskDO` checkpoints, so a
-    PDF whose row is missing an enqueue-time gate (or any stale FAILED row left
-    by on-demand preview renders) would otherwise be re-enqueued forever — and
-    PDF page hashing does not exist on this build. Only the PDF gate is enforced
-    here: notes, standalone images, non-FILE entities, and items with no VFS row
-    pass through so their existing enqueue-time gates and the DAG's own
-    not-found handling stay authoritative.
-    """
-    file_keys = [
-        (item.user_id, item.entity_id)
-        for item in items
-        if item.entity_type == TaskEntityType.FILE
-    ]
-    pdf_keys: set[tuple[int, int]] = set()
-    # Chunk the IN/OR predicates so a large recovery set cannot produce a single
-    # oversized statement; SQLite's default bound-parameter limit is 999.
-    async with session_manager.session() as session:
-        for chunk in _chunked(file_keys):
-            pdf_rows = (
-                await session.execute(
-                    select(
-                        UserFileDO.user_id, UserFileDO.id, UserFileDO.file_name
-                    ).where(
-                        UserFileDO.is_active == "Y",
-                        UserFileDO.is_folder == "N",
-                        or_(
-                            *(
-                                and_(
-                                    UserFileDO.user_id == uid,
-                                    UserFileDO.id == fid,
-                                )
-                                for uid, fid in chunk
-                            )
-                        ),
-                    )
-                )
-            ).all()
-            pdf_keys.update(
-                (uid, fid) for uid, fid, name in pdf_rows if is_pdf_filename(name)
-            )
-
-    return [
-        item
-        for item in items
-        if item.entity_type != TaskEntityType.FILE
-        or (item.user_id, item.entity_id) not in pdf_keys
-    ]
-
-
 async def find_incomplete_work_items(
     session_manager: DatabaseSessionManager,
     *,
@@ -240,8 +193,172 @@ def _has_failed_ancestor(
     )
 
 
+def _image_name_condition() -> ColumnElement[bool]:
+    """Match standalone raster image filenames."""
+    return or_(
+        *(
+            UserFileDO.file_name.ilike(pattern)
+            for pattern in _IMAGE_NAME_SUFFIX_PATTERNS
+        )
+    )
+
+
+_SQL_PARAM_CHUNK_SIZE = 400
+"""Keys per batched predicate, leaving room under SQLite's 999 bound-parameter cap."""
+
+
+def _chunked(keys: Iterable[tuple[int, int]]) -> Iterator[Sequence[tuple[int, int]]]:
+    """Split `(user_id, entity_id)` keys into predicate-sized batches."""
+    ordered = list(keys)
+    for start in range(0, len(ordered), _SQL_PARAM_CHUNK_SIZE):
+        yield ordered[start : start + _SQL_PARAM_CHUNK_SIZE]
+
+
+async def filter_processable_file_items(
+    session_manager: DatabaseSessionManager,
+    items: Sequence[ProcessorWorkItem],
+    *,
+    enable_pdf_processing: bool = False,
+) -> list[ProcessorWorkItem]:
+    """Drop PDF work items that must not re-enter background processing.
+
+    Recovery and stall-retry queries only see `SystemTaskDO` checkpoints, so a
+    PDF whose sidecar was deleted — or any PDF while `enable_pdf_processing` is
+    off — would otherwise be re-enqueued forever (including FAILED rows left by
+    on-demand preview renders). Only the PDF gate is enforced here: notes,
+    standalone images, non-FILE entities, and items with no VFS row pass through
+    so their existing enqueue-time gates and the DAG's own not-found handling
+    stay authoritative.
+    """
+    file_keys = [
+        (item.user_id, item.entity_id)
+        for item in items
+        if item.entity_type == TaskEntityType.FILE
+    ]
+    pdf_keys: set[tuple[int, int]] = set()
+    paired_keys: set[tuple[int, int]] = set()
+    # Chunk the IN/OR predicates so a large recovery set cannot produce a single
+    # oversized statement; SQLite's default bound-parameter limit is 999.
+    async with session_manager.session() as session:
+        # Two statements per chunk instead of one query per item: the stall poller
+        # runs every few minutes over an unbounded set. Items whose VFS row is gone
+        # or inactive are absent from `pdf_keys` and therefore kept, as intended.
+        for chunk in _chunked(file_keys):
+            pdf_rows = [
+                (uid, fid, name)
+                for uid, fid, name in cast(
+                    "list[tuple[int, int, str]]",
+                    (
+                        await session.execute(
+                            select(
+                                UserFileDO.user_id, UserFileDO.id, UserFileDO.file_name
+                            ).where(
+                                UserFileDO.is_active == "Y",
+                                UserFileDO.is_folder == "N",
+                                or_(
+                                    *(
+                                        and_(
+                                            UserFileDO.user_id == uid,
+                                            UserFileDO.id == fid,
+                                        )
+                                        for uid, fid in chunk
+                                    )
+                                ),
+                            )
+                        )
+                    ).all(),
+                )
+            ]
+            pdf_keys.update(
+                (uid, fid) for uid, fid, name in pdf_rows if is_pdf_filename(name)
+            )
+        if enable_pdf_processing:
+            for chunk in _chunked(pdf_keys):
+                paired_rows = [
+                    (uid, fid)
+                    for uid, fid in cast(
+                        "list[tuple[int, int]]",
+                        (
+                            await session.execute(
+                                select(UserFileDO.user_id, UserFileDO.id).where(
+                                    UserFileDO.is_active == "Y",
+                                    UserFileDO.is_folder == "N",
+                                    or_(
+                                        *(
+                                            and_(
+                                                UserFileDO.user_id == uid,
+                                                UserFileDO.id == fid,
+                                            )
+                                            for uid, fid in chunk
+                                        )
+                                    ),
+                                    _paired_pdf_sidecar_exists(),
+                                )
+                            )
+                        ).all(),
+                    )
+                ]
+                paired_keys.update(paired_rows)
+
+    kept: list[ProcessorWorkItem] = []
+    for item in items:
+        key = (item.user_id, item.entity_id)
+        if (
+            item.entity_type != TaskEntityType.FILE
+            or key not in pdf_keys
+            or (enable_pdf_processing and key in paired_keys)
+        ):
+            kept.append(item)
+    return kept
+
+
+def _paired_pdf_sidecar_exists() -> ColumnElement[bool]:
+    """Return an EXISTS predicate matching a same-directory `.pdf.mark` sidecar."""
+    mark_file = aliased(UserFileDO)
+    return (
+        select(mark_file.id)
+        .where(
+            mark_file.user_id == UserFileDO.user_id,
+            mark_file.directory_id == UserFileDO.directory_id,
+            mark_file.file_name == UserFileDO.file_name + ".mark",
+            mark_file.is_active == "Y",
+            mark_file.is_folder == "N",
+        )
+        .correlate(UserFileDO)
+        .exists()
+    )
+
+
+def _module_kind_inclusion(
+    module: ProcessorModule,
+    *,
+    enable_pdfs: bool,
+) -> ColumnElement[bool]:
+    """Build a name predicate matching document kinds the module actually backfills.
+
+    Notes are always processed; PDFs and standalone images are included only when
+    the module's capability flags (and the `enable_pdf_processing` toggle) allow it.
+    Paired-PDF candidates additionally require a same-directory `.pdf.mark` sidecar.
+    """
+    allowed: list[ColumnElement[bool]] = [UserFileDO.file_name.ilike("%.note")]
+    # `getattr` default matches `ProcessorModule.supports_pdfs`; read defensively so
+    # stub modules without the attribute keep note-only behavior.
+    if enable_pdfs and getattr(module, "supports_pdfs", True):
+        allowed.append(
+            and_(
+                UserFileDO.file_name.ilike("%.pdf"),
+                _paired_pdf_sidecar_exists(),
+            )
+        )
+    if module.supports_standalone_images:
+        allowed.append(_image_name_condition())
+    return or_(*allowed)
+
+
 def _build_missing_file_conditions(
     task_graph: TaskGraph,
+    *,
+    enable_pdfs: bool = False,
 ) -> list[ColumnElement[bool]]:
     """Build SQLAlchemy predicates matching files with missing or outdated tasks."""
     any_task_exists = (
@@ -262,6 +379,7 @@ def _build_missing_file_conditions(
         ancestor_failed = _has_failed_ancestor(
             task_graph, module.task_type, TaskEntityType.FILE, UserFileDO
         )
+        kind_cond = _module_kind_inclusion(module, enable_pdfs=enable_pdfs)
         if module.scope == TaskScope.FILE:
             task_exists = select(SystemTaskDO.id).where(
                 SystemTaskDO.user_id == UserFileDO.user_id,
@@ -282,12 +400,7 @@ def _build_missing_file_conditions(
             ).exists()
             if ancestor_failed is not None:
                 missing_cond = and_(~ancestor_failed, missing_cond)
-            if not module.supports_standalone_images:
-                missing_cond = and_(
-                    UserFileDO.file_name.ilike("%.note"),
-                    missing_cond,
-                )
-            conditions.append(missing_cond)
+            conditions.append(and_(kind_cond, missing_cond))
         else:
             page_task_exists = select(SystemTaskDO.id).where(
                 SystemTaskDO.user_id == UserFileDO.user_id,
@@ -315,12 +428,7 @@ def _build_missing_file_conditions(
             )
             if ancestor_failed is not None:
                 page_missing_exists = and_(~ancestor_failed, page_missing_exists)
-            if not module.supports_standalone_images:
-                page_missing_exists = and_(
-                    UserFileDO.file_name.ilike("%.note"),
-                    page_missing_exists,
-                )
-            conditions.append(page_missing_exists)
+            conditions.append(and_(kind_cond, page_missing_exists))
 
     return conditions
 
@@ -330,18 +438,25 @@ async def find_missing_file_work_items(
     file_service: FileService,
     task_graph: TaskGraph,
     *,
+    enable_pdf_processing: bool = False,
     enable_image_processing: bool = True,
     image_include_patterns: Sequence[str] = (),
     image_exclude_patterns: Sequence[str] = DEFAULT_IMAGE_EXCLUDE_PATTERNS,
     user_id: int | None = None,
 ) -> list[ProcessorWorkItem]:
-    """Find active `.note` or allowed image files with missing or outdated tasks."""
-    conditions = _build_missing_file_conditions(task_graph)
+    """Find active notes or allowed PDF/image files with missing or outdated tasks."""
+    conditions = _build_missing_file_conditions(
+        task_graph,
+        enable_pdfs=enable_pdf_processing,
+    )
     async with session_manager.session() as session:
         stmt = (
             select(UserFileDO.id, UserFileDO.user_id, UserFileDO.file_name)
             .where(
-                processable_name_filter(enable_image_processing),
+                processable_name_filter(
+                    enable_image_processing,
+                    include_pdfs=enable_pdf_processing,
+                ),
                 UserFileDO.is_active == "Y",
                 UserFileDO.is_folder == "N",
             )
@@ -357,6 +472,7 @@ async def find_missing_file_work_items(
             full_path = await file_service.get_full_path_by_node(uid, file_id)
             if not should_process_file_path(
                 full_path,
+                enable_pdf_processing=enable_pdf_processing,
                 enable_image_processing=enable_image_processing,
                 image_include_patterns=image_include_patterns,
                 image_exclude_patterns=image_exclude_patterns,

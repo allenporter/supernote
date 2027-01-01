@@ -109,6 +109,18 @@ auth:
 #     model: gemini-embedding-2 # or provider: openai, model: embeddinggemma for local Ollama
 #     max_concurrency: 5
 
+# Background document processing (optional; requires a server restart after changes).
+# Uncomment this block to customize, or leave it out entirely to use all defaults.
+processor:
+  # Run OCR, embedding, and summary generation on paired PDFs (a `.pdf` with a
+  # same-directory `.pdf.mark` annotation sidecar). Expensive for large PDFs —
+  # whole-document OCR can be many times the cost of a single notebook page.
+  # Set to `true` if you want annotated PDFs indexed and summarized like your
+  # `.note` files. Annotated-PDF rendering, viewer previews, and first-page
+  # thumbnails in the file browser work regardless of this flag.
+  enable_pdf_processing: false  # default: false (.note processing is unaffected)
+  # enable_image_processing: true # Index standalone raster images with OCR (default: true)
+
 # Web interface and MCP settings (optional)
 # web_enabled: true # Set to false to disable web dashboard and static routes (default: true)
 # web_notebook_preview: true # Set to false to disable heavy notebook page rendering for web preview (default: true)

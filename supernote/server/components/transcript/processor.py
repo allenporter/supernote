@@ -48,6 +48,7 @@ from supernote.server.services.vfs import VirtualFileSystem
 from supernote.server.utils.image import is_image_filename
 from supernote.server.utils.note_content import get_page_content_by_id
 from supernote.server.utils.paths import flatten_vfs_path, get_page_png_path
+from supernote.server.utils.pdf_mark import is_pdf_or_mark_filename
 from supernote.server.utils.tasks import get_task
 
 from .service import TRANSCRIPT_SERVICE_KEY
@@ -342,7 +343,13 @@ class OcrModule(ProcessorModule):
                         ),
                     )
                     vocabulary = await notebook_terms(session, user_id, file_id)
-                    prompt = format_ocr_prompt(page_metadata, vocabulary=vocabulary)
+                    prompt = format_ocr_prompt(
+                        page_metadata,
+                        vocabulary=vocabulary,
+                        custom_type=(
+                            "pdf" if is_pdf_or_mark_filename(file_name) else None
+                        ),
+                    )
 
         if title_only:
             await self._transcribe_page_titles(

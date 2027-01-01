@@ -247,6 +247,85 @@ def test_path_routed_filename_still_selects_custom_prompt_by_basename(
     assert "Daily prompt from basename." in prompt
 
 
+def test_builtin_summary_prompt_carries_notebook_path_guidance() -> None:
+    """Path guidance rides in the built-in summary guidelines; paths arrive via headers."""
+    prompt = format_summary_prompt("Reviewed it and wrote down a few questions.")
+
+    assert (
+        "A notebook path may appear in the transcript header as organizational context"
+        in prompt
+    )
+    assert "never present path contents as notes" in prompt
+
+
+def test_builtin_ocr_prompt_marks_visual_emphasis() -> None:
+    page_metadata = PageMetadata(
+        file_name="Journal.note",
+        page_index=0,
+        page_id="P1",
+        notebook_create_time=None,
+    )
+
+    prompt = format_ocr_prompt(page_metadata)
+
+    assert "grey marker" in prompt
+    assert "noticeably thicker pen" in prompt.casefold()
+    assert "transcribe it as `**important text**`" in prompt
+    assert (
+        "If a word or phrase is visibly underlined, transcribe it as "
+        "`**important text**`"
+    ) in prompt
+    assert "crossed-out text uses the strikethrough rule" in prompt
+
+
+def test_builtin_summary_prompt_prioritizes_ocr_emphasis() -> None:
+    prompt = format_summary_prompt("**important decision** and **deadline**")
+
+    assert "`**text**` marks writing emphasized with a grey highlighter" in prompt
+    assert "or underline" in prompt
+    assert "do not discard them as routine noise" in prompt
+
+
+def test_format_ocr_prompt_custom_type_pdf_routes_to_pdf_context() -> None:
+    """An explicit `custom_type="pdf"` selects the pdf category (the transcript call site's routing)."""
+    page_metadata = PageMetadata(
+        file_name="document.pdf",
+        page_index=0,
+        page_id="pdf1",
+        notebook_create_time=None,
+    )
+
+    prompt = format_ocr_prompt(page_metadata, custom_type="pdf")
+
+    assert "Annotated PDF Transcription Context" in prompt
+    # The shared common legend is still included for the emphasis rules.
+    assert "Handwritten Emphasis" in prompt
+
+
+def test_format_ocr_prompt_pdf_filename_uses_generic_routing_without_custom_type() -> (
+    None
+):
+    """Without a custom type, a PDF filename falls back to the default OCR prompt."""
+    page_metadata = PageMetadata(
+        file_name="document.pdf",
+        page_index=0,
+        page_id="pdf1",
+        notebook_create_time=None,
+    )
+
+    prompt = format_ocr_prompt(page_metadata)
+
+    assert "Annotated PDF Transcription Context" not in prompt
+
+
+def test_format_summary_prompt_pdf_type_uses_pdf_guidance() -> None:
+    prompt = format_summary_prompt("Page content", custom_type="pdf")
+
+    assert "Annotated PDF Summary" in prompt
+    assert "summarizing the reader's annotations of a document" in prompt
+    assert "DO NOT produce a generic abstract" in prompt
+
+
 def test_format_title_ocr_prompt() -> None:
     with_name = format_title_ocr_prompt("Class/History/Journal.note")
     assert 'Notebook Filename: "Class/History/Journal.note"' in with_name

@@ -189,7 +189,7 @@ def _load_mark_notebook(mark_path: Path) -> Notebook:
         return Notebook(parse_metadata(stream, policy="loose"))
 
 
-def test_read_mark_metadata_rejects_wrong_file_type(tmp_path: Path) -> None:
+def test_load_mark_sidecar_rejects_wrong_file_type(tmp_path: Path) -> None:
     """A `.note` renamed to `.pdf.mark` is rejected instead of parsed as annotations."""
     note_path = Path("tests/testdata/nelinory/A5X_TestNote_2.11.26.note")
     wrong_type_path = tmp_path / "notareal.pdf.mark"
@@ -199,7 +199,7 @@ def test_read_mark_metadata_rejects_wrong_file_type(tmp_path: Path) -> None:
         load_mark_sidecar(wrong_type_path)
 
 
-def test_read_mark_metadata_accepts_genuine_mark_sidecar() -> None:
+def test_load_mark_sidecar_accepts_genuine_mark_sidecar() -> None:
     """The real `.pdf.mark` fixture parses and reports FILE_TYPE=MARK."""
     sidecar = load_mark_sidecar(MARK_PATH)
     assert sidecar.file_type == "MARK"

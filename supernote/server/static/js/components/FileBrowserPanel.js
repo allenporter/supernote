@@ -12,7 +12,7 @@ import { onLogout } from '../api/http.js';
 import { useModalEscape } from '../composables/useModalEscape.js';
 import { showToast } from '../composables/useToast.js';
 import { getErrorMessage, normalizeEpochMs } from '../utils/format.js';
-import { expandPdfMarkSourceIds, groupPdfMarkFiles } from '../utils/pdfMark.js';
+import { groupPdfMarkFiles } from '../utils/pdfMark.js';
 import FileCard from './FileCard.js';
 import MoveModal from './MoveModal.js';
 import NewDocumentModal, { resolveDefaultDirectoryPath } from './NewDocumentModal.js';
@@ -458,9 +458,7 @@ export default {
                     .filter((file) => !file.isPdfMarked)
                     .map((file) => String(file.id));
                 if (unpairedIds.length > 0) {
-                    await props.deleteItems(
-                        expandPdfMarkSourceIds(logicalFiles.value, unpairedIds),
-                    );
+                    await props.deleteItems(unpairedIds);
                 }
                 clearSelection();
                 showDeleteModal.value = false;
@@ -497,10 +495,7 @@ export default {
                     .filter((file) => !file.isPdfMarked)
                     .map((file) => String(file.id));
                 if (unpairedIds.length > 0) {
-                    await props.moveItems(
-                        expandPdfMarkSourceIds(logicalFiles.value, unpairedIds),
-                        targetDirId,
-                    );
+                    await props.moveItems(unpairedIds, targetDirId);
                 }
                 clearSelection();
                 showMoveModal.value = false;

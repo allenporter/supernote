@@ -4,6 +4,7 @@ import logging
 import time
 
 import pytest
+from sqlalchemy import select
 
 from supernote.models.base import ProcessingStatus, TaskEntityType, TaskType
 from supernote.server.components.processor.base import (
@@ -19,6 +20,7 @@ from supernote.server.components.processor.recovery import (
     find_missing_file_work_items,
     find_missing_summary_work_items,
     find_stalled_work_items,
+    processable_name_filter,
 )
 from supernote.server.db.models.file import UserFileDO
 from supernote.server.db.models.note_processing import NotePageContentDO, SystemTaskDO
@@ -26,6 +28,56 @@ from supernote.server.db.models.summary import SummaryDO
 from supernote.server.db.session import DatabaseSessionManager
 from supernote.server.services.file import FileService
 from tests.fixtures.processor import StubProcessorModule
+
+
+async def test_processable_name_filter_includes_only_paired_pdfs(
+    session_manager: DatabaseSessionManager,
+) -> None:
+    async with session_manager.session() as session:
+        session.add_all(
+            [
+                UserFileDO(
+                    id=290,
+                    user_id=1,
+                    directory_id=10,
+                    file_name="paired.pdf",
+                    is_active="Y",
+                    is_folder="N",
+                ),
+                UserFileDO(
+                    id=291,
+                    user_id=1,
+                    directory_id=10,
+                    file_name="paired.pdf.mark",
+                    is_active="Y",
+                    is_folder="N",
+                ),
+                UserFileDO(
+                    id=292,
+                    user_id=1,
+                    directory_id=11,
+                    file_name="unpaired.pdf",
+                    is_active="Y",
+                    is_folder="N",
+                ),
+            ]
+        )
+        await session.commit()
+
+        rows = (
+            (
+                await session.execute(
+                    select(UserFileDO.id).where(
+                        processable_name_filter(False, include_pdfs=True)
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+    assert 290 in rows
+    assert 292 not in rows
 
 
 async def test_find_incomplete_work_items_skips_completed_and_unknown_entity_types(
@@ -583,46 +635,211 @@ async def test_find_missing_summary_work_items_skips_failed_and_backfills_stale_
     assert items == [ProcessorWorkItem(TaskEntityType.SUMMARY, 1, 602)]
 
 
-async def test_filter_processable_file_items_drops_pdf_work_items(
+async def test_find_missing_file_work_items_gates_pdfs_and_module_kinds(
     session_manager: DatabaseSessionManager,
+    file_service: FileService,
 ) -> None:
-    """PDF FILE items are dropped; notes, images, non-FILE entities, and rows with no VFS entry pass through."""
+    """Verify PDF gating honors `enable_pdf_processing`, sidecar pairing, and `supports_pdfs`."""
+    now_ms = int(time.time() * 1000)
     async with session_manager.session() as session:
         session.add_all(
             [
                 UserFileDO(
-                    id=701,
-                    user_id=1,
-                    directory_id=0,
-                    file_name="paper.pdf",
-                    storage_key="k701",
-                    is_active="Y",
-                    is_folder="N",
-                ),
-                UserFileDO(
-                    id=702,
+                    id=311,
                     user_id=1,
                     directory_id=0,
                     file_name="notes.note",
-                    storage_key="k702",
+                    storage_key="k311",
+                    is_active="Y",
+                    is_folder="N",
+                ),
+                NotePageContentDO(
+                    file_id=311,
+                    page_index=0,
+                    page_id="p1",
+                    content_hash="h1",
+                ),
+                SystemTaskDO(
+                    user_id=1,
+                    entity_type=TaskEntityType.FILE.value,
+                    entity_id=311,
+                    task_type=TaskType.PAGE_HASHING,
+                    key="global",
+                    status=ProcessingStatus.COMPLETED,
+                    update_time=now_ms,
+                ),
+                UserFileDO(
+                    id=312,
+                    user_id=1,
+                    directory_id=0,
+                    file_name="paired.pdf",
+                    storage_key="k312",
                     is_active="Y",
                     is_folder="N",
                 ),
                 UserFileDO(
-                    id=703,
+                    id=314,
                     user_id=1,
                     directory_id=0,
-                    file_name="scan.png",
-                    storage_key="k703",
+                    file_name="solo.pdf",
+                    storage_key="k314",
                     is_active="Y",
                     is_folder="N",
                 ),
                 UserFileDO(
-                    id=704,
+                    id=313,
                     user_id=1,
                     directory_id=0,
-                    file_name="paper.pdf.mark",
-                    storage_key="k704",
+                    file_name="paired.pdf.mark",
+                    storage_key="k313",
+                    is_active="Y",
+                    is_folder="N",
+                ),
+                NotePageContentDO(
+                    file_id=312,
+                    page_index=0,
+                    page_id="pdf1",
+                    content_hash="h2",
+                ),
+                SystemTaskDO(
+                    user_id=1,
+                    entity_type=TaskEntityType.FILE.value,
+                    entity_id=312,
+                    task_type=TaskType.PAGE_HASHING,
+                    key="global",
+                    status=ProcessingStatus.COMPLETED,
+                    update_time=now_ms,
+                ),
+            ]
+        )
+        await session.commit()
+
+    ai_graph = TaskGraph.build(
+        [
+            StubProcessorModule(
+                TaskType.PNG_CONVERSION,
+                name="AiPageModule",
+                scope=TaskScope.PAGE,
+                supports_standalone_images=False,
+            ),
+            StubProcessorModule(
+                TaskType.OCR_EXTRACTION,
+                name="AiNoteOnlyModule",
+                scope=TaskScope.PAGE,
+                supports_pdfs=False,
+                supports_standalone_images=False,
+            ),
+        ]
+    )
+
+    # Toggle disabled: paired PDFs must not be discovered even though a page task is missing.
+    disabled_items = await find_missing_file_work_items(
+        session_manager,
+        file_service,
+        ai_graph,
+        enable_pdf_processing=False,
+        user_id=1,
+    )
+    assert ProcessorWorkItem(TaskEntityType.FILE, 1, 312) not in disabled_items
+    assert all(item.entity_id != 314 for item in disabled_items)
+
+    # Toggle enabled: paired PDFs with missing page tasks are discovered; unpaired
+    # PDFs are still excluded because background processing requires a sidecar.
+    enabled_items = await find_missing_file_work_items(
+        session_manager,
+        file_service,
+        ai_graph,
+        enable_pdf_processing=True,
+        user_id=1,
+    )
+    assert ProcessorWorkItem(TaskEntityType.FILE, 1, 312) in enabled_items
+    assert all(item.entity_id != 314 for item in enabled_items)
+
+    # `supports_pdfs=False` modules exclude the PDF even when the toggle is on.
+    note_only_graph = TaskGraph.build(
+        [
+            StubProcessorModule(
+                TaskType.OCR_EXTRACTION,
+                name="NoteOnlyModule",
+                scope=TaskScope.PAGE,
+                supports_pdfs=False,
+                supports_standalone_images=False,
+            )
+        ]
+    )
+    note_only_items = await find_missing_file_work_items(
+        session_manager,
+        file_service,
+        note_only_graph,
+        enable_pdf_processing=True,
+        user_id=1,
+    )
+    assert ProcessorWorkItem(TaskEntityType.FILE, 1, 312) not in note_only_items
+
+
+async def test_filter_processable_file_items_gates_pdfs_only(
+    session_manager: DatabaseSessionManager,
+) -> None:
+    """Verify recovery filtering keeps notes, images and paired PDFs but drops unpaired ones."""
+    async with session_manager.session() as session:
+        session.add_all(
+            [
+                UserFileDO(
+                    id=401,
+                    user_id=1,
+                    directory_id=0,
+                    file_name="note.note",
+                    is_active="Y",
+                    is_folder="N",
+                ),
+                UserFileDO(
+                    id=402,
+                    user_id=1,
+                    directory_id=0,
+                    file_name="diagram.png",
+                    is_active="Y",
+                    is_folder="N",
+                ),
+                # Paired PDF: sidecar present in the same directory.
+                UserFileDO(
+                    id=403,
+                    user_id=1,
+                    directory_id=0,
+                    file_name="paired.pdf",
+                    is_active="Y",
+                    is_folder="N",
+                ),
+                UserFileDO(
+                    id=404,
+                    user_id=1,
+                    directory_id=0,
+                    file_name="paired.pdf.mark",
+                    is_active="Y",
+                    is_folder="N",
+                ),
+                # Unpaired PDF: no sidecar.
+                UserFileDO(
+                    id=405,
+                    user_id=1,
+                    directory_id=0,
+                    file_name="lonely.pdf",
+                    is_active="Y",
+                    is_folder="N",
+                ),
+                # Sidecar in a *different* directory does not pair with 406.
+                UserFileDO(
+                    id=406,
+                    user_id=1,
+                    directory_id=7,
+                    file_name="moved.pdf",
+                    is_active="Y",
+                    is_folder="N",
+                ),
+                UserFileDO(
+                    id=407,
+                    user_id=1,
+                    directory_id=0,
+                    file_name="moved.pdf.mark",
                     is_active="Y",
                     is_folder="N",
                 ),
@@ -631,41 +848,56 @@ async def test_filter_processable_file_items_drops_pdf_work_items(
         await session.commit()
 
     items = [
-        ProcessorWorkItem(TaskEntityType.FILE, 1, 701),  # plain PDF -> dropped
-        ProcessorWorkItem(TaskEntityType.FILE, 1, 702),  # note -> kept
-        ProcessorWorkItem(TaskEntityType.FILE, 1, 703),  # image -> kept
-        ProcessorWorkItem(
-            TaskEntityType.FILE, 1, 704
-        ),  # sidecar -> kept (not is_pdf_filename)
-        ProcessorWorkItem(TaskEntityType.FILE, 1, 799),  # no VFS row -> kept
-        ProcessorWorkItem(TaskEntityType.SUMMARY, 1, 800),  # non-FILE -> kept
+        ProcessorWorkItem(TaskEntityType.FILE, 1, fid)
+        for fid in (401, 402, 403, 405, 406)
     ]
+    # 999 has no VFS row and must pass through for the DAG to handle.
+    items.append(ProcessorWorkItem(TaskEntityType.FILE, 1, 999))
+    items.append(ProcessorWorkItem(TaskEntityType.SUMMARY, 1, 1))
 
-    kept = await filter_processable_file_items(session_manager, items)
+    kept = await filter_processable_file_items(
+        session_manager, items, enable_pdf_processing=True
+    )
+    assert {item.entity_id for item in kept} == {401, 402, 403, 999, 1}
 
-    assert kept == [item for item in items if item.entity_id != 701]
 
-
-async def test_filter_processable_file_items_keeps_deleted_pdf_rows_out(
+async def test_filter_processable_file_items_drops_all_pdfs_when_disabled(
     session_manager: DatabaseSessionManager,
 ) -> None:
-    """Inactive/deleted PDF rows are not re-gated; only active PDF nodes are dropped."""
+    """Verify `enable_pdf_processing=False` drops paired PDFs too, keeping non-PDF work."""
     async with session_manager.session() as session:
-        session.add(
-            UserFileDO(
-                id=710,
-                user_id=1,
-                directory_id=0,
-                file_name="old.pdf",
-                storage_key="k710",
-                is_active="N",
-                is_folder="N",
-            )
+        session.add_all(
+            [
+                UserFileDO(
+                    id=411,
+                    user_id=1,
+                    directory_id=0,
+                    file_name="note.note",
+                    is_active="Y",
+                    is_folder="N",
+                ),
+                UserFileDO(
+                    id=412,
+                    user_id=1,
+                    directory_id=0,
+                    file_name="paired.pdf",
+                    is_active="Y",
+                    is_folder="N",
+                ),
+                UserFileDO(
+                    id=413,
+                    user_id=1,
+                    directory_id=0,
+                    file_name="paired.pdf.mark",
+                    is_active="Y",
+                    is_folder="N",
+                ),
+            ]
         )
         await session.commit()
 
-    items = [ProcessorWorkItem(TaskEntityType.FILE, 1, 710)]
-
-    kept = await filter_processable_file_items(session_manager, items)
-
-    assert kept == items
+    items = [ProcessorWorkItem(TaskEntityType.FILE, 1, fid) for fid in (411, 412)]
+    kept = await filter_processable_file_items(
+        session_manager, items, enable_pdf_processing=False
+    )
+    assert {item.entity_id for item in kept} == {411}

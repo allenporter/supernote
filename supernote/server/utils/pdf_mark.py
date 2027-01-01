@@ -42,7 +42,7 @@ def is_pdf_filename(file_name: str) -> bool:
     return file_name.lower().endswith(".pdf")
 
 
-def is_annotated_pdf_filename(file_name: str) -> bool:
+def is_pdf_or_mark_filename(file_name: str) -> bool:
     """Return whether ``file_name`` names a PDF document (including `.pdf.mark` sidecars)."""
     return file_name.lower().endswith((".pdf", ".pdf.mark"))
 

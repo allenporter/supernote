@@ -1301,3 +1301,39 @@ async def test_ocr_module_explicit_reprocess_still_runs_full_page_ocr_with_title
         )
     assert p0.text_content == "Fresh page text"
     assert title_row is not None and title_row.text_content == "Fresh heading"
+
+
+async def test_ocr_prompt_routes_pdf_filenames_to_pdf_context(
+    file_service: FileService,
+    fake_ocr_model: FakeOcrModel,
+    session_manager: DatabaseSessionManager,
+    blob_storage: BlobStorage,
+) -> None:
+    """A `.pdf` file's OCR prompt routes through the built-in `pdf` prompt category."""
+    ocr_module = OcrModule(file_service=file_service, ocr_model=fake_ocr_model)
+    user_id = 100
+    file_id = 1099
+    await blob_storage.put(CACHE_BUCKET, get_page_png_path(file_id, "p0"), b"png")
+    async with session_manager.session() as session:
+        session.add(
+            UserFileDO(
+                id=file_id,
+                user_id=user_id,
+                storage_key=f"k{file_id}",
+                file_name="Paper.pdf",
+                directory_id=0,
+            )
+        )
+        session.add(
+            NotePageContentDO(
+                file_id=file_id, page_index=0, page_id="p0", content_hash="h"
+            )
+        )
+        await session.commit()
+
+    assert await ocr_module.run(
+        file_id, session_manager, page_index=0, page_id="p0", user_id=user_id
+    )
+
+    [(_, prompt)] = fake_ocr_model.calls
+    assert "Annotated PDF Transcription Context" in prompt

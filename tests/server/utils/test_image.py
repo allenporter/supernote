@@ -133,7 +133,8 @@ def test_normalize_image_to_png_rejects_invalid_or_truncated_bytes(
         ("shot.png", True),
         ("photo.jpeg", True),
         ("readme.txt", False),
-        ("doc.pdf", False),
+        ("doc.pdf", True),
+        ("doc.pdf.mark", True),
     ],
 )
 def test_is_processable_filename(file_name: str, expected: bool) -> None:
