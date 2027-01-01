@@ -15,7 +15,9 @@ from typing import Any
 
 import aiohttp_remotes
 from aiohttp import web
+from aiohttp.http_exceptions import HttpProcessingError
 from aiohttp.typedefs import Middleware
+from aiohttp.web_protocol import RequestPayloadError
 from aiohttp.web_urldispatcher import SystemRoute
 
 from supernote.models.base import ErrorCode, create_error_response
@@ -82,22 +84,19 @@ async def _apply_security_headers(
         response.headers.setdefault(name, value)
 
 
-async def _drain_request_body(
-    request: web.Request,
-    *,
-    bytes_read: int = 0,
-) -> bool:
+async def _drain_request_body(request: web.Request) -> bool:
     """Discard unread request body bytes up to bounded byte and time limits.
 
     Returns True when the stream reaches EOF cleanly, or False when draining
-    is skipped or aborted because the body exceeds the ceiling or times out.
+    is skipped or aborted because the body exceeds the ceiling, times out,
+    or fails with a transport/framing error.
     """
     if request.content.at_eof():
         return True
     max_drain_bytes = constants.MAX_UPLOAD_DRAIN_BYTES
     if (
         request.content_length is not None
-        and request.content_length - bytes_read > max_drain_bytes
+        and request.content_length - request.content.total_bytes > max_drain_bytes
     ):
         return False
 
@@ -111,7 +110,13 @@ async def _drain_request_body(
                 drained += len(chunk)
                 if drained > max_drain_bytes:
                     return False
-    except (TimeoutError, ConnectionError, OSError):
+    except (
+        TimeoutError,
+        ConnectionError,
+        OSError,
+        HttpProcessingError,
+        RequestPayloadError,
+    ):
         return False
     return True
 
@@ -119,8 +124,6 @@ async def _drain_request_body(
 async def _respond_payload_too_large(
     request: web.Request,
     message: str,
-    *,
-    bytes_read: int = 0,
 ) -> web.Response:
     """Drain bounded unread bytes and return a JSON HTTP 413 error response.
 
@@ -128,7 +131,7 @@ async def _respond_payload_too_large(
     flushes the JSON response, and closes the protocol immediately so aiohttp
     does not linger-drain an abusive body.
     """
-    drained_cleanly = await _drain_request_body(request, bytes_read=bytes_read)
+    drained_cleanly = await _drain_request_body(request)
     response = web.json_response(
         create_error_response(message, ErrorCode.PAYLOAD_TOO_LARGE).to_dict(),
         status=HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
@@ -155,9 +158,7 @@ async def error_handling_middleware(
     try:
         return await handler(request)
     except PayloadTooLarge as err:
-        return await _respond_payload_too_large(
-            request, err.message, bytes_read=err.bytes_read
-        )
+        return await _respond_payload_too_large(request, err.message)
     except web.HTTPRequestEntityTooLarge as err:
         return await _respond_payload_too_large(
             request, err.text or "Payload too large"

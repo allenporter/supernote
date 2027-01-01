@@ -191,10 +191,8 @@ async def test_sign_multi_use_skips_nonce_storage_and_allows_reuse(
     assert payload2["path"] == "/api/oss/download?path=12"
 
 
-async def test_sign_with_extra_claims_and_rejects_reserved_claims(
-    signer: UrlSigner,
-) -> None:
-    """Verify extra_claims are signed into the payload while reserved claims are rejected."""
+async def test_sign_embeds_extra_claims(signer: UrlSigner) -> None:
+    """Verify extra_claims are embedded in the signed JWT payload and returned by verify()."""
     signed_url = await signer.sign(
         "/api/oss/upload?path=abc",
         user="u@example.com",
@@ -203,8 +201,16 @@ async def test_sign_with_extra_claims_and_rejects_reserved_claims(
     payload = await signer.verify(signed_url)
     assert payload["max_bytes"] == 1024
 
-    for reserved in ("path", "exp", "nonce", "iat", "timestamp", "single_use", "user"):
-        with pytest.raises(ValueError, match="Reserved JWT claim"):
-            await signer.sign(
-                "/api/oss/upload?path=abc", extra_claims={reserved: "override"}
-            )
+
+@pytest.mark.parametrize(
+    "reserved_claim",
+    ("path", "exp", "nonce", "iat", "timestamp", "single_use", "user"),
+)
+async def test_sign_rejects_reserved_extra_claims(
+    signer: UrlSigner, reserved_claim: str
+) -> None:
+    """Verify extra_claims cannot override reserved JWT claims."""
+    with pytest.raises(ValueError, match="Reserved JWT claim"):
+        await signer.sign(
+            "/api/oss/upload?path=abc", extra_claims={reserved_claim: "override"}
+        )

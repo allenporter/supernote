@@ -217,8 +217,5 @@ class PayloadTooLarge(SupernoteError):
         self,
         message: str,
         error_code: str | ErrorCode = ErrorCode.PAYLOAD_TOO_LARGE,
-        *,
-        bytes_read: int = 0,
     ):
         super().__init__(message, error_code, status_code=413)
-        self.bytes_read = bytes_read

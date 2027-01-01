@@ -55,7 +55,7 @@ def _resolve_upload_limit(payload: Mapping[str, Any]) -> int:
     if (
         isinstance(signed_limit, int)
         and not isinstance(signed_limit, bool)
-        and signed_limit > 0
+        and signed_limit >= 0
     ):
         return min(constants.MAX_UPLOAD_SIZE, signed_limit)
     return constants.MAX_UPLOAD_SIZE
@@ -63,13 +63,9 @@ def _resolve_upload_limit(payload: Mapping[str, Any]) -> int:
 
 def _check_upload_content_length(request: web.Request, max_bytes: int) -> None:
     """Reject uploads whose declared Content-Length clearly exceeds allowed bounds."""
-    content_length = request.content_length
-    if content_length is None:
+    if (content_length := request.content_length) is None:
         return
-    max_request_bytes = min(
-        constants.MAX_UPLOAD_SIZE, max_bytes + _MULTIPART_OVERHEAD_BYTES
-    )
-    if content_length > max_request_bytes:
+    if content_length > max_bytes + _MULTIPART_OVERHEAD_BYTES:
         raise PayloadTooLarge(
             f"Upload exceeds maximum allowed size of {max_bytes} bytes."
         )
@@ -93,8 +89,7 @@ async def _stream_upload_field(
         total_bytes += len(chunk)
         if total_bytes > limit:
             raise PayloadTooLarge(
-                f"Upload exceeds maximum allowed size of {limit} bytes.",
-                bytes_read=total_bytes,
+                f"Upload exceeds maximum allowed size of {limit} bytes."
             )
         yield chunk
 
@@ -188,11 +183,21 @@ async def handle_oss_upload_part(request: web.Request) -> web.Response:
         return web.json_response(
             create_error_response("Missing path", "E400").to_dict(), status=400
         )
+    if (
+        params.part_number < 1
+        or params.total_chunks < 1
+        or params.part_number > params.total_chunks
+        or params.total_chunks > constants.MAX_UPLOAD_PARTS
+    ):
+        return web.json_response(
+            create_error_response(
+                "Invalid partNumber or totalChunks", "E400"
+            ).to_dict(),
+            status=400,
+        )
 
     # Determine if this is the last chunk to consume the nonce
-    should_consume = False
-    if params.total_chunks and params.part_number == params.total_chunks:
-        should_consume = True
+    should_consume = params.part_number == params.total_chunks
 
     payload = await url_signer.verify(request.path_qs, consume=should_consume)
 
@@ -212,18 +217,42 @@ async def handle_oss_upload_part(request: web.Request) -> web.Response:
         )
 
     max_bytes = _resolve_upload_limit(payload)
-    _check_upload_content_length(request, max_bytes)
+    chunk_sizes = await blob_storage.list_chunk_sizes(USER_DATA_BUCKET, params.path)
+    other_chunks_bytes = sum(
+        size for part_no, size in chunk_sizes.items() if part_no != params.part_number
+    )
+    part_max_bytes = max(0, max_bytes - other_chunks_bytes)
+    source_keys = (
+        [get_file_chunk_path(params.path, i) for i in range(1, params.total_chunks + 1)]
+        if should_consume
+        else []
+    )
+    try:
+        _check_upload_content_length(request, part_max_bytes)
+    except PayloadTooLarge:
+        if source_keys:
+            await asyncio.gather(
+                *[blob_storage.delete(USER_DATA_BUCKET, key) for key in source_keys]
+            )
+        raise
 
     reader = await request.multipart()
     field = await reader.next()
     if isinstance(field, BodyPartReader) and field.name == "file":
         chunk_key = get_file_chunk_path(params.path, params.part_number)
 
-        metadata = await blob_storage.put(
-            USER_DATA_BUCKET,
-            chunk_key,
-            _stream_upload_field(field, max_bytes=max_bytes),
-        )
+        try:
+            metadata = await blob_storage.put(
+                USER_DATA_BUCKET,
+                chunk_key,
+                _stream_upload_field(field, max_bytes=part_max_bytes),
+            )
+        except PayloadTooLarge:
+            if source_keys:
+                await asyncio.gather(
+                    *[blob_storage.delete(USER_DATA_BUCKET, key) for key in source_keys]
+                )
+            raise
         chunk_md5 = metadata.content_md5
         total_bytes = metadata.size
         record_oss_transfer_bytes(
@@ -237,48 +266,35 @@ async def handle_oss_upload_part(request: web.Request) -> web.Response:
         )
 
         # Implicit Merge Logic (for Device Compatibility)
-        if params.total_chunks:
-            if params.part_number == params.total_chunks:
-                logger.info(
-                    f"Implicitly merging {params.total_chunks} chunks for {params.path}"
-                )
-                source_keys = [
-                    get_file_chunk_path(params.path, i)
-                    for i in range(1, params.total_chunks + 1)
-                ]
+        if should_consume:
+            logger.info(
+                f"Implicitly merging {params.total_chunks} chunks for {params.path}"
+            )
 
-                async def combined_stream() -> AsyncGenerator[bytes]:
-                    merged_bytes = 0
-                    for source_key in source_keys:
-                        async for chunk in blob_storage.get(
-                            USER_DATA_BUCKET, source_key
-                        ):
-                            merged_bytes += len(chunk)
-                            if merged_bytes > max_bytes:
-                                raise PayloadTooLarge(
-                                    f"Upload exceeds maximum allowed size of {max_bytes} bytes.",
-                                    bytes_read=total_bytes,
-                                )
-                            yield chunk
+            async def combined_stream() -> AsyncGenerator[bytes]:
+                merged_bytes = 0
+                for source_key in source_keys:
+                    async for chunk in blob_storage.get(USER_DATA_BUCKET, source_key):
+                        merged_bytes += len(chunk)
+                        if merged_bytes > max_bytes:
+                            raise PayloadTooLarge(
+                                f"Upload exceeds maximum allowed size of {max_bytes} bytes."
+                            )
+                        yield chunk
 
-                try:
-                    await blob_storage.put(
-                        USER_DATA_BUCKET, params.path, combined_stream()
-                    )
-                except PayloadTooLarge:
-                    await asyncio.gather(
-                        *[
-                            blob_storage.delete(USER_DATA_BUCKET, key)
-                            for key in source_keys
-                        ]
-                    )
-                    raise
-                logger.info(f"Successfully merged chunks for {params.path}")
-
-                # Cleanup chunks
+            try:
+                await blob_storage.put(USER_DATA_BUCKET, params.path, combined_stream())
+            except PayloadTooLarge:
                 await asyncio.gather(
                     *[blob_storage.delete(USER_DATA_BUCKET, key) for key in source_keys]
                 )
+                raise
+            logger.info(f"Successfully merged chunks for {params.path}")
+
+            # Cleanup chunks
+            await asyncio.gather(
+                *[blob_storage.delete(USER_DATA_BUCKET, key) for key in source_keys]
+            )
 
         # Return FileChunkVO with chunk MD5
         resp_vo = FileChunkVO(

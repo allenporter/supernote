@@ -177,23 +177,31 @@ class FileUploadCoordinator:
 
     def _check_apply_quota_and_disk(
         self, configured_limit: int, current_used: int, old_size: int, size: int
-    ) -> None:
-        """Validate prospective upload size against configured quota and free disk space."""
-        if is_over_quota(configured_limit, current_used, size - old_size):
+    ) -> int | None:
+        """Validate prospective upload size and return effective byte headroom, or None if uncapped."""
+        if size > 0 and is_over_quota(configured_limit, current_used, size - old_size):
             raise QuotaExceeded("Storage quota exceeded", ErrorCode.QUOTA_EXCEEDED)
 
         available_disk = self._blob_storage.get_available_bytes()
-        if available_disk is not None and size > available_disk:
+        if size > 0 and available_disk is not None and size > available_disk:
             raise QuotaExceeded(
                 "Insufficient storage space available", ErrorCode.QUOTA_EXCEEDED
             )
 
+        headroom: int | None = None
+        if configured_limit > 0:
+            headroom = max(old_size, configured_limit - current_used + old_size)
+        if available_disk is not None:
+            disk_headroom = max(0, available_disk)
+            headroom = (
+                disk_headroom if headroom is None else min(headroom, disk_headroom)
+            )
+        return headroom
+
     async def check_upload_apply_device(
         self, user: str, path_str: str, filename: str, size: int
-    ) -> None:
+    ) -> int | None:
         """Pre-flight quota and disk headroom check before issuing device upload URLs."""
-        if size <= 0:
-            return
         user_id, configured_limit = await self.resolve_user_quota(user)
         parent_path = extract_apply_parent_path(path_str, filename)
 
@@ -215,14 +223,14 @@ class FileUploadCoordinator:
             current_used = await vfs.get_total_usage(user_id)
             old_size = existing.size if existing else 0
 
-        self._check_apply_quota_and_disk(configured_limit, current_used, old_size, size)
+        return self._check_apply_quota_and_disk(
+            configured_limit, current_used, old_size, size
+        )
 
     async def check_upload_apply_web(
         self, user: str, directory_id: int, file_name: str, size: int
-    ) -> None:
+    ) -> int | None:
         """Pre-flight quota and disk headroom check before issuing Web upload URLs."""
-        if size <= 0:
-            return
         user_id, configured_limit = await self.resolve_user_quota(user)
 
         async with self._session_manager.session() as session:
@@ -231,7 +239,9 @@ class FileUploadCoordinator:
             current_used = await vfs.get_total_usage(user_id)
             old_size = existing.size if existing else 0
 
-        self._check_apply_quota_and_disk(configured_limit, current_used, old_size, size)
+        return self._check_apply_quota_and_disk(
+            configured_limit, current_used, old_size, size
+        )
 
     async def _verify_staged_blob(self, inner_name: str, expected_md5: str) -> int:
         """Verify that a staged blob exists and matches `expected_md5`, returning its byte size."""

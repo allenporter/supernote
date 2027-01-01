@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+from collections.abc import AsyncIterator
+from http import HTTPStatus
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from aiohttp import web
+from aiohttp.http_exceptions import TransferEncodingError
 from aiohttp.test_utils import TestClient, TestServer
 from aiohttp_asgi import ASGIResource
 from starlette.applications import Starlette
@@ -15,6 +20,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from supernote.models.base import ErrorCode
+from supernote.server import constants
 from supernote.server.components.http import (
     HTTP_REGISTRAR_KEY,
     HttpRegistrar,
@@ -180,6 +186,72 @@ async def test_error_handling_middleware_translates_exceptions(
 
         resp = await client.get("/does-not-exist")
         assert resp.status == 404
+
+
+async def test_error_handling_middleware_converts_http_413_to_json() -> None:
+    """HTTPRequestEntityTooLarge drains bounded bodies and returns JSON 413."""
+    app = web.Application(middlewares=[error_handling_middleware])
+
+    async def handle_too_large(_request: web.Request) -> web.Response:
+        raise web.HTTPRequestEntityTooLarge(max_size=100)
+
+    app.router.add_post("/too-large", handle_too_large)
+
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.post("/too-large", data=b"x" * 200)
+        assert resp.status == HTTPStatus.REQUEST_ENTITY_TOO_LARGE
+        assert resp.headers.get("Connection") != "close"
+        assert await resp.json() == {
+            "success": False,
+            "errorCode": ErrorCode.PAYLOAD_TOO_LARGE.value,
+            "errorMsg": "Maximum request body size 100 exceeded.",
+        }
+
+
+async def test_error_handling_middleware_closes_on_drain_timeout() -> None:
+    """Stalled oversized bodies abort draining after UPLOAD_DRAIN_TIMEOUT_SECONDS and close."""
+    app = web.Application(middlewares=[error_handling_middleware])
+
+    async def handle_too_large(_request: web.Request) -> web.Response:
+        raise web.HTTPRequestEntityTooLarge(max_size=100)
+
+    app.router.add_post("/too-large", handle_too_large)
+
+    async def stalled_stream() -> AsyncIterator[bytes]:
+        yield b"x" * 64
+        await asyncio.sleep(5.0)
+
+    async with TestClient(TestServer(app)) as client:
+        with patch.object(constants, "UPLOAD_DRAIN_TIMEOUT_SECONDS", 0.05):
+            resp = await client.post("/too-large", data=stalled_stream())
+            assert resp.status == HTTPStatus.REQUEST_ENTITY_TOO_LARGE
+            assert resp.headers.get("Connection") == "close"
+            assert await resp.json() == {
+                "success": False,
+                "errorCode": ErrorCode.PAYLOAD_TOO_LARGE.value,
+                "errorMsg": "Maximum request body size 100 exceeded.",
+            }
+
+
+async def test_error_handling_middleware_closes_on_malformed_chunked_drain() -> None:
+    """Malformed chunked framing during a 413 drain closes cleanly instead of raising 500."""
+    app = web.Application(middlewares=[error_handling_middleware])
+
+    async def handle_too_large(request: web.Request) -> web.Response:
+        request.content.set_exception(TransferEncodingError("bad chunk size"))
+        raise web.HTTPRequestEntityTooLarge(max_size=100)
+
+    app.router.add_post("/too-large", handle_too_large)
+
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.post("/too-large", data=b"x" * 64)
+        assert resp.status == HTTPStatus.REQUEST_ENTITY_TOO_LARGE
+        assert resp.headers.get("Connection") == "close"
+        assert await resp.json() == {
+            "success": False,
+            "errorCode": ErrorCode.PAYLOAD_TOO_LARGE.value,
+            "errorMsg": "Maximum request body size 100 exceeded.",
+        }
 
 
 async def test_jwt_auth_middleware_populates_request_user_context() -> None:
