@@ -4,13 +4,15 @@ These tests override the global sessionmanager for tests (if used by import
 side-effects in other tests). Best practice is to test a fresh instance here.
 """
 
+import asyncio
 from collections.abc import AsyncGenerator
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
 from prometheus_client import REGISTRY
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from supernote.server.db.session import DatabaseSessionManager
@@ -151,3 +153,216 @@ async def test_session_rollback_failure_still_propagates_original_error(
     assert (
         REGISTRY.get_sample_value("supernote_db_session_errors_total") or 0.0
     ) == errors_before
+
+
+async def test_write_session_issues_begin_immediate_on_sqlite(
+    seeded_manager: DatabaseSessionManager,
+) -> None:
+    """write_session() emits BEGIN IMMEDIATE before user queries on SQLite."""
+    statements: list[str] = []
+    assert seeded_manager._engine is not None
+
+    @event.listens_for(seeded_manager._engine.sync_engine, "before_cursor_execute")
+    def _record_sql(
+        _conn: Any,
+        _cursor: Any,
+        statement: str,
+        _parameters: Any,
+        _context: Any,
+        _executemany: bool,
+    ) -> None:
+        statements.append(statement)
+
+    async with seeded_manager.write_session() as session:
+        await session.execute(text("INSERT INTO items (name) VALUES ('immediate_row')"))
+        await session.commit()
+
+    assert statements[0] == "BEGIN IMMEDIATE"
+    assert await _fetch_items(seeded_manager) == ["baseline", "immediate_row"]
+
+
+@pytest.fixture
+async def wal_counter_manager(
+    tmp_path: Path,
+) -> AsyncGenerator[DatabaseSessionManager]:
+    """Provide a file-backed WAL DatabaseSessionManager with a counter row initialized to 0."""
+    db_path = tmp_path / "wal_counter.db"
+    manager = DatabaseSessionManager(f"sqlite+aiosqlite:///{db_path}")
+    try:
+        async with manager.session() as session:
+            assert (
+                await session.execute(text("PRAGMA journal_mode"))
+            ).scalar() == "wal"
+            await session.execute(
+                text("CREATE TABLE counter (id INTEGER PRIMARY KEY, val INTEGER)")
+            )
+            await session.execute(text("INSERT INTO counter (id, val) VALUES (1, 0)"))
+            await session.commit()
+        yield manager
+    finally:
+        await manager.close()
+
+
+async def test_write_session_serializes_concurrent_read_then_write_under_wal(
+    wal_counter_manager: DatabaseSessionManager,
+) -> None:
+    """Concurrent read-then-write write_session() calls serialize cleanly under WAL."""
+
+    async def increment_with_delay() -> int:
+        async with wal_counter_manager.write_session() as session:
+            current = (
+                await session.execute(text("SELECT val FROM counter WHERE id = 1"))
+            ).scalar_one()
+            await asyncio.sleep(0.08)
+            await session.execute(
+                text("UPDATE counter SET val = :next_val WHERE id = 1"),
+                {"next_val": current + 1},
+            )
+            await session.commit()
+            return int(current)
+
+    observed = await asyncio.gather(increment_with_delay(), increment_with_delay())
+
+    async with wal_counter_manager.session() as session:
+        final_val = (
+            await session.execute(text("SELECT val FROM counter WHERE id = 1"))
+        ).scalar_one()
+
+    assert sorted(observed) == [0, 1]
+    assert final_val == 2
+
+
+async def test_write_session_concurrent_savepoint_read_then_write_avoids_sqlite_busy(
+    wal_counter_manager: DatabaseSessionManager,
+) -> None:
+    """Nested savepoint read-then-write transactions serialize under write_session() without SQLITE_BUSY."""
+
+    async def savepoint_increment() -> int:
+        async with wal_counter_manager.write_session() as session:
+            async with session.begin_nested():
+                current = (
+                    await session.execute(text("SELECT val FROM counter WHERE id = 1"))
+                ).scalar_one()
+                await asyncio.sleep(0.05)
+                await session.execute(
+                    text("UPDATE counter SET val = :next_val WHERE id = 1"),
+                    {"next_val": current + 1},
+                )
+            await session.commit()
+            return int(current)
+
+    observed = await asyncio.gather(savepoint_increment(), savepoint_increment())
+
+    async with wal_counter_manager.session() as session:
+        final_val = (
+            await session.execute(text("SELECT val FROM counter WHERE id = 1"))
+        ).scalar_one()
+
+    assert sorted(observed) == [0, 1]
+    assert final_val == 2
+
+
+async def test_write_session_commit_and_rollback_leave_no_dangling_locks(
+    seeded_manager: DatabaseSessionManager,
+) -> None:
+    """Subsequent queries after commit or rollback inside write_session() work cleanly without dangling locks."""
+    async with seeded_manager.write_session() as session:
+        await session.execute(text("INSERT INTO items (name) VALUES ('first')"))
+        await session.commit()
+        count = (await session.execute(text("SELECT COUNT(*) FROM items"))).scalar_one()
+        assert count == 2
+        await session.execute(text("INSERT INTO items (name) VALUES ('second')"))
+        await session.commit()
+
+    async with seeded_manager.write_session() as session:
+        await session.execute(text("INSERT INTO items (name) VALUES ('rolled_back')"))
+        await session.rollback()
+        count = (await session.execute(text("SELECT COUNT(*) FROM items"))).scalar_one()
+        assert count == 3
+
+    async with seeded_manager.write_session() as session:
+        await session.execute(text("INSERT INTO items (name) VALUES ('after_unlock')"))
+        await session.commit()
+
+    assert await _fetch_items(seeded_manager) == [
+        "after_unlock",
+        "baseline",
+        "first",
+        "second",
+    ]
+
+
+async def test_write_session_skips_begin_immediate_for_non_sqlite(
+    seeded_manager: DatabaseSessionManager,
+) -> None:
+    """Non-SQLite engines skip BEGIN IMMEDIATE and behave identically to session()."""
+    statements: list[str] = []
+    assert seeded_manager._engine is not None
+    seeded_manager._is_sqlite = False
+
+    @event.listens_for(seeded_manager._engine.sync_engine, "before_cursor_execute")
+    def _record_sql(
+        _conn: Any,
+        _cursor: Any,
+        statement: str,
+        _parameters: Any,
+        _context: Any,
+        _executemany: bool,
+    ) -> None:
+        statements.append(statement)
+
+    async with seeded_manager.write_session() as session:
+        await session.execute(text("INSERT INTO items (name) VALUES ('non_sqlite')"))
+        await session.commit()
+
+    assert "BEGIN IMMEDIATE" not in statements
+    assert await _fetch_items(seeded_manager) == ["baseline", "non_sqlite"]
+
+
+async def test_write_session_sqlalchemy_error_rolls_back_and_increments_metric(
+    seeded_manager: DatabaseSessionManager,
+) -> None:
+    """SQLAlchemyError in write_session() rolls back, wraps in DatabaseError, and increments metric."""
+    errors_before = (
+        REGISTRY.get_sample_value("supernote_db_session_errors_total") or 0.0
+    )
+
+    with pytest.raises(DatabaseError):
+        async with seeded_manager.write_session() as session:
+            await session.execute(text("INSERT INTO items (name) VALUES ('sa_err')"))
+            await session.execute(text("SELECT * FROM missing_table"))
+
+    assert await _fetch_items(seeded_manager) == ["baseline"]
+    assert (
+        REGISTRY.get_sample_value("supernote_db_session_errors_total")
+        == errors_before + 1.0
+    )
+
+
+async def test_write_session_non_db_error_rolls_back_without_incrementing_metric(
+    seeded_manager: DatabaseSessionManager,
+) -> None:
+    """Non-DB errors in write_session() roll back without incrementing DB_SESSION_ERRORS_TOTAL."""
+    errors_before = (
+        REGISTRY.get_sample_value("supernote_db_session_errors_total") or 0.0
+    )
+
+    with pytest.raises(FileNotFound, match="abort write"):
+        async with seeded_manager.write_session() as session:
+            await session.execute(text("INSERT INTO items (name) VALUES ('aborted')"))
+            raise FileNotFound("abort write")
+
+    assert await _fetch_items(seeded_manager) == ["baseline"]
+    assert (
+        REGISTRY.get_sample_value("supernote_db_session_errors_total") or 0.0
+    ) == errors_before
+
+
+async def test_write_session_closed_manager_raises_database_error() -> None:
+    """Calling write_session() on a closed manager raises DatabaseError."""
+    manager = DatabaseSessionManager("sqlite+aiosqlite:///:memory:")
+    await manager.close()
+
+    with pytest.raises(DatabaseError, match="DatabaseSessionManager has been closed"):
+        async with manager.write_session():
+            pass
