@@ -9,6 +9,7 @@ import DigestCard from '../../supernote/server/static/js/components/digests/Dige
 import FileBrowserPanel, {
     compareItems,
 } from '../../supernote/server/static/js/components/FileBrowserPanel.js';
+import FileCard from '../../supernote/server/static/js/components/FileCard.js';
 import NewDocumentModal, {
     resolveDefaultDirectoryPath,
     titleFromFilename,
@@ -1570,6 +1571,108 @@ test('AiProvidersConfigSection: lists configured providers, adds/edits/removes G
             roScope.unmount();
         }
     } finally {
+        await logout({ reload: false });
+        globalThis.fetch = origFetch;
+    }
+});
+
+test('FileCard.js: loads cover thumbnails for PDF files when conversion is running', async () => {
+    const origFetch = globalThis.fetch;
+    /** @type {string[]} */
+    const requestedUrls = [];
+
+    try {
+        setToken('pdf-cover-tok');
+        globalThis.fetch = async (url) => {
+            const urlStr = String(url);
+            requestedUrls.push(urlStr);
+            if (urlStr === '/api/extended/system/features') {
+                return new Response(
+                    JSON.stringify({
+                        success: true,
+                        runningComponents: ['config', 'http', 'web_ui', 'conversion'],
+                    }),
+                );
+            }
+            if (urlStr === '/api/extended/file/note/cover') {
+                return new Response(
+                    JSON.stringify({
+                        success: true,
+                        url: 'http://localhost:8080/api/oss/png/77/0?sig=abc',
+                    }),
+                );
+            }
+            return new Response('Not Found', { status: 404 });
+        };
+
+        await loadServerFeatures();
+        const card = await mountComposable(() =>
+            FileCard.setup({
+                file: {
+                    id: '77',
+                    name: 'Design_Spec.pdf',
+                    isDirectory: false,
+                    size: 102400,
+                    updatedAt: 1700000000000,
+                },
+                isSelected: false,
+                processingStatus: null,
+                layout: 'grid',
+                selectionMode: false,
+            }),
+        );
+        try {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            assert.equal(card.result.iconType.value, 'pdf');
+            assert.equal(
+                card.result.coverUrl.value,
+                'http://localhost:8080/api/oss/png/77/0?sig=abc',
+            );
+            assert.ok(requestedUrls.includes('/api/extended/file/note/cover'));
+        } finally {
+            card.unmount();
+        }
+
+        // When conversion is disabled, PDF cards skip cover fetches
+        requestedUrls.length = 0;
+        globalThis.fetch = async (url) => {
+            const urlStr = String(url);
+            requestedUrls.push(urlStr);
+            if (urlStr === '/api/extended/system/features') {
+                return new Response(
+                    JSON.stringify({
+                        success: true,
+                        runningComponents: ['config', 'http', 'web_ui'],
+                    }),
+                );
+            }
+            return new Response('Not Found', { status: 404 });
+        };
+        await loadServerFeatures();
+        const disabledCard = await mountComposable(() =>
+            FileCard.setup({
+                file: {
+                    id: '78',
+                    name: 'Manual.pdf',
+                    isDirectory: false,
+                    size: 51200,
+                    updatedAt: 1700000000000,
+                },
+                isSelected: false,
+                processingStatus: null,
+                layout: 'grid',
+                selectionMode: false,
+            }),
+        );
+        try {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            assert.equal(disabledCard.result.coverUrl.value, null);
+            assert.ok(!requestedUrls.includes('/api/extended/file/note/cover'));
+        } finally {
+            disabledCard.unmount();
+        }
+    } finally {
+        resetServerFeatures();
         await logout({ reload: false });
         globalThis.fetch = origFetch;
     }
