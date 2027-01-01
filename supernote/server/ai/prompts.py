@@ -1,11 +1,18 @@
-"""Provider-neutral prompts and structured output schemas for AI tasks."""
+"""Provider-neutral prompt primitives, formatters, and structured output schemas.
+
+Owns shared prompt-escaping and template utilities (`quote_prompt_context`,
+`sanitize_xml_tags`, `render_prompt_template`, `format_page_metadata`) alongside
+the OCR, image, title, and summary prompt builders.
+"""
 
 from __future__ import annotations
 
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -14,9 +21,8 @@ from mashumaro.mixins.json import DataClassJSONMixin
 
 from supernote.server.ai.base import AIError
 from supernote.server.utils.note_content import (
-    format_page_metadata,
+    infer_page_date,
     normalize_page_style_type,
-    quote_prompt_context,
 )
 from supernote.server.utils.prompt_loader import PROMPT_LOADER, PromptId, PromptLoader
 
@@ -26,13 +32,20 @@ __all__ = [
     "SummarySegment",
     "format_image_ocr_prompt",
     "format_ocr_prompt",
+    "format_page_metadata",
     "format_summary_prompt",
     "format_title_ocr_prompt",
     "get_summary_json_schema",
     "parse_summary_response",
+    "quote_prompt_context",
+    "render_prompt_template",
+    "sanitize_xml_tags",
 ]
 
 _CODE_FENCE = re.compile(r"^```[a-zA-Z]*\s*\n(.*?)\n?```\s*$", re.DOTALL)
+# Lightweight `{{name}}` placeholder syntax substituted in a single regex pass
+# so untrusted user payloads containing `{{...}}` can never trigger chained expansion.
+_PLACEHOLDER_RE = re.compile(r"\{\{([a-z0-9_]+)\}\}")
 _OCR_VOCABULARY_CLAUSE = (
     "These names and terms may appear in the text. If a handwritten word closely "
     "matches one of them, prefer that spelling. Never insert one of these terms "
@@ -44,6 +57,73 @@ def _strip_code_fence(text: str) -> str:
     """Remove a Markdown code fence that some models wrap JSON output in."""
     match = _CODE_FENCE.match(text.strip())
     return match.group(1) if match else text
+
+
+def quote_prompt_context(value: str) -> str:
+    """Keep user-controlled prompt context on one line and visibly delimited."""
+    return json.dumps(value, ensure_ascii=False)
+
+
+@lru_cache(maxsize=16)
+def _boundary_tag_regex(tags: tuple[str, ...]) -> re.Pattern[str]:
+    alternation = "|".join(re.escape(tag) for tag in tags)
+    return re.compile(rf"<\s*(/?)\s*({alternation})\b", re.IGNORECASE)
+
+
+def sanitize_xml_tags(text: str, tags: Sequence[str]) -> str:
+    """Neutralize XML boundary tags (any case or whitespace) inside untrusted text."""
+    tag_tuple = tuple(tags)
+    if not tag_tuple:
+        return text
+    pattern = _boundary_tag_regex(tag_tuple)
+    return pattern.sub(lambda m: f"&lt;{m.group(1)}{m.group(2)}", text)
+
+
+def render_prompt_template(template: str, values: Mapping[str, str]) -> str:
+    """Single-pass `{{name}}` substitution preventing chained injection across fields."""
+    return _PLACEHOLDER_RE.sub(
+        lambda m: values[m.group(1)] if m.group(1) in values else m.group(0),
+        template,
+    )
+
+
+def format_page_metadata(
+    page_index: int,
+    page_id: str,
+    file_name: str | None = None,
+    notebook_create_time: int | None = None,
+    keywords: Sequence[str] | None = None,
+    include_section_divider: bool = False,
+) -> str:
+    """Format a consistent metadata block for a notebook page.
+
+    Used in OCR prompts, summaries, and MCP/API transcripts. User-authored
+    filenames (and flattened VFS paths) are JSON-quoted to keep them on one line
+    and visibly delimited against surrounding prompt instructions.
+    """
+    lines = [f"--- Page {page_index + 1} ---"]
+    if file_name:
+        lines.append(f"Notebook Filename: {quote_prompt_context(file_name)}")
+
+    if notebook_create_time:
+        nb_dt = datetime.fromtimestamp(notebook_create_time / 1000)
+        lines.append(f"Notebook Created: {nb_dt.strftime('%Y-%m-%d %H:%M:%S')}")
+
+    lines.append(f"Page ID: {page_id}")
+
+    inferred_date = infer_page_date(page_id)
+    if inferred_date:
+        lines.append(f"Page Date (Inferred): {inferred_date.strftime('%Y-%m-%d')}")
+
+    if keywords:
+        cleaned_keywords = [kw.strip() for kw in keywords if kw and kw.strip()]
+        if cleaned_keywords:
+            lines.append(f"Page Keywords: {', '.join(cleaned_keywords)}")
+
+    if include_section_divider:
+        lines.append("---")
+
+    return "\n".join(lines)
 
 
 @dataclass
@@ -122,21 +202,13 @@ def format_ocr_prompt(
 
     `vocabulary` lists spellings the writer uses, nearest scope first.
     """
-    if custom_type is not None:
-        resolved_custom_type: str | None = custom_type
-    elif prompt_loader.has_custom_prompt(
-        PromptId.OCR_TRANSCRIPTION, page_metadata.file_name_basis
-    ):
-        resolved_custom_type = page_metadata.file_name_basis
-    elif prompt_loader.has_custom_prompt(
-        PromptId.OCR_TRANSCRIPTION, page_metadata.page_style_basis
-    ):
-        resolved_custom_type = page_metadata.page_style_basis
-    else:
-        resolved_custom_type = page_metadata.file_name_basis
-
+    candidates: str | tuple[str | None, ...] = (
+        custom_type
+        if custom_type is not None
+        else (page_metadata.file_name_basis, page_metadata.page_style_basis)
+    )
     prompt = prompt_loader.get_prompt(
-        PromptId.OCR_TRANSCRIPTION, custom_type=resolved_custom_type
+        PromptId.OCR_TRANSCRIPTION, custom_type=candidates
     )
     metadata_block = format_page_metadata(
         page_index=page_metadata.page_index or 0,
@@ -156,7 +228,7 @@ def format_ocr_prompt(
 
 
 def format_image_ocr_prompt(
-    page_metadata: PageMetadata,
+    file_name: str | None = None,
     *,
     custom_type: str | None = None,
     prompt_loader: PromptLoader = PROMPT_LOADER,
@@ -166,8 +238,8 @@ def format_image_ocr_prompt(
         PromptId.IMAGE_TRANSCRIPTION, custom_type=custom_type
     )
     header = (
-        f"Image Filename: {quote_prompt_context(page_metadata.file_name)}"
-        if page_metadata.file_name
+        f"Image Filename: {quote_prompt_context(file_name)}"
+        if file_name
         else "Image Filename: image"
     )
     return f"{header}\n\n{prompt}"

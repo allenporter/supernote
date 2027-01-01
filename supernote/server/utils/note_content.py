@@ -1,19 +1,10 @@
-"""Helpers for querying `NotePageContentDO`, inferring dates from `PAGEID`, and formatting page headers.
+"""Helpers for querying `NotePageContentDO`, normalizing page styles, and inferring dates from `PAGEID`.
 
-Provides `get_page_content_by_id`, `infer_page_date` (which extracts `YYYY-MM-DD` timestamps
-embedded in Supernote `P<YYYYMMDDHHMMSS>...` page identifiers), `quote_prompt_context`, and
-`format_page_metadata` used by `supernote.server.ai.prompts`,
-`supernote.server.components.summary.processor.SummaryModule`,
-and `supernote.server.components.search.service.SearchService`.
-
-Page headers are user-facing prompt context: filenames (and the flattened VFS paths they may
-carry) are authored by users, so they are JSON-quoted to keep them on one line and visibly
-delimited against the surrounding instructions.
+Provides `get_page_content_by_id`, `get_page_keywords_map`, `normalize_page_style_type`,
+`infer_page_date`, and `infer_page_created_ms` (parsing `P<YYYYMMDDHHMMSS>...` page IDs).
 """
 
-import json
 import re
-from collections.abc import Sequence
 from datetime import UTC, datetime
 
 from sqlalchemy import select
@@ -26,11 +17,6 @@ from supernote.server.db.models.note_processing import (
 )
 
 _DEVICE_STYLE_SUFFIX_RE = re.compile(r"_(?:a5x2|a5x|a6x2|a6x|n5|n6)$", re.IGNORECASE)
-
-
-def quote_prompt_context(value: str) -> str:
-    """Keep user-controlled prompt context on one line and visibly delimited."""
-    return json.dumps(value, ensure_ascii=False)
 
 
 async def get_page_content_by_id(
@@ -136,40 +122,3 @@ def infer_page_created_ms(page_id: str) -> int | None:
         return int(dt.timestamp() * 1000)
     except ValueError:
         return None
-
-
-def format_page_metadata(
-    page_index: int,
-    page_id: str,
-    file_name: str | None = None,
-    notebook_create_time: int | None = None,
-    keywords: Sequence[str] | None = None,
-    include_section_divider: bool = False,
-) -> str:
-    """Formats a consistent metadata block for a notebook page.
-
-    Used in OCR prompts, transcripts, and summaries.
-    """
-    lines = [f"--- Page {page_index + 1} ---"]
-    if file_name:
-        lines.append(f"Notebook Filename: {quote_prompt_context(file_name)}")
-
-    if notebook_create_time:
-        nb_dt = datetime.fromtimestamp(notebook_create_time / 1000)
-        lines.append(f"Notebook Created: {nb_dt.strftime('%Y-%m-%d %H:%M:%S')}")
-
-    lines.append(f"Page ID: {page_id}")
-
-    inferred_date = infer_page_date(page_id)
-    if inferred_date:
-        lines.append(f"Page Date (Inferred): {inferred_date.strftime('%Y-%m-%d')}")
-
-    if keywords:
-        cleaned_keywords = [kw.strip() for kw in keywords if kw and kw.strip()]
-        if cleaned_keywords:
-            lines.append(f"Page Keywords: {', '.join(cleaned_keywords)}")
-
-    if include_section_divider:
-        lines.append("---")
-
-    return "\n".join(lines)
