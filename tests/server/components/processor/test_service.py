@@ -2808,7 +2808,7 @@ async def test_recover_tasks_does_not_reenqueue_item_completed_mid_scan(
         ):
             await processor_service.recover_tasks()
 
-        await asyncio.sleep(0.05)
+        await processor_service.queue.join()
         assert module.calls == [(101, None, None)]
         assert processor_service.queue.qsize() == 0
         assert processor_service.processing_entities == set()
@@ -2863,7 +2863,7 @@ async def test_recover_missing_tasks_does_not_reenqueue_item_completed_mid_scan(
         ):
             await processor_service.recover_missing_tasks(user_id=1)
 
-        await asyncio.sleep(0.05)
+        await processor_service.queue.join()
         assert module.calls == [(102, None, None)]
         assert processor_service.queue.qsize() == 0
         assert processor_service.processing_entities == set()

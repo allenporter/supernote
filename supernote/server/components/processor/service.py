@@ -15,12 +15,11 @@ Includes startup recovery (`recover_tasks`), missing/version-outdated task disco
 
 import asyncio
 import logging
-from collections.abc import AsyncGenerator, Callable, Collection, Coroutine, Sequence
+from collections.abc import AsyncGenerator, Collection, Coroutine, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 
-from prometheus_client import Counter
 from sqlalchemy import delete
 
 from supernote.models.base import (
@@ -183,7 +182,7 @@ class ProcessorService:
 
     async def enqueue_entity(
         self, entity_type: TaskEntityType, user_id: int, entity_id: int
-    ) -> bool:
+    ) -> None:
         """Deduplicate and enqueue a `ProcessorWorkItem` for background processing."""
         item = ProcessorWorkItem(
             entity_type=entity_type, user_id=user_id, entity_id=entity_id
@@ -192,8 +191,6 @@ class ProcessorService:
             self.processing_entities.add(item)
             await self.queue.put(item)
             self._update_queue_metrics()
-            return True
-        return False
 
     @asynccontextmanager
     async def _entity_lock(
@@ -443,63 +440,34 @@ class ProcessorService:
                 )
                 await session.commit()
 
-    @asynccontextmanager
-    async def _recovery_scan(self) -> AsyncGenerator[set[ProcessorWorkItem]]:
-        """Snapshot active work items and record completions during a DB recovery scan."""
-        excluded: set[ProcessorWorkItem] = set(self.processing_entities)
-        scan_id = id(excluded)
-        self._active_recovery_scans[scan_id] = excluded
+    async def _scan_untracked(
+        self, coro: Coroutine[Any, Any, list[ProcessorWorkItem]]
+    ) -> list[ProcessorWorkItem]:
+        """Run a recovery query and drop items active or finished while it ran."""
+        completed: set[ProcessorWorkItem] = set()
+        scan_id = id(completed)
+        self._active_recovery_scans[scan_id] = completed
         try:
-            yield excluded
+            items = await coro
         finally:
             self._active_recovery_scans.pop(scan_id, None)
-
-    async def _enqueue_recovered_items(
-        self,
-        items: Sequence[ProcessorWorkItem],
-        excluded: set[ProcessorWorkItem],
-        *,
-        counter: Counter | None = None,
-        summary_log: str | None = None,
-        item_log: Callable[[ProcessorWorkItem], str] | None = None,
-    ) -> int:
-        """Enqueue recovered items neither active at scan start nor finished mid-scan."""
-        eligible = [
+        return [
             item
             for item in items
-            if item not in excluded and item not in self.processing_entities
+            if item not in completed and item not in self.processing_entities
         ]
-        if not eligible:
-            return 0
-        if summary_log is not None:
-            logger.info(summary_log, len(eligible))
-        enqueued = 0
-        for item in eligible:
-            if item in excluded or item in self.processing_entities:
-                continue
-            if item_log is not None:
-                logger.info(item_log(item))
-            if await self.enqueue_entity(
-                item.entity_type, item.user_id, item.entity_id
-            ):
-                enqueued += 1
-        if counter is not None and enqueued:
-            counter.inc(enqueued)
-        return enqueued
 
     async def recover_tasks(self) -> None:
         """Check DB for incomplete tasks on startup."""
         logger.info("Recovering pending processing tasks...")
-        async with self._recovery_scan() as excluded:
-            items = await find_incomplete_work_items(self.session_manager)
-            await self._enqueue_recovered_items(
-                items,
-                excluded,
-                item_log=lambda item: (
-                    f"Recovering incomplete pipeline for user {item.user_id} "
-                    f"{item.entity_type.value} {item.entity_id}"
-                ),
+        items = await self._scan_untracked(
+            find_incomplete_work_items(self.session_manager)
+        )
+        for item in items:
+            logger.info(
+                f"Recovering incomplete pipeline for user {item.user_id} {item.entity_type.value} {item.entity_id}"
             )
+            await self.enqueue_entity(item.entity_type, item.user_id, item.entity_id)
 
     async def poll_loop(self) -> None:
         """Background loop to poll for stalled tasks."""
@@ -520,24 +488,25 @@ class ProcessorService:
     async def recover_stalled_tasks(self) -> None:
         """Find tasks that haven't been updated recently and retry them."""
         logger.info("Checking for stalled tasks...")
-        async with self._recovery_scan() as excluded:
-            items = await find_stalled_work_items(self.session_manager)
-            await self._enqueue_recovered_items(
-                items,
-                excluded,
-                counter=PROCESSOR_STALLED_TASKS_RECOVERED_TOTAL,
-                summary_log="Found %d stalled entities. Enqueuing...",
-                item_log=lambda item: (
-                    f"Enqueuing stalled user {item.user_id} "
-                    f"{item.entity_type.value} {item.entity_id} for retry."
-                ),
+        items = await self._scan_untracked(
+            find_stalled_work_items(self.session_manager)
+        )
+        if not items:
+            return
+
+        logger.info(f"Found {len(items)} stalled entities. Enqueuing...")
+        PROCESSOR_STALLED_TASKS_RECOVERED_TOTAL.inc(len(items))
+        for item in items:
+            logger.info(
+                f"Enqueuing stalled user {item.user_id} {item.entity_type.value} {item.entity_id} for retry."
             )
+            await self.enqueue_entity(item.entity_type, item.user_id, item.entity_id)
 
     async def recover_missing_tasks(self, user_id: int | None = None) -> None:
         """Find .note files that have missing or outdated tasks and enqueue them."""
         logger.info("Checking for files with missing tasks...")
-        async with self._recovery_scan() as excluded:
-            missing_files = await find_missing_file_work_items(
+        missing_files = await self._scan_untracked(
+            find_missing_file_work_items(
                 self.session_manager,
                 self.file_service,
                 self.task_graph,
@@ -546,30 +515,37 @@ class ProcessorService:
                 image_exclude_patterns=self.image_exclude_patterns,
                 user_id=user_id,
             )
-            await self._enqueue_recovered_items(
-                missing_files,
-                excluded,
-                counter=PROCESSOR_MISSING_TASKS_RECOVERED_TOTAL,
-                summary_log="Found %d files with missing tasks. Enqueuing...",
-                item_log=lambda item: (
-                    f"Enqueuing user {item.user_id} file {item.entity_id} "
-                    "for initial processing."
-                ),
+        )
+        if missing_files:
+            logger.info(
+                f"Found {len(missing_files)} files with missing tasks. Enqueuing..."
             )
+            PROCESSOR_MISSING_TASKS_RECOVERED_TOTAL.inc(len(missing_files))
+            for item in missing_files:
+                logger.info(
+                    f"Enqueuing user {item.user_id} file {item.entity_id} for initial processing."
+                )
+                await self.enqueue_entity(
+                    item.entity_type, item.user_id, item.entity_id
+                )
 
-            missing_summaries = await find_missing_summary_work_items(
+        missing_summaries = await self._scan_untracked(
+            find_missing_summary_work_items(
                 self.session_manager,
                 self.task_graph,
                 user_id=user_id,
             )
-            await self._enqueue_recovered_items(
-                missing_summaries,
-                excluded,
-                counter=PROCESSOR_MISSING_TASKS_RECOVERED_TOTAL,
-                summary_log=(
-                    "Found %d handwritten summaries with missing tasks. Enqueuing..."
-                ),
+        )
+        if missing_summaries:
+            logger.info(
+                "Found %d handwritten summaries with missing tasks. Enqueuing...",
+                len(missing_summaries),
             )
+            PROCESSOR_MISSING_TASKS_RECOVERED_TOTAL.inc(len(missing_summaries))
+            for item in missing_summaries:
+                await self.enqueue_entity(
+                    item.entity_type, item.user_id, item.entity_id
+                )
 
     async def worker_loop(self, worker_id: int) -> None:
         """Background worker to process items from the queue."""
@@ -599,8 +575,8 @@ class ProcessorService:
                         exc_info=True,
                     )
                 finally:
-                    for excluded in self._active_recovery_scans.values():
-                        excluded.add(item)
+                    for completed in self._active_recovery_scans.values():
+                        completed.add(item)
                     self.processing_entities.discard(item)
                     self.queue.task_done()
                     self._update_queue_metrics()
