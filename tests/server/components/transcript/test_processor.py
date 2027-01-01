@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from sqlalchemy import select
-from sqlalchemy.orm import undefer
+from sqlalchemy.orm import undefer, undefer_group
 
 from supernote.models.base import TaskType
 from supernote.server.ai.models.ocr import OcrModel
@@ -1301,3 +1301,133 @@ async def test_ocr_module_explicit_reprocess_still_runs_full_page_ocr_with_title
         )
     assert p0.text_content == "Fresh page text"
     assert title_row is not None and title_row.text_content == "Fresh heading"
+
+
+async def test_ocr_preserves_user_edit_and_tracks_text_revision(
+    ocr_module: OcrModule,
+    file_service: FileService,
+    session_manager: DatabaseSessionManager,
+    blob_storage: BlobStorage,
+) -> None:
+    """Verify OcrModule preserves human edits (both full and blank fast-path) and bumps text_revision on unedited changes."""
+    assert file_service.event_bus is not None
+    transcribed_events: list[NotePageTranscribedEvent] = []
+
+    async def on_transcribed(event: NotePageTranscribedEvent) -> None:
+        transcribed_events.append(event)
+
+    file_service.event_bus.subscribe(
+        NotePageTranscribedEvent, on_transcribed, inline=True
+    )
+
+    file_id = 1090
+    await blob_storage.put(
+        CACHE_BUCKET, get_page_png_path(file_id, "p_edit"), b"new-ink-png"
+    )
+    await blob_storage.put(
+        CACHE_BUCKET, get_page_png_path(file_id, "p_auto"), b"auto-png"
+    )
+
+    async with session_manager.session() as session:
+        session.add_all(
+            [
+                UserFileDO(
+                    id=file_id,
+                    user_id=7,
+                    storage_key="preserve_edit_key",
+                    file_name="Journal.note",
+                    directory_id=0,
+                ),
+                NotePageContentDO(
+                    file_id=file_id,
+                    page_index=0,
+                    page_id="p_edit",
+                    content_hash="h_edit_new",
+                    text_content="Human curated text",
+                    ocr_text=None,
+                    is_user_edited=True,
+                    text_revision=5,
+                    ocr_newer=True,
+                ),
+                NotePageContentDO(
+                    file_id=file_id,
+                    page_index=1,
+                    page_id="p_edit_blank",
+                    content_hash="h_blank_new",
+                    text_content="Human note on erased page",
+                    ocr_text="Old OCR",
+                    is_user_edited=True,
+                    text_revision=2,
+                    ocr_newer=True,
+                ),
+                NotePageMetadataDO(
+                    user_id=7,
+                    file_id=file_id,
+                    page_index=1,
+                    page_id="p_edit_blank",
+                    content_hash="h_blank_new",
+                    has_ink=False,
+                    has_drawables=False,
+                ),
+                NotePageContentDO(
+                    file_id=file_id,
+                    page_index=2,
+                    page_id="p_auto",
+                    content_hash="h_auto",
+                    text_content=None,
+                ),
+            ]
+        )
+        await session.commit()
+
+    # 1. Re-OCR on a user-edited page with ink: updates ocr_text only, no event emitted.
+    await ocr_module.process(file_id, session_manager, page_index=0, page_id="p_edit")
+    # 2. Re-OCR blank fast path on a user-edited page: sets ocr_text="", keeps human text, no event emitted.
+    await ocr_module.process(
+        file_id, session_manager, page_index=1, page_id="p_edit_blank"
+    )
+    assert transcribed_events == []
+
+    # 3. Unedited page: first OCR bumps revision 0 -> 1; identical re-OCR keeps revision at 1; changed re-OCR bumps to 2.
+    await ocr_module.process(file_id, session_manager, page_index=2, page_id="p_auto")
+    await ocr_module.process(file_id, session_manager, page_index=2, page_id="p_auto")
+    await blob_storage.put(
+        CACHE_BUCKET, get_page_png_path(file_id, "p_auto"), b"auto-png-longer"
+    )
+    await ocr_module.process(file_id, session_manager, page_index=2, page_id="p_auto")
+
+    async with session_manager.session() as session:
+        rows = {
+            r.page_id: r
+            for r in (
+                await session.execute(
+                    select(NotePageContentDO)
+                    .options(undefer_group("edit_tracking"))
+                    .where(NotePageContentDO.file_id == file_id)
+                )
+            )
+            .scalars()
+            .all()
+        }
+
+    assert rows["p_edit"].text_content == "Human curated text"
+    assert rows["p_edit"].ocr_text == "Transcribed (11 bytes)"
+    assert rows["p_edit"].is_user_edited is True
+    assert rows["p_edit"].text_revision == 5
+    assert rows["p_edit"].ocr_newer is True
+
+    assert rows["p_edit_blank"].text_content == "Human note on erased page"
+    assert rows["p_edit_blank"].ocr_text == ""
+    assert rows["p_edit_blank"].is_user_edited is True
+    assert rows["p_edit_blank"].text_revision == 2
+    assert rows["p_edit_blank"].ocr_newer is True
+
+    assert rows["p_auto"].text_content == "Transcribed (15 bytes)"
+    assert rows["p_auto"].ocr_text is None
+    assert rows["p_auto"].is_user_edited is False
+    assert rows["p_auto"].text_revision == 2
+    assert rows["p_auto"].ocr_newer is False
+    assert [ev.text_content for ev in transcribed_events] == [
+        "Transcribed (8 bytes)",
+        "Transcribed (15 bytes)",
+    ]

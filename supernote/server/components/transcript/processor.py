@@ -37,6 +37,7 @@ from supernote.server.constants import CACHE_BUCKET
 from supernote.server.core import ServerCore
 from supernote.server.db.models.file import UserFileDO
 from supernote.server.db.models.note_processing import (
+    NotePageContentDO,
     NotePageMetadataDO,
     NoteTitleDO,
     NoteTitleTranscriptDO,
@@ -116,6 +117,32 @@ async def _has_untranscribed_titles(
         ).scalars()
     )
     return bool(page_md5s - existing_md5s)
+
+
+def _apply_ocr_result(
+    content: NotePageContentDO, extracted_text: str
+) -> tuple[bool, str | None]:
+    """Write machine OCR text onto `content` while preserving human-edited `text_content`.
+
+    Returns `(should_publish, previous_text)` where `should_publish` is False when
+    a human edit kept effective `text_content` unchanged.
+    """
+    if content.is_user_edited:
+        content.ocr_text = extracted_text
+        content.previous_text = None
+        return False, None
+
+    previous_text = (
+        content.text_content
+        if content.text_content is not None
+        else content.previous_text
+    ) or None
+    if content.text_content != extracted_text:
+        content.text_revision += 1
+    content.text_content = extracted_text
+    content.ocr_text = None
+    content.previous_text = None
+    return True, previous_text
 
 
 class OcrModule(ProcessorModule):
@@ -295,25 +322,20 @@ class OcrModule(ProcessorModule):
                 )
             )
             if not title_only and page_meta is not None and not page_meta.has_drawables:
-                previous_text = (
-                    content.text_content
-                    if content.text_content is not None
-                    else content.previous_text
-                ) or None
-                content.text_content = ""
-                content.previous_text = None
+                should_publish, previous_text = _apply_ocr_result(content, "")
                 await session.commit()
                 logger.info(
                     f"Skipping OCR LLM call for blank page {page_id} of file {file_id}"
                 )
-                await self._publish_page_transcribed(
-                    user_id=user_id,
-                    file_id=file_id,
-                    page_id=page_id,
-                    page_index=saved_page_index,
-                    text_content="",
-                    previous_text=previous_text,
-                )
+                if should_publish:
+                    await self._publish_page_transcribed(
+                        user_id=user_id,
+                        file_id=file_id,
+                        page_id=page_id,
+                        page_index=saved_page_index,
+                        text_content="",
+                        previous_text=previous_text,
+                    )
                 await self._transcribe_page_titles(
                     session_manager,
                     user_id=user_id,
@@ -368,24 +390,19 @@ class OcrModule(ProcessorModule):
                     f"NotePageContentDO missing for {file_id} page {page_id} during OCR"
                 )
                 return
-            previous_text = (
-                content.text_content
-                if content.text_content is not None
-                else content.previous_text
-            ) or None
-            content.text_content = text_content
-            content.previous_text = None
+            should_publish, previous_text = _apply_ocr_result(content, text_content)
             saved_page_index = int(content.page_index)
             await session.commit()
 
-        await self._publish_page_transcribed(
-            user_id=user_id,
-            file_id=file_id,
-            page_id=page_id,
-            page_index=saved_page_index,
-            text_content=text_content,
-            previous_text=previous_text,
-        )
+        if should_publish:
+            await self._publish_page_transcribed(
+                user_id=user_id,
+                file_id=file_id,
+                page_id=page_id,
+                page_index=saved_page_index,
+                text_content=text_content,
+                previous_text=previous_text,
+            )
         await self._transcribe_page_titles(
             session_manager,
             user_id=user_id,

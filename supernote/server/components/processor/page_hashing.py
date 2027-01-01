@@ -17,7 +17,7 @@ from functools import partial
 
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import undefer
+from sqlalchemy.orm import undefer, undefer_group
 
 from supernote.models.base import TaskEntityType, TaskType
 from supernote.notebook import parse_metadata
@@ -250,7 +250,10 @@ class PageHashingModule(ProcessorModule):
         """Reconcile `NotePageContentDO` rows by `<PAGEID>` and invalidate stale checkpoints."""
         existing_pages = await session.execute(
             select(NotePageContentDO)
-            .options(undefer(NotePageContentDO.previous_text))
+            .options(
+                undefer(NotePageContentDO.previous_text),
+                undefer_group("edit_tracking"),
+            )
             .where(NotePageContentDO.file_id == file_id)
         )
         existing_map = {p.page_id: p for p in existing_pages.scalars().all()}
@@ -288,25 +291,55 @@ class PageHashingModule(ProcessorModule):
                     any_page_changed = True
 
                 if hash_changed:
-                    logger.info(f"Page {page_id} (idx {i}) changed. Resetting content.")
                     row.content_hash = current_hash
-                    if row.text_content is not None:
-                        row.previous_text = row.text_content or None
-                    row.text_content = None
-                    row.embedding = None
-                    row.embedding_model = None
                     any_page_changed = True
                     modified += 1
                     modified_pages.append(page_id)
 
                     page_task_key = f"page_{page_id}"
-                    await session.execute(
-                        delete(SystemTaskDO)
-                        .where(SystemTaskDO.user_id == user_id)
-                        .where(SystemTaskDO.entity_type == TaskEntityType.FILE.value)
-                        .where(SystemTaskDO.entity_id == file_id)
-                        .where(SystemTaskDO.key == page_task_key)
-                    )
+                    if row.is_user_edited:
+                        logger.info(
+                            f"Page {page_id} (idx {i}) changed; preserving user edit "
+                            "and flagging newer OCR."
+                        )
+                        row.ocr_text = None
+                        row.ocr_newer = True
+                        await session.execute(
+                            delete(SystemTaskDO)
+                            .where(SystemTaskDO.user_id == user_id)
+                            .where(
+                                SystemTaskDO.entity_type == TaskEntityType.FILE.value
+                            )
+                            .where(SystemTaskDO.entity_id == file_id)
+                            .where(SystemTaskDO.key == page_task_key)
+                            .where(
+                                SystemTaskDO.task_type.in_(
+                                    (
+                                        TaskType.PNG_CONVERSION.value,
+                                        TaskType.OCR_EXTRACTION.value,
+                                    )
+                                )
+                            )
+                        )
+                    else:
+                        logger.info(
+                            f"Page {page_id} (idx {i}) changed. Resetting content."
+                        )
+                        if row.text_content is not None:
+                            row.previous_text = row.text_content or None
+                        row.text_content = None
+                        row.ocr_text = None
+                        row.embedding = None
+                        row.embedding_model = None
+                        await session.execute(
+                            delete(SystemTaskDO)
+                            .where(SystemTaskDO.user_id == user_id)
+                            .where(
+                                SystemTaskDO.entity_type == TaskEntityType.FILE.value
+                            )
+                            .where(SystemTaskDO.entity_id == file_id)
+                            .where(SystemTaskDO.key == page_task_key)
+                        )
                 elif index_changed:
                     moved += 1
                     moved_pages.append(page_id)

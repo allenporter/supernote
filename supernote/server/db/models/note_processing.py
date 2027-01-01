@@ -29,6 +29,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -325,7 +326,42 @@ class NotePageContentDO(Base):
     """MD5 hash of the page content (e.g. layers) to detect changes."""
 
     text_content: Mapped[str | None] = mapped_column(Text, nullable=True)
-    """The extracted OCR text for this page."""
+    """The effective text for this page (human-edited text when `is_user_edited` is True, otherwise OCR text)."""
+
+    ocr_text: Mapped[str | None] = mapped_column(
+        Text, nullable=True, deferred=True, deferred_group="edit_tracking"
+    )
+    """Machine-generated OCR snapshot stored when `is_user_edited` is True so re-OCR never overwrites human edits."""
+
+    is_user_edited: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        server_default=false(),
+        nullable=False,
+        deferred=True,
+        deferred_group="edit_tracking",
+    )
+    """True when `text_content` holds a human-curated transcript edit rather than machine OCR."""
+
+    text_revision: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        server_default="0",
+        nullable=False,
+        deferred=True,
+        deferred_group="edit_tracking",
+    )
+    """Monotonic revision counter bumped on unedited OCR changes and human transcript edits/reverts."""
+
+    ocr_newer: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        server_default=false(),
+        nullable=False,
+        deferred=True,
+        deferred_group="edit_tracking",
+    )
+    """True when underlying page ink changed after a manual edit and newer OCR is pending or available."""
 
     previous_text: Mapped[str | None] = mapped_column(
         Text, nullable=True, deferred=True
@@ -360,8 +396,13 @@ class NotePageContentDO(Base):
 
     @property
     def is_blank(self) -> bool:
-        """Return True when the page has no non-whitespace OCR text."""
+        """Return True when the page has no non-whitespace effective text."""
         return not self.text_content or not self.text_content.strip()
+
+    @property
+    def effective_ocr_text(self) -> str | None:
+        """Return machine-generated OCR text, falling back to `text_content` when unedited."""
+        return self.ocr_text if self.is_user_edited else self.text_content
 
 
 class SystemTaskDO(Base):
