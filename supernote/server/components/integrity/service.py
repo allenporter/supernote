@@ -327,7 +327,7 @@ class IntegrityService:
             report.scanned += 1
             detail = (
                 f"NotePageContent {page.id} (page_id={page.page_id}) "
-                f"references missing or inactive file_id={page.file_id}"
+                f"references missing or non-file file_id={page.file_id}"
             )
             logger.error(f"Integrity Fail: {detail}")
             report.issues.append(
@@ -343,7 +343,7 @@ class IntegrityService:
             report.scanned += 1
             detail = (
                 f"SystemTask {task.id} ({task.task_type}, {task.key}) "
-                f"references missing or inactive file_id={task.entity_id}"
+                f"references missing or non-file file_id={task.entity_id}"
             )
             logger.error(f"Integrity Fail: {detail}")
             report.issues.append(
@@ -925,14 +925,13 @@ class IntegrityService:
     async def _query_orphan_page_contents(
         self, session: AsyncSession
     ) -> list[NotePageContentDO]:
-        """Query NotePageContentDO rows whose file_id does not reference an active non-folder UserFileDO."""
+        """Query NotePageContentDO rows whose file_id does not reference an existing non-folder UserFileDO."""
         stmt = (
             select(NotePageContentDO)
             .outerjoin(
                 UserFileDO,
                 and_(
                     UserFileDO.id == NotePageContentDO.file_id,
-                    UserFileDO.is_active == "Y",
                     UserFileDO.is_folder == "N",
                 ),
             )
@@ -944,7 +943,7 @@ class IntegrityService:
     async def _query_orphan_system_tasks(
         self, session: AsyncSession
     ) -> list[SystemTaskDO]:
-        """Query file-scoped SystemTaskDO rows whose entity_id does not reference an active non-folder UserFileDO."""
+        """Query file-scoped SystemTaskDO rows whose entity_id does not reference an existing non-folder UserFileDO."""
         stmt = (
             select(SystemTaskDO)
             .outerjoin(
@@ -952,7 +951,6 @@ class IntegrityService:
                 and_(
                     UserFileDO.id == SystemTaskDO.entity_id,
                     UserFileDO.user_id == SystemTaskDO.user_id,
-                    UserFileDO.is_active == "Y",
                     UserFileDO.is_folder == "N",
                 ),
             )
@@ -983,14 +981,13 @@ class IntegrityService:
     async def _query_referenced_cache_keys(
         self, session: AsyncSession
     ) -> set[str | tuple[str, int, int]]:
-        """Return logical CACHE_BUCKET keys (and summary render prefixes) referenced by active rows."""
+        """Return logical CACHE_BUCKET keys (and summary render prefixes) referenced by DB rows."""
         referenced: set[str | tuple[str, int, int]] = set()
 
         page_stmt = select(NotePageContentDO.file_id, NotePageContentDO.page_id).join(
             UserFileDO,
             and_(
                 UserFileDO.id == NotePageContentDO.file_id,
-                UserFileDO.is_active == "Y",
                 UserFileDO.is_folder == "N",
             ),
         )
@@ -1005,7 +1002,6 @@ class IntegrityService:
                 and_(
                     UserFileDO.id == SystemTaskDO.entity_id,
                     UserFileDO.user_id == SystemTaskDO.user_id,
-                    UserFileDO.is_active == "Y",
                     UserFileDO.is_folder == "N",
                 ),
             )
@@ -1024,7 +1020,7 @@ class IntegrityService:
             and_(
                 UserFileDO.id == NoteTitleDO.file_id,
                 UserFileDO.user_id == NoteTitleDO.user_id,
-                UserFileDO.is_active == "Y",
+                UserFileDO.is_folder == "N",
             ),
         )
         for fid, bitmap_md5 in (await session.execute(title_stmt)).all():
@@ -1032,7 +1028,6 @@ class IntegrityService:
                 referenced.add(get_title_png_path(fid, bitmap_md5))
 
         conv_stmt = select(UserFileDO.user_id, UserFileDO.id, UserFileDO.md5).where(
-            UserFileDO.is_active == "Y",
             UserFileDO.is_folder == "N",
             UserFileDO.md5.is_not(None),
         )
@@ -1046,12 +1041,13 @@ class IntegrityService:
 
         # Merged PDF+mark exports are revision-addressed (`marked_{digest}.pdf`),
         # so no single DB row names the current key. Treat every cached merge of
-        # an active paired PDF as referenced; stale revisions are swept by
-        # ConversionService on purge/content-update, and unpaired/orphaned ones
-        # still surface as unreferenced.
+        # a paired PDF as referenced until purge — including recycled files, which
+        # retain ownership of their cache artifacts per the integrity policy;
+        # stale revisions are swept by ConversionService on
+        # content-update/purge, and unpaired/orphaned ones still surface as
+        # unreferenced.
         mark_file = aliased(UserFileDO)
         paired_stmt = select(UserFileDO.user_id, UserFileDO.id).where(
-            UserFileDO.is_active == "Y",
             UserFileDO.is_folder == "N",
             UserFileDO.file_name.ilike("%.pdf"),
             select(mark_file.id)
@@ -1059,7 +1055,6 @@ class IntegrityService:
                 mark_file.user_id == UserFileDO.user_id,
                 mark_file.directory_id == UserFileDO.directory_id,
                 mark_file.file_name == UserFileDO.file_name + ".mark",
-                mark_file.is_active == "Y",
                 mark_file.is_folder == "N",
             )
             .correlate(UserFileDO)
