@@ -61,6 +61,27 @@ def test_get_prompt_ocr_fallback_and_common_guard(mock_resources_dir: Path) -> N
     )
 
 
+def test_get_prompt_resolves_priority_candidate_sequence(
+    mock_resources_dir: Path,
+) -> None:
+    """A sequence of candidates picks the first matching custom variant or falls back to default."""
+    loader = PromptLoader(resources_dir=mock_resources_dir)
+    assert (
+        loader.get_prompt(
+            PromptId.OCR_TRANSCRIPTION,
+            custom_type=(None, "unknown", "common", "Type_A", "daily"),
+        )
+        == "Common OCR Base\n\nCustom A"
+    )
+    assert (
+        loader.get_prompt(
+            PromptId.OCR_TRANSCRIPTION,
+            custom_type=(None, "unknown", "default"),
+        )
+        == "Common OCR Base\n\nDefault Ocr"
+    )
+
+
 def test_empty_common_dir_suppresses_builtin_common(mock_resources_dir: Path) -> None:
     """An empty `common/` directory explicitly clears built-in common instructions."""
     loader = PromptLoader(resources_dir=mock_resources_dir)

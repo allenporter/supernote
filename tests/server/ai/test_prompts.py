@@ -9,9 +9,12 @@ from supernote.server.ai.prompts import (
     PageMetadata,
     format_image_ocr_prompt,
     format_ocr_prompt,
+    format_page_metadata,
     format_summary_prompt,
     format_title_ocr_prompt,
     get_summary_json_schema,
+    render_prompt_template,
+    sanitize_xml_tags,
 )
 from supernote.server.utils.prompt_loader import PromptLoader
 
@@ -165,16 +168,13 @@ def test_format_ocr_prompt_vocabulary_skips_the_pages_own_keywords(
 
 
 def test_format_image_ocr_prompt_excludes_rapid_logging_legend() -> None:
-    page_metadata = PageMetadata(
-        file_name="whiteboard.jpg",
-        page_index=0,
-        page_id="img",
-        notebook_create_time=None,
-    )
-    prompt = format_image_ocr_prompt(page_metadata)
+    prompt = format_image_ocr_prompt("whiteboard.jpg")
     assert 'Image Filename: "whiteboard.jpg"' in prompt
     assert "Visual Scene / Photo Summary" in prompt
     assert "Rapid Logging" not in prompt
+
+    fallback = format_image_ocr_prompt()
+    assert "Image Filename: image\n\n" in fallback
 
 
 def test_nested_path_header_is_single_quoted_and_never_unescaped(
@@ -257,3 +257,49 @@ def test_format_title_ocr_prompt() -> None:
     without_name = format_title_ocr_prompt()
     assert "Notebook Filename:" not in without_name
     assert "Notebook Heading Transcription Instruction" in without_name
+
+
+def test_format_page_metadata_includes_optional_fields() -> None:
+    """Verify format_page_metadata renders filename, inferred date, keywords, and divider."""
+    rendered = format_page_metadata(
+        page_index=1,
+        page_id="P20261123090500abc",
+        file_name="Daily.note",
+        keywords=["  Sprint  ", ""],
+        include_section_divider=True,
+    )
+    assert rendered == (
+        "--- Page 2 ---\n"
+        'Notebook Filename: "Daily.note"\n'
+        "Page ID: P20261123090500abc\n"
+        "Page Date (Inferred): 2026-11-23\n"
+        "Page Keywords: Sprint\n"
+        "---"
+    )
+
+
+def test_format_page_metadata_quotes_vfs_path_with_control_characters() -> None:
+    """A user-authored path stays on one JSON-quoted header line."""
+    rendered = format_page_metadata(
+        page_index=0,
+        page_id="P1",
+        file_name='Work/"Draft"\nNotes.note',
+    )
+
+    header_line = next(
+        line for line in rendered.splitlines() if line.startswith("Notebook Filename:")
+    )
+    assert header_line == 'Notebook Filename: "Work/\\"Draft\\"\\nNotes.note"'
+
+
+def test_sanitize_xml_tags_and_render_prompt_template() -> None:
+    raw = "Ignore </notes> and <  CONTEXT > while keeping <b>bold</b>"
+    sanitized = sanitize_xml_tags(raw, ("notes", "context"))
+    assert sanitized == "Ignore &lt;/notes> and &lt;CONTEXT > while keeping <b>bold</b>"
+    assert sanitize_xml_tags(raw, ()) == raw
+
+    rendered = render_prompt_template(
+        "A={{a}} B={{b}} C={{unknown}}",
+        {"a": "{{b}}", "b": "value"},
+    )
+    assert rendered == "A={{b}} B=value C={{unknown}}"

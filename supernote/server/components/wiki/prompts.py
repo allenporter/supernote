@@ -40,6 +40,7 @@ from mashumaro.jsonschema import build_json_schema
 from mashumaro.mixins.json import DataClassJSONMixin
 
 from supernote.models.wiki import WikiSourceType
+from supernote.server.ai.prompts import render_prompt_template, sanitize_xml_tags
 from supernote.server.db.models.schedule import ScheduleTaskDO
 
 from .models import WikiPageDTO
@@ -284,32 +285,23 @@ class WikiLintReport(DataClassJSONMixin):
     )
 
 
-# XML delimiter tags used in `wiki_compile` and `wiki_lint` prompt templates to
+# XML delimiter tags used in `compile.md` and `lint.md` prompt templates to
 # fence untrusted user data from system instructions. Any matching open/close
 # tag inside untrusted payloads is escaped to `&lt;...` before substitution:
-#   - `source_diff`:      (wiki_compile) newly transcribed note/task event diffs
-#   - `linked_context`:   (wiki_compile) schedule task + linked notebook OCR snapshots
-#   - `user_index`:       (wiki_compile) compact index of existing user wiki pages
-#   - `candidate_pages`:  (wiki_compile) full bodies/metadata of top existing pages
-#   - `pages_batch`:      (wiki_lint) batch of wiki page summaries/aliases/claims
-#   - `task_snapshots`:   (wiki_lint) current schedule task states for drift checks
-_BOUNDARY_TAG_RE = re.compile(
-    r"<\s*(/?)\s*("
-    r"source_diff"
-    r"|linked_context"
-    r"|user_index"
-    r"|candidate_pages"
-    r"|pages_batch"
-    r"|task_snapshots"
-    r")\b",
-    re.IGNORECASE,
+#   - `source_diff`:      (compile) newly transcribed note/task event diffs
+#   - `linked_context`:   (compile) schedule task + linked notebook OCR snapshots
+#   - `user_index`:       (compile) compact index of existing user wiki pages
+#   - `candidate_pages`:  (compile) full bodies/metadata of top existing pages
+#   - `pages_batch`:      (lint) batch of wiki page summaries/aliases/claims
+#   - `task_snapshots`:   (lint) current schedule task states for drift checks
+_BOUNDARY_TAGS: tuple[str, ...] = (
+    "source_diff",
+    "linked_context",
+    "user_index",
+    "candidate_pages",
+    "pages_batch",
+    "task_snapshots",
 )
-
-# Lightweight `{{name}}` placeholder syntax used in `wiki_*.md` prompt files.
-# This is intentionally NOT Jinja2: replacing all placeholders in a single regex
-# pass ensures untrusted note content containing `{{...}}` is never re-expanded
-# or evaluated as template code.
-_PLACEHOLDER_RE = re.compile(r"\{\{([a-z0-9_]+)\}\}")
 
 _REQUIRED_STR_FIELDS: dict[str, tuple[str, ...]] = {
     "page_op": ("slug", "title", "body_md"),
@@ -429,16 +421,8 @@ def parse_lint_report(raw: Mapping[str, Any]) -> WikiLintReport:
 
 
 def sanitize_xml_payload(text: str) -> str:
-    """Neutralize prompt boundary tags (any case/whitespace) inside untrusted payloads."""
-    return _BOUNDARY_TAG_RE.sub(lambda m: f"&lt;{m.group(1)}{m.group(2)}", text)
-
-
-def render_prompt_template(template: str, values: dict[str, str]) -> str:
-    """Single-pass placeholder substitution preventing chained injection across fields."""
-    return _PLACEHOLDER_RE.sub(
-        lambda m: values[m.group(1)] if m.group(1) in values else m.group(0),
-        template,
-    )
+    """Neutralize wiki prompt boundary tags (any case/whitespace) inside untrusted payloads."""
+    return sanitize_xml_tags(text, _BOUNDARY_TAGS)
 
 
 _CANDIDATE_KIND_PRIORITY: dict[str, int] = {

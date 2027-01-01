@@ -26,6 +26,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError, OperationalError
 
 from supernote.models.base import BooleanEnum
+from supernote.server.ai.prompts import format_page_metadata
 from supernote.server.db.models.file import UserFileDO
 from supernote.server.db.models.note_processing import (
     NotePageContentDO,
@@ -40,7 +41,6 @@ from supernote.server.events import (
     SummaryUpdatedEvent,
 )
 from supernote.server.utils.note_content import (
-    format_page_metadata,
     get_page_keywords_map,
     infer_page_date,
 )

@@ -19,6 +19,7 @@ from supernote.server.ai.models.summary import SummaryModel
 from supernote.server.ai.prompts import (
     PageMetadata,
     format_ocr_prompt,
+    format_page_metadata,
     format_summary_prompt,
 )
 from supernote.server.components.ai import AiRegistrar
@@ -27,7 +28,6 @@ from supernote.server.components.gemini.backend import GeminiBackend
 from supernote.server.components.gemini.ocr import GeminiOcrModel
 from supernote.server.components.gemini.summary import GeminiSummaryModel
 from supernote.server.config import ModelConfig, ProviderConfig, ServerConfig
-from supernote.server.utils.note_content import format_page_metadata
 from supernote.server.utils.prompt_loader import PromptId, PromptLoader
 
 

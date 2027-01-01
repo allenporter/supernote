@@ -11,6 +11,7 @@ and `ocr/default/`. When a notebook is processed, `PromptLoader.get_prompt` comb
 import enum
 import importlib.resources
 import logging
+from collections.abc import Sequence
 from importlib.resources.abc import Traversable
 from pathlib import Path
 
@@ -116,10 +117,16 @@ class PromptLoader:
         type_map = self._prompts.get(prompt_id, {})
         return normalized in type_map
 
-    def get_prompt(self, prompt_id: PromptId, custom_type: str | None = None) -> str:
+    def get_prompt(
+        self,
+        prompt_id: PromptId,
+        custom_type: str | Sequence[str | None] | None = None,
+    ) -> str:
         """Retrieve a prompt by its ID, optionally overridden by a custom type.
 
-        Logic: Common + (Custom if exists else Default)
+        `custom_type` may be a single variant name or a priority-ordered sequence of
+        candidates (for example, notebook stem followed by page style); the first
+        matching custom variant is used, otherwise `default`.
         """
         if self._prompts is None:
             self._load_prompts()
@@ -135,12 +142,21 @@ class PromptLoader:
         if COMMON in type_map:
             parts.append(type_map[COMMON])
 
-        normalized = custom_type.lower() if custom_type else None
+        candidates: Sequence[str | None] = (
+            (custom_type,)
+            if custom_type is None or isinstance(custom_type, str)
+            else custom_type
+        )
         specific_prompt = None
-        if normalized and normalized != COMMON and normalized in type_map:
-            logger.info(f"Using custom prompt '{normalized}' for {prompt_id}")
-            specific_prompt = type_map[normalized]
-        elif DEFAULT in type_map:
+        for candidate in candidates:
+            if not candidate:
+                continue
+            normalized = candidate.lower()
+            if normalized not in (COMMON, DEFAULT) and normalized in type_map:
+                logger.info(f"Using custom prompt '{normalized}' for {prompt_id}")
+                specific_prompt = type_map[normalized]
+                break
+        if specific_prompt is None and DEFAULT in type_map:
             specific_prompt = type_map[DEFAULT]
 
         if specific_prompt:

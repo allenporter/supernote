@@ -2,7 +2,7 @@
 
 - `supernote.server.utils.auth_utils`: Request header token extraction (`x-access-token`).
 - `supernote.server.utils.hashing`: MD5 and salted SHA-256 digest helpers.
-- `supernote.server.utils.note_content`: Page metadata formatting and `PAGEID` date inference.
+- `supernote.server.utils.note_content`: Page content DB lookups, style normalization, and `PAGEID` date inference.
 - `supernote.server.utils.paths`: Logical blob storage key conventions and UUID derivation.
 - `supernote.server.utils.prompt_loader`: Externalized Markdown prompt loader (`PROMPT_LOADER`).
 - `supernote.server.utils.rate_limit`: Fixed-window rate limiter backed by `CoordinationService`.

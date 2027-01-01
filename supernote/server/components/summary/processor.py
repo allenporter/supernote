@@ -29,7 +29,7 @@ from supernote.models.summary import (
     UpdateSummaryDTO,
 )
 from supernote.server.ai.models.summary import SummaryModel
-from supernote.server.ai.prompts import format_summary_prompt
+from supernote.server.ai.prompts import format_page_metadata, format_summary_prompt
 from supernote.server.components.ai import SUMMARY_MODEL_KEY, AiModelsUpdatedEvent
 from supernote.server.components.processor import (
     ProcessorModule,
@@ -45,7 +45,6 @@ from supernote.server.db.session import DatabaseSessionManager
 from supernote.server.events import SummaryDeletedEvent
 from supernote.server.services.file import FileService
 from supernote.server.utils.note_content import (
-    format_page_metadata,
     get_page_keywords_map,
     infer_page_date,
 )

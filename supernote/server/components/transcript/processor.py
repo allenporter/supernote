@@ -324,20 +324,23 @@ class OcrModule(ProcessorModule):
                 return
 
             if not title_only:
-                page_metadata = PageMetadata(
-                    file_name=file_path,
-                    page_index=page_index
-                    if page_index is not None
-                    else saved_page_index,
-                    page_id=page_id,
-                    notebook_create_time=file_do.create_time,
-                )
-                if page_meta is not None:
-                    page_metadata.page_style = page_meta.page_style
-                    page_metadata.keywords = page_meta.keyword_texts
                 if is_image_filename(file_name):
-                    prompt = format_image_ocr_prompt(page_metadata)
+                    prompt = format_image_ocr_prompt(file_path)
                 else:
+                    page_metadata = PageMetadata(
+                        file_name=file_path,
+                        page_index=page_index
+                        if page_index is not None
+                        else saved_page_index,
+                        page_id=page_id,
+                        notebook_create_time=file_do.create_time,
+                        page_style=(
+                            page_meta.page_style if page_meta is not None else None
+                        ),
+                        keywords=(
+                            page_meta.keyword_texts if page_meta is not None else []
+                        ),
+                    )
                     vocabulary = await notebook_terms(session, user_id, file_id)
                     prompt = format_ocr_prompt(page_metadata, vocabulary=vocabulary)
 

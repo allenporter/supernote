@@ -10,7 +10,6 @@ from supernote.server.db.models.note_processing import (
     NotePageMetadataDO,
 )
 from supernote.server.utils.note_content import (
-    format_page_metadata,
     get_page_content_by_id,
     get_page_keywords_map,
     infer_page_date,
@@ -105,36 +104,3 @@ def test_normalize_page_style_type(raw_style: str | None, expected: str | None) 
 def test_infer_page_date(page_id: str, expected: datetime | None) -> None:
     """Verify date inference from Supernote PAGEID prefixes."""
     assert infer_page_date(page_id) == expected
-
-
-def test_format_page_metadata_includes_optional_fields() -> None:
-    """Verify format_page_metadata renders filename, inferred date, keywords, and divider."""
-    rendered = format_page_metadata(
-        page_index=1,
-        page_id="P20261123090500abc",
-        file_name="Daily.note",
-        keywords=["  Sprint  ", ""],
-        include_section_divider=True,
-    )
-    assert rendered == (
-        "--- Page 2 ---\n"
-        'Notebook Filename: "Daily.note"\n'
-        "Page ID: P20261123090500abc\n"
-        "Page Date (Inferred): 2026-11-23\n"
-        "Page Keywords: Sprint\n"
-        "---"
-    )
-
-
-def test_format_page_metadata_quotes_vfs_path_with_control_characters() -> None:
-    """A user-authored path stays on one JSON-quoted header line."""
-    rendered = format_page_metadata(
-        page_index=0,
-        page_id="P1",
-        file_name='Work/"Draft"\nNotes.note',
-    )
-
-    header_line = next(
-        line for line in rendered.splitlines() if line.startswith("Notebook Filename:")
-    )
-    assert header_line == 'Notebook Filename: "Work/\\"Draft\\"\\nNotes.note"'
