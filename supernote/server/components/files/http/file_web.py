@@ -562,13 +562,19 @@ async def handle_file_upload_apply(request: web.Request) -> web.Response:
     inner_name = generate_inner_name(req_data.file_name, None)
     encoded_name = urllib.parse.quote(inner_name)
 
+    extra_claims = {"max_bytes": req_data.size} if req_data.size > 0 else None
+
     base_url = get_request_base_url(request)
     full_path = f"/api/oss/upload?path={encoded_name}"
-    full_signed_path = await url_signer.sign(full_path, user=user_email)
+    full_signed_path = await url_signer.sign(
+        full_path, user=user_email, extra_claims=extra_claims
+    )
     full_url = f"{base_url}{full_signed_path}"
 
     part_path = f"/api/oss/upload/part?path={encoded_name}"
-    part_signed_path = await url_signer.sign(part_path, user=user_email)
+    part_signed_path = await url_signer.sign(
+        part_path, user=user_email, extra_claims=extra_claims
+    )
     part_url = f"{base_url}{part_signed_path}"
 
     return web.json_response(

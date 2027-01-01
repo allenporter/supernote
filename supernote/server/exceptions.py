@@ -208,3 +208,14 @@ class InvalidInputError(SupernoteError):
         self, message: str, error_code: str | ErrorCode = ErrorCode.BAD_REQUEST
     ):
         super().__init__(message, error_code, status_code=400)
+
+
+class PayloadTooLarge(SupernoteError):
+    """Raised when an HTTP upload or request body exceeds allowed byte limits."""
+
+    def __init__(
+        self,
+        message: str,
+        error_code: str | ErrorCode = ErrorCode.PAYLOAD_TOO_LARGE,
+    ):
+        super().__init__(message, error_code, status_code=413)

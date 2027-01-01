@@ -183,6 +183,7 @@ class ErrorCode(str, Enum):
     NOT_FOUND = ("404", "Not Found")
     CONFLICT = ("409", "Conflict")
     GONE = ("410", "Gone")
+    PAYLOAD_TOO_LARGE = ("413", "Payload Too Large")
     INTERNAL_ERROR = ("500", "Internal Server Error")
 
     # Specific Error Codes from legacy system

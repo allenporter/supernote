@@ -22,7 +22,7 @@ import datetime
 import time
 import urllib.parse
 import uuid
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from typing import Any
 
 import jwt
@@ -33,6 +33,9 @@ from supernote.server.keys import CONFIG_KEY
 from supernote.server.services.coordination import CoordinationService
 
 DEFAULT_EXPIRATION = datetime.timedelta(minutes=15)
+_RESERVED_CLAIMS = frozenset(
+    {"path", "exp", "nonce", "iat", "timestamp", "single_use", "user"}
+)
 
 
 class UrlSigner:
@@ -54,6 +57,7 @@ class UrlSigner:
         user: str | None = None,
         expiration: datetime.timedelta = DEFAULT_EXPIRATION,
         single_use: bool = True,
+        extra_claims: Mapping[str, Any] | None = None,
     ) -> str:
         """Sign a path and return the full signed URL.
 
@@ -62,6 +66,7 @@ class UrlSigner:
             user: The user email to embed in the signature.
             expiration: Expiration duration (timedelta).
             single_use: Whether to register a single-use nonce in CoordinationService.
+            extra_claims: Optional non-reserved claims to embed in the signed JWT payload.
 
         Returns:
             The full signed URL with the signature query parameter appended.
@@ -73,6 +78,13 @@ class UrlSigner:
 
         if expiration < datetime.timedelta(seconds=0):
             raise ValueError("Expiration must be non-negative")
+
+        if extra_claims:
+            overlap = _RESERVED_CLAIMS.intersection(extra_claims)
+            if overlap:
+                raise ValueError(
+                    f"Reserved JWT claim(s) cannot be overridden: {sorted(overlap)}"
+                )
 
         now = int(time.time())
         now_ms = int(time.time() * 1000)
@@ -103,6 +115,8 @@ class UrlSigner:
             payload["single_use"] = False
         if user:
             payload["user"] = user
+        if extra_claims:
+            payload.update(extra_claims)
 
         try:
             token = jwt.encode(payload, self.secret_key, algorithm=self.algorithm)

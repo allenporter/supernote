@@ -1,24 +1,35 @@
+import asyncio
 import hashlib
+import json
 import logging
 import urllib.parse
+from collections.abc import AsyncIterator
 from http import HTTPStatus
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from aiohttp import FormData
+from aiohttp.test_utils import TestClient
 from prometheus_client import REGISTRY
 
 from supernote.client.client import Client
 from supernote.client.device import DeviceClient
 from supernote.client.exceptions import ApiException, ForbiddenException
+from supernote.client.web import WebClient
+from supernote.models.base import ErrorCode
 from supernote.models.file_common import FileUploadApplyLocalVO
 from supernote.models.system import FileChunkVO, UploadFileVO
+from supernote.server import constants
 from supernote.server.config import ServerConfig
+from supernote.server.constants import USER_DATA_BUCKET
+from supernote.server.keys import BLOB_STORAGE_KEY
 from supernote.server.metrics import (
     OSSTransferDirection,
     OSSTransferKind,
     record_oss_transfer_bytes,
 )
+from supernote.server.utils.paths import get_file_chunk_path
 from supernote.server.utils.url_signer import UrlSigner
 
 TEST_USER = "user@example.com"
@@ -731,3 +742,248 @@ async def test_oss_transfer_bytes_metrics_all_paths(
     metrics_text = await metrics_resp.text()
     assert "supernote_oss_transfer_bytes_total" in metrics_text
     assert "supernote_note_uploads_total" in metrics_text
+
+
+def _rel_url(signed_url: str) -> str:
+    parsed = urllib.parse.urlparse(signed_url)
+    return f"{parsed.path}?{parsed.query}"
+
+
+def _multipart_bytes(payload: bytes, filename: str = "f.bin") -> tuple[bytes, str]:
+    boundary = "----SupernoteTestBoundary"
+    body = (
+        (
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'
+            "Content-Type: application/octet-stream\r\n\r\n"
+        ).encode()
+        + payload
+        + f"\r\n--{boundary}--\r\n".encode()
+    )
+    return body, f"multipart/form-data; boundary={boundary}"
+
+
+def _assert_clean_temp(storage_root: Path) -> None:
+    temp_dir = storage_root / "temp"
+    assert not temp_dir.exists() or list(temp_dir.glob("*.tmp")) == []
+
+
+async def _chunk_iter(data: bytes) -> AsyncIterator[bytes]:
+    for offset in range(0, len(data), 256):
+        yield data[offset : offset + 256]
+
+
+@pytest.mark.parametrize(("declared_size", "max_upload"), [(100, None), (0, 512)])
+async def test_oss_upload_exact_boundary_multipart_succeeds(
+    device_client: DeviceClient,
+    client: TestClient,
+    declared_size: int,
+    max_upload: int | None,
+) -> None:
+    """Multipart framing overhead does not falsely trip declared-size or MAX_UPLOAD_SIZE caps."""
+    payload = b"A" * (declared_size or max_upload or 100)
+    apply_vo = await device_client.upload_apply(
+        file_name="exact.bin", path="/exact.bin", size=declared_size, equipment_no="T"
+    )
+    assert apply_vo.full_upload_url
+    data = FormData()
+    data.add_field("file", payload, filename="exact.bin")
+
+    if max_upload is not None:
+        with patch.object(constants, "MAX_UPLOAD_SIZE", max_upload):
+            resp = await client.post(_rel_url(apply_vo.full_upload_url), data=data)
+    else:
+        resp = await client.post(_rel_url(apply_vo.full_upload_url), data=data)
+    assert resp.status == HTTPStatus.OK
+    assert (
+        UploadFileVO.from_json(await resp.text()).md5
+        == hashlib.md5(payload).hexdigest()
+    )
+
+
+@pytest.mark.parametrize("via_web", [False, True])
+async def test_oss_upload_oversized_declared_size_returns_413_and_cleans_temp(
+    authenticated_client: Client,
+    device_client: DeviceClient,
+    client: TestClient,
+    storage_root: Path,
+    via_web: bool,
+) -> None:
+    """Single-shot uploads exceeding device or web declared size return JSON 413 with clean temp."""
+    if via_web:
+        apply_vo = await WebClient(authenticated_client).upload_apply(
+            0, "big.bin", 128, hashlib.md5(b"x" * 128).hexdigest()
+        )
+    else:
+        apply_vo = await device_client.upload_apply("big.bin", "/big.bin", 128, "T")
+    assert apply_vo.full_upload_url and apply_vo.inner_name
+
+    data = FormData()
+    data.add_field("file", b"X" * 2048, filename="big.bin")
+    resp = await client.post(_rel_url(apply_vo.full_upload_url), data=data)
+    assert resp.status == HTTPStatus.REQUEST_ENTITY_TOO_LARGE
+    assert await resp.json() == {
+        "success": False,
+        "errorCode": ErrorCode.PAYLOAD_TOO_LARGE.value,
+        "errorMsg": "Upload exceeds maximum allowed size of 128 bytes.",
+    }
+    assert not await client.app[BLOB_STORAGE_KEY].exists(
+        USER_DATA_BUCKET, apply_vo.inner_name
+    )
+    _assert_clean_temp(storage_root)
+
+
+@pytest.mark.parametrize("above_ceiling", [False, True])
+async def test_oss_upload_oversized_raw_tcp_drain_vs_hard_ceiling(
+    device_client: DeviceClient,
+    client: TestClient,
+    storage_root: Path,
+    above_ceiling: bool,
+) -> None:
+    """Raw TCP clients without Expect: 100-continue get JSON 413 without resets; abusive bodies close immediately."""
+    apply_vo = await device_client.upload_apply("tcp.bin", "/tcp.bin", 128, "T")
+    assert apply_vo.full_upload_url and apply_vo.inner_name
+    body, content_type = _multipart_bytes(b"Z" * (64 * 1024), "tcp.bin")
+    content_length = 10 * 1024 * 1024 if above_ceiling else len(body)
+    headers = (
+        f"POST {_rel_url(apply_vo.full_upload_url)} HTTP/1.1\r\n"
+        f"Host: {client.host}:{client.port}\r\n"
+        f"Content-Type: {content_type}\r\n"
+        f"Content-Length: {content_length}\r\n"
+        "Connection: close\r\n\r\n"
+    ).encode()
+
+    drain_cap = 1024 if above_ceiling else constants.MAX_UPLOAD_DRAIN_BYTES
+    with patch.object(constants, "MAX_UPLOAD_DRAIN_BYTES", drain_cap):
+        reader, writer = await asyncio.open_connection(client.host, client.port)
+        try:
+            writer.write(headers)
+            await writer.drain()
+            if not above_ceiling:
+                for offset in range(0, len(body), 8192):
+                    writer.write(body[offset : offset + 8192])
+                    await writer.drain()
+            raw_resp = await asyncio.wait_for(reader.read(), timeout=5.0)
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    head, _, raw_json = raw_resp.partition(b"\r\n\r\n")
+    assert b"413" in head.split(b"\r\n", 1)[0]
+    if above_ceiling:
+        assert b"Connection: close" in head
+    assert (
+        json.loads(raw_json.decode("utf-8"))["errorCode"]
+        == ErrorCode.PAYLOAD_TOO_LARGE.value
+    )
+    assert not await client.app[BLOB_STORAGE_KEY].exists(
+        USER_DATA_BUCKET, apply_vo.inner_name
+    )
+    _assert_clean_temp(storage_root)
+
+
+@pytest.mark.parametrize(
+    ("payload_size", "drain_cap", "expect_close"),
+    [(1024, 8192, False), (32 * 1024, 1024, True)],
+)
+async def test_oss_upload_chunked_encoding_drain_and_ceiling(
+    device_client: DeviceClient,
+    client: TestClient,
+    storage_root: Path,
+    payload_size: int,
+    drain_cap: int,
+    expect_close: bool,
+) -> None:
+    """Chunked-encoding uploads exceeding MAX_UPLOAD_SIZE drain cleanly within budget or close over ceiling."""
+    apply_vo = await device_client.upload_apply("c.bin", "/c.bin", 0, "T")
+    assert apply_vo.full_upload_url and apply_vo.inner_name
+    body, content_type = _multipart_bytes(b"B" * payload_size, "c.bin")
+
+    with (
+        patch.object(constants, "MAX_UPLOAD_SIZE", 512),
+        patch.object(constants, "MAX_UPLOAD_DRAIN_BYTES", drain_cap),
+    ):
+        resp = await client.post(
+            _rel_url(apply_vo.full_upload_url),
+            data=_chunk_iter(body),
+            headers={"Content-Type": content_type},
+        )
+    assert resp.status == HTTPStatus.REQUEST_ENTITY_TOO_LARGE
+    assert (resp.headers.get("Connection") == "close") is expect_close
+    assert (await resp.json())["errorCode"] == ErrorCode.PAYLOAD_TOO_LARGE.value
+    assert not await client.app[BLOB_STORAGE_KEY].exists(
+        USER_DATA_BUCKET, apply_vo.inner_name
+    )
+    _assert_clean_temp(storage_root)
+
+
+@pytest.mark.parametrize(("part_number", "total_chunks"), [(0, 1), (-1, 2), (3, 2)])
+async def test_oss_upload_part_rejects_invalid_part_bounds(
+    device_client: DeviceClient,
+    client: TestClient,
+    part_number: int,
+    total_chunks: int,
+) -> None:
+    """Invalid partNumber / totalChunks query params return 400 without writing chunks."""
+    apply_vo = await device_client.upload_apply("p.bin", "/p.bin", 100, "T")
+    assert apply_vo.part_upload_url and apply_vo.inner_name
+    data = FormData()
+    data.add_field("file", b"abc", filename="p.bin")
+    resp = await client.post(
+        _rel_url(apply_vo.part_upload_url),
+        data=data,
+        params={
+            "uploadId": "u",
+            "partNumber": part_number,
+            "totalChunks": total_chunks,
+        },
+    )
+    assert resp.status == HTTPStatus.BAD_REQUEST
+
+
+async def test_oss_upload_part_oversized_chunk_and_merge_cleanup(
+    device_client: DeviceClient,
+    client: TestClient,
+    storage_root: Path,
+) -> None:
+    """Chunked OSS uploads reject oversized parts and oversized merged totals, cleaning temp and chunk files."""
+    blob_storage = client.app[BLOB_STORAGE_KEY]
+
+    # Single oversized chunk
+    apply1 = await device_client.upload_apply("p.bin", "/p.bin", 100, "T")
+    assert apply1.part_upload_url and apply1.inner_name
+    big = FormData()
+    big.add_field("file", b"P" * 256, filename="p.bin")
+    resp_big = await client.post(
+        _rel_url(apply1.part_upload_url),
+        data=big,
+        params={"uploadId": "u1", "partNumber": 1, "totalChunks": 1},
+    )
+    assert resp_big.status == HTTPStatus.REQUEST_ENTITY_TOO_LARGE
+    assert not await blob_storage.exists(
+        USER_DATA_BUCKET, get_file_chunk_path(apply1.inner_name, 1)
+    )
+
+    # Two valid parts whose merged total exceeds declared size
+    apply2 = await device_client.upload_apply("m.bin", "/m.bin", 100, "T")
+    assert apply2.part_upload_url and apply2.inner_name
+    for part_no in (1, 2):
+        part = FormData()
+        part.add_field("file", b"1" * 70, filename="m.bin")
+        resp = await client.post(
+            _rel_url(apply2.part_upload_url),
+            data=part,
+            params={"uploadId": "u2", "partNumber": part_no, "totalChunks": 2},
+        )
+        expected = (
+            HTTPStatus.OK if part_no == 1 else HTTPStatus.REQUEST_ENTITY_TOO_LARGE
+        )
+        assert resp.status == expected
+
+    for key in (
+        get_file_chunk_path(apply2.inner_name, 1),
+        get_file_chunk_path(apply2.inner_name, 2),
+        apply2.inner_name,
+    ):
+        assert not await blob_storage.exists(USER_DATA_BUCKET, key)
+    _assert_clean_temp(storage_root)
