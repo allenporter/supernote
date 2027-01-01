@@ -27,6 +27,7 @@ from supernote.server.utils.pdf_mark import (
     _white_to_alpha,
     merge_pdf_marked_document,
     pdf_mark_page_identities,
+    render_pdf_cover_sync,
     render_pdf_marked_page,
     render_pdf_page,
 )
@@ -590,3 +591,21 @@ def test_render_pdf_page_rejects_out_of_range_index(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError):
         render_pdf_page(pdf_path, 99, max_dimension=512)
+
+
+def test_render_pdf_cover_sync_rejects_corrupt_bytes() -> None:
+    """Corrupt bytes fail at document open and degrade to no cover, not a crash."""
+    assert render_pdf_cover_sync(b"not even close to a PDF header") is None
+
+
+def test_render_pdf_cover_sync_rejects_truncated_pdf() -> None:
+    """A valid header with truncated content must not raise out of the cover path."""
+    truncated = _make_pdf()[:200]
+    assert render_pdf_cover_sync(truncated) is None
+
+
+def test_render_pdf_cover_sync_returns_page_zero_png() -> None:
+    image_bytes = render_pdf_cover_sync(_make_pdf())
+    assert image_bytes is not None
+    with Image.open(BytesIO(image_bytes)) as image:
+        assert image.format == "PNG"

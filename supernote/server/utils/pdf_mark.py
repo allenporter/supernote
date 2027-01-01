@@ -22,7 +22,6 @@ from reportlab.pdfgen.canvas import Canvas
 from supernote.notebook.exceptions import SupernoteLibException
 from supernote.notebook.fileformat import Notebook
 from supernote.notebook.mark import MarkHighlight, MarkSidecar, load_mark_sidecar
-from supernote.notebook.schema import SupernoteMetadata
 
 logger = logging.getLogger(__name__)
 
@@ -53,10 +52,6 @@ PDF_COVER_MAX_DIMENSION = 600
 PDF_MARK_MAX_PAGES = 100
 PDF_MARK_MAX_PAGE_POINTS = 20_000
 _PDFIUM_LOCK = threading.Lock()
-
-
-def _read_mark_metadata(mark_path: str | Path) -> SupernoteMetadata:
-    return _load_mark_sidecar(mark_path).metadata
 
 
 def _load_mark_sidecar(mark_path: str | Path) -> MarkSidecar:
@@ -96,7 +91,6 @@ def pdf_mark_page_identities(
 
 def _decode_page_geometry(
     pdf_path: str | Path,
-    mark_path: str | Path,
     page_index: int,
 ) -> tuple[float, float]:
     """Return `(page_width, page_height)` in PDF points for one page.
@@ -136,7 +130,7 @@ def render_pdf_marked_page(
     """Render one PDF page and its Supernote ink/highlights to a composite PNG."""
     # Only the PDFium C calls need `_PDFIUM_LOCK`; sidecar decoding, geometry,
     # and PIL compositing run outside it so concurrent renders overlap.
-    page_width, page_height = _decode_page_geometry(pdf_path, mark_path, page_index)
+    page_width, page_height = _decode_page_geometry(pdf_path, page_index)
     _validate_page_dimensions(page_width, page_height, page_index)
 
     sidecar = _load_mark_sidecar(mark_path)
@@ -240,8 +234,11 @@ def render_pdf_cover_sync(pdf_bytes: bytes) -> bytes | None:
     if not pdf_bytes:
         return None
     with _PDFIUM_LOCK:
-        document = pdfium.PdfDocument(pdf_bytes)
+        document: pdfium.PdfDocument | None = None
         try:
+            # Opening can itself fail on corrupt or encrypted bytes, so it must
+            # sit inside the guarded block.
+            document = pdfium.PdfDocument(pdf_bytes)
             if len(document) == 0:
                 return None
             pdf_page = document[0]
@@ -262,7 +259,8 @@ def render_pdf_cover_sync(pdf_bytes: bytes) -> bytes | None:
             logger.debug("Unable to render PDF cover thumbnail", exc_info=True)
             return None
         finally:
-            document.close()
+            if document is not None:
+                document.close()
 
     output = io.BytesIO()
     image.save(output, format="PNG", compress_level=6)
@@ -279,7 +277,8 @@ def merge_pdf_marked_document(
     sidecar = _load_mark_sidecar(mark_path)
     reader = PdfReader(pdf_path, strict=False)
     _validate_pdf_reader(reader)
-    writer = PdfWriter(clone_from=pdf_path)
+    # Clone from the already-parsed reader instead of re-parsing the path.
+    writer = PdfWriter(clone_from=reader)
 
     for page_index, page in enumerate(writer.pages):
         if page.rotation:
@@ -446,9 +445,10 @@ def _render_mark_overlay(
 
     if mark_page_index is not None:
         mark_page = sidecar.page(mark_page_index)
-        mark_rgb = mark_page.ink_image()
+        # One native decode produces both the ink raster and the white-ink mask.
+        mark_rgb, white_mask = mark_page.render_ink()
         mark_rgba = _white_to_alpha(mark_rgb, canvas_size)
-        _punch_white_ink(mark_rgba, mark_page.white_ink_mask(), canvas_size)
+        _punch_white_ink(mark_rgba, white_mask, canvas_size)
         overlay = Image.alpha_composite(overlay, mark_rgba)
 
     result: Image.Image | None = None if overlay.getbbox() is None else overlay
