@@ -4,6 +4,7 @@ import io
 import time
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import numpy as np
@@ -30,6 +31,7 @@ from supernote.server.components.processor import (
     ProcessorWorkItem,
     TaskScope,
 )
+from supernote.server.components.processor import recovery as processor_recovery
 from supernote.server.components.processor.page_hashing import PageHashingModule
 from supernote.server.components.search import SearchService
 from supernote.server.components.search.processor import EmbeddingModule
@@ -2756,3 +2758,156 @@ async def test_recover_and_retry_include_non_file_entity_tasks(
     assert await processor_service.queue.get() == ProcessorWorkItem(
         TaskEntityType.SUMMARY, 9, 7001
     )
+
+
+async def test_recover_tasks_does_not_reenqueue_item_completed_mid_scan(
+    processor_service: ProcessorService,
+    session_manager: DatabaseSessionManager,
+) -> None:
+    """Verify recover_tasks skips items whose worker finished between DB query and enqueue."""
+    processing_started = asyncio.Event()
+    allow_finish = asyncio.Event()
+
+    class _GatedModule(SlowModule):
+        async def process(
+            self,
+            file_id: int,
+            session_manager: DatabaseSessionManager,
+            page_index: int | None = None,
+            page_id: str | None = None,
+            **kwargs: object,
+        ) -> None:
+            self.calls.append((file_id, page_index, page_id))
+            processing_started.set()
+            await allow_finish.wait()
+
+    module = _GatedModule("Hashing", 0.0)
+    processor_service.set_modules([module])
+    worker = asyncio.create_task(processor_service.worker_loop(0))
+    processor_service.workers.append(worker)
+
+    try:
+        await processor_service.enqueue_entity(TaskEntityType.FILE, 1, 101)
+        async with asyncio.timeout(2.0):
+            await processing_started.wait()
+
+        real_find = processor_recovery.find_incomplete_work_items
+
+        async def _racing_find_incomplete(sm: DatabaseSessionManager):
+            items = await real_find(sm)
+            assert items == [ProcessorWorkItem(TaskEntityType.FILE, 1, 101)]
+            # Let the worker complete and discard the item before recover_tasks enqueues.
+            allow_finish.set()
+            await processor_service.queue.join()
+            assert processor_service.processing_entities == set()
+            return items
+
+        with patch(
+            "supernote.server.components.processor.service.find_incomplete_work_items",
+            side_effect=_racing_find_incomplete,
+        ):
+            await processor_service.recover_tasks()
+
+        await asyncio.sleep(0.05)
+        assert module.calls == [(101, None, None)]
+        assert processor_service.queue.qsize() == 0
+        assert processor_service.processing_entities == set()
+    finally:
+        allow_finish.set()
+        await processor_service.stop()
+
+
+async def test_recover_missing_tasks_does_not_reenqueue_item_completed_mid_scan(
+    processor_service: ProcessorService,
+    session_manager: DatabaseSessionManager,
+) -> None:
+    """Verify recover_missing_tasks skips items enqueued and completed while the scan ran."""
+    async with session_manager.session() as session:
+        session.add(
+            UserFileDO(
+                id=102,
+                user_id=1,
+                directory_id=0,
+                file_name="mid_scan.note",
+                storage_key="k102",
+                is_active="Y",
+                is_folder="N",
+            )
+        )
+        await session.commit()
+
+    module = SlowModule("Hashing", 0.0)
+    processor_service.set_modules([module])
+    worker = asyncio.create_task(processor_service.worker_loop(0))
+    processor_service.workers.append(worker)
+
+    before_metric = (
+        REGISTRY.get_sample_value("supernote_processor_missing_tasks_recovered_total")
+        or 0.0
+    )
+    real_find_missing = processor_recovery.find_missing_file_work_items
+
+    async def _racing_find_missing(*args: Any, **kwargs: Any):
+        items = await real_find_missing(*args, **kwargs)
+        assert items == [ProcessorWorkItem(TaskEntityType.FILE, 1, 102)]
+        # Item was not in processing_entities at scan start; enqueue & finish it mid-scan.
+        await processor_service.enqueue_entity(TaskEntityType.FILE, 1, 102)
+        await processor_service.queue.join()
+        assert processor_service.processing_entities == set()
+        return items
+
+    try:
+        with patch(
+            "supernote.server.components.processor.service.find_missing_file_work_items",
+            side_effect=_racing_find_missing,
+        ):
+            await processor_service.recover_missing_tasks(user_id=1)
+
+        await asyncio.sleep(0.05)
+        assert module.calls == [(102, None, None)]
+        assert processor_service.queue.qsize() == 0
+        assert processor_service.processing_entities == set()
+        after_metric = (
+            REGISTRY.get_sample_value(
+                "supernote_processor_missing_tasks_recovered_total"
+            )
+            or 0.0
+        )
+        assert after_metric == before_metric
+    finally:
+        await processor_service.stop()
+
+
+async def test_resume_persists_unpaused_before_enabling_workers(
+    session_manager: DatabaseSessionManager,
+    file_service: FileService,
+) -> None:
+    """Verify resume() writes queue_paused='false' before enabling worker execution."""
+    coordination_service = SqliteCoordinationService(session_manager)
+    processor_service = ProcessorService(
+        event_bus=LocalEventBus(),
+        session_manager=session_manager,
+        file_service=file_service,
+        coordination_service=coordination_service,
+        concurrency=0,
+    )
+    await processor_service.pause()
+
+    enabled_during_set_value: list[bool] = []
+    real_set_value = coordination_service.set_value
+
+    async def _spy_set_value(key: str, value: str, ttl: int | None = None) -> None:
+        if key == "queue_paused" and value == "false":
+            enabled_during_set_value.append(processor_service.is_processing_enabled())
+        await real_set_value(key, value, ttl=ttl)
+
+    with (
+        patch.object(coordination_service, "set_value", side_effect=_spy_set_value),
+        patch.object(processor_service, "recover_tasks", return_value=None),
+        patch.object(processor_service, "recover_missing_tasks", return_value=None),
+    ):
+        await processor_service.resume()
+
+    await processor_service.stop()
+    assert enabled_during_set_value == [False]
+    assert processor_service.is_processing_enabled() is True
