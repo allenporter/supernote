@@ -13,17 +13,19 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 
 from aiohttp import web
-from sqlalchemy import select
+from sqlalchemy import delete, select
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import OperationalError
 
-from supernote.models.base import TaskType
+from supernote.models.base import ProcessingStatus, TaskEntityType, TaskType
 from supernote.models.summary import SummaryItem
 from supernote.notebook import PdfConverter, PdfOutlineEntry, PngConverter
 from supernote.notebook import load as load_notebook
@@ -33,6 +35,7 @@ from supernote.server.db.models.note_processing import (
     NotePageContentDO,
     NoteTitleDO,
     NoteTitleTranscriptDO,
+    SystemTaskDO,
 )
 from supernote.server.db.session import DatabaseSessionManager
 from supernote.server.events import (
@@ -44,6 +47,7 @@ from supernote.server.events import (
 )
 from supernote.server.exceptions import FileError, FileNotFound
 from supernote.server.services.blob import BlobStorage
+from supernote.server.services.file import FileService
 from supernote.server.services.user import UserService
 from supernote.server.services.vfs import VirtualFileSystem
 from supernote.server.utils.image import (
@@ -59,16 +63,29 @@ from supernote.server.utils.paths import (
     get_conversion_pdf_path,
     get_conversion_pdf_prefix,
     get_page_png_path,
+    get_pdf_cover_png_path,
+    get_pdf_mark_conversion_path,
+    get_pdf_mark_conversion_prefix,
     get_summary_conversion_prefix,
     get_summary_handwriting_prefix,
     get_summary_handwriting_prefix_of,
     is_valid_page_id,
+)
+from supernote.server.utils.pdf_mark import (
+    PdfMarkFiles,
+    is_pdf_filename,
+    merge_pdf_marked_document,
+    render_pdf_cover_sync,
+    render_pdf_marked_page,
+    render_pdf_page,
 )
 
 if TYPE_CHECKING:
     from supernote.server.components.processor import ProcessorService
 
 logger = logging.getLogger(__name__)
+
+MAX_SOURCE_PDF_BYTES: int = 100 * 1024 * 1024
 
 __all__ = [
     "CONVERSION_SERVICE_KEY",
@@ -196,6 +213,7 @@ class ConversionService:
         blob_storage: BlobStorage,
         user_service: UserService,
         processor_service: ProcessorService,
+        file_service: FileService,
         *,
         event_bus: LocalEventBus | None = None,
         notebook_preview: bool = True,
@@ -204,6 +222,7 @@ class ConversionService:
         self.blob_storage = blob_storage
         self.user_service = user_service
         self.processor_service = processor_service
+        self.file_service = file_service
         self.notebook_preview = notebook_preview
         if event_bus is not None:
             event_bus.subscribe(SummaryUpdatedEvent, self._handle_summary_updated)
@@ -274,14 +293,216 @@ class ConversionService:
                 stmt = stmt.where(NotePageContentDO.page_index.in_(page_indices))
             return list((await session.execute(stmt)).scalars().all())
 
+    async def convert_file_cover_to_png(
+        self,
+        user: str,
+        file_id: int,
+        page_indices: set[int] | None = None,
+    ) -> list[int]:
+        """Ensure cover pages of a note or PDF are converted to PNG and return page numbers.
+
+        Notes run only the lightweight preview stages (`PAGE_HASHING` +
+        `PNG_CONVERSION`), so they never trigger OCR or summary processing.
+        PDFs skip the DAG entirely — plain and paired alike: the cover is
+        rendered directly into `CACHE_BUCKET` keyed by the file MD5 (page 0 of
+        the annotated composite for paired PDFs), which avoids inserting
+        synthetic metadata rows and rejects nothing based on the document's
+        page count.
+        """
+        user_id = await self.user_service.get_user_id(user)
+
+        async with self.session_manager.session() as session:
+            row = (
+                await session.execute(
+                    select(
+                        UserFileDO.file_name, UserFileDO.storage_key, UserFileDO.md5
+                    ).where(
+                        UserFileDO.id == file_id,
+                        UserFileDO.user_id == user_id,
+                        UserFileDO.is_active == "Y",
+                        UserFileDO.is_folder == "N",
+                    )
+                )
+            ).one_or_none()
+        if row is None or row.storage_key is None:
+            raise FileNotFound(f"Note file {file_id} not found")
+        file_name, file_md5 = row.file_name, row.md5
+        storage_key = row.storage_key
+
+        if is_pdf_filename(file_name):
+            pair = await self.file_service.get_pdf_mark_pair(
+                file_id=file_id, user_id=user_id
+            )
+            return await self._convert_pdf_cover_to_png(
+                user_id,
+                file_id,
+                storage_key,
+                file_md5,
+                pair=pair,
+                page_indices=page_indices,
+            )
+
+        task_types = {TaskType.PAGE_HASHING, TaskType.PNG_CONVERSION}
+
+        try:
+            converted = await self.processor_service.process_file(
+                file_id,
+                user_id=user_id,
+                task_types=task_types,
+                page_indices=page_indices,
+            )
+        except Exception:
+            # Cover previews are best-effort: an unrenderable file (encrypted,
+            # oversized, corrupt) must degrade to `url: null` like the disabled-
+            # preview paths instead of failing the request.
+            logger.warning(
+                "Cover conversion raised for file %s; returning no cover",
+                file_id,
+                exc_info=True,
+            )
+            converted = False
+        if not converted:
+            await self._discard_failed_preview_tasks(user_id, file_id, task_types)
+            return []
+
+        async with self.session_manager.session() as session:
+            stmt = (
+                select(NotePageContentDO.page_index)
+                .where(
+                    NotePageContentDO.file_id == file_id,
+                    NotePageContentDO.page_id != "",
+                )
+                .order_by(NotePageContentDO.page_index)
+            )
+            if page_indices is not None:
+                stmt = stmt.where(NotePageContentDO.page_index.in_(page_indices))
+            return list((await session.execute(stmt)).scalars().all())
+
+    async def _convert_pdf_cover_to_png(
+        self,
+        user_id: int,
+        file_id: int,
+        storage_key: str,
+        file_md5: str | None,
+        *,
+        pair: PdfMarkFiles | None,
+        page_indices: set[int] | None = None,
+    ) -> list[int]:
+        """Render a PDF cover directly into CACHE_BUCKET, bypassing the processor DAG.
+
+        Works for plain and paired PDFs alike: a paired cover is page 0 of the
+        annotated composite, a plain cover is page 0 of the document. No
+        synthetic `NotePageMetadataDO` rows are inserted and there is no
+        page-count limit, so a cover can be produced for any size of document.
+        The render is keyed by the file MD5 so resyncs invalidate it, and
+        corrupt or oversized PDFs degrade to no cover (the caller falls back to
+        the generic PDF icon). Reads are capped at `MAX_SOURCE_PDF_BYTES` so an
+        oversized document cannot exhaust memory before the render fails.
+        """
+        if not file_md5:
+            return []
+        wanted = {0} if page_indices is None else set(page_indices)
+        if 0 not in wanted:
+            return []
+        cover_key = get_pdf_cover_png_path(user_id, file_id, file_md5)
+        if await self.blob_storage.exists(CACHE_BUCKET, cover_key):
+            return [0]
+        try:
+            pdf_bytes = await self.blob_storage.get_bytes(
+                USER_DATA_BUCKET, storage_key, max_bytes=MAX_SOURCE_PDF_BYTES
+            )
+        except (FileNotFoundError, ValueError) as err:
+            logger.debug("Skipping PDF cover render for file %s: %s", file_id, err)
+            return []
+        try:
+            if pair is None:
+                png_bytes = await asyncio.to_thread(render_pdf_cover_sync, pdf_bytes)
+            else:
+                # The annotated composite needs the sidecar on disk; write the
+                # source bytes to a temp path so the file-based renderers can
+                # consume them without touching USER_DATA_BUCKET semantics.
+                with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
+                    tmp.write(pdf_bytes)
+                    tmp_pdf_path = Path(tmp.name)
+                try:
+                    png_bytes = await asyncio.to_thread(
+                        render_pdf_marked_page,
+                        tmp_pdf_path,
+                        pair.mark_path,
+                        0,
+                    )
+                finally:
+                    tmp_pdf_path.unlink(missing_ok=True)
+        except Exception as err:
+            # Cover previews are best-effort: an unrenderable document
+            # (encrypted, oversized, corrupt) degrades to no cover instead of
+            # failing the request.
+            logger.warning(
+                "PDF cover render failed for file %s; returning no cover",
+                file_id,
+                exc_info=err,
+            )
+            return []
+        if png_bytes is None:
+            return []
+        await self.blob_storage.put(CACHE_BUCKET, cover_key, png_bytes)
+        return [0]
+
+    async def _discard_failed_preview_tasks(
+        self, user_id: int, file_id: int, task_types: set[TaskType]
+    ) -> None:
+        """Delete FAILED checkpoints left by a best-effort cover preview render.
+
+        Without this, an unrenderable file (encrypted, oversized, corrupt) keeps
+        non-COMPLETED `SystemTaskDO` rows that startup recovery and the stalled-
+        task poller would re-enqueue into the full background DAG forever —
+        including AI stages the operator may have disabled.
+        """
+        async with self.session_manager.session() as session:
+            result = cast(
+                CursorResult[Any],
+                await session.execute(
+                    delete(SystemTaskDO).where(
+                        SystemTaskDO.user_id == user_id,
+                        SystemTaskDO.entity_type == TaskEntityType.FILE.value,
+                        SystemTaskDO.entity_id == file_id,
+                        SystemTaskDO.task_type.in_(task_types),
+                        SystemTaskDO.status == ProcessingStatus.FAILED,
+                    )
+                ),
+            )
+            deleted = result.rowcount
+            await session.commit()
+        if deleted:
+            logger.info(
+                "Discarded %d failed preview task row(s) for file %s",
+                deleted,
+                file_id,
+            )
+
     async def get_note_png_page(
         self, user: str, file_id: int, page_no: int
     ) -> ConvertedBlob | None:
-        """Resolve the CACHE_BUCKET blob and user-friendly filename for a converted note page PNG."""
+        """Resolve the CACHE_BUCKET blob and user-friendly filename for a converted note or PDF cover PNG."""
         resolved = await self._get_note_node_or_none(user, file_id)
         if not resolved:
             return None
-        _, node = resolved
+        user_id, node = resolved
+
+        if is_pdf_filename(node.file_name):
+            # PDF covers live at an MD5-keyed path with no NotePageContentDO
+            # row, so resolve them directly before the page-content lookup. A
+            # paired PDF's cover renders through the same key regardless of
+            # whether the background pipeline also produced page rows; any
+            # recorded page renders fall through to the lookup below.
+            if page_no == 0 and node.md5:
+                cover_key = get_pdf_cover_png_path(user_id, file_id, node.md5)
+                if await self.blob_storage.exists(CACHE_BUCKET, cover_key):
+                    stem = Path(node.file_name).stem or f"pdf_{file_id}"
+                    return ConvertedBlob(
+                        storage_key=cover_key,
+                        file_name=f"{stem}_page_0.png",
+                    )
 
         async with self.session_manager.session() as session:
             stmt = select(NotePageContentDO.page_id).where(
@@ -388,6 +609,67 @@ class ConversionService:
             page_no_list=page_no_list,
         )
         await self.blob_storage.put(CACHE_BUCKET, pdf_storage_key, pdf_bytes)
+
+    async def convert_pdf_mark_to_pdf(self, user: str, file_id: int) -> None:
+        """Merge a PDF with its `.pdf.mark` sidecar and cache the searchable export.
+
+        Re-renders only when the current (pdf_md5, mark_md5) revision is not
+        already cached, so repeat views of unchanged files skip the merge.
+        """
+        user_id = await self.user_service.get_user_id(user)
+        pair = await self.file_service.get_pdf_mark_pair(
+            file_id=file_id, user_id=user_id
+        )
+        if pair is None:
+            raise FileNotFound(f"Paired PDF and mark file {file_id} not found")
+        storage_key = get_pdf_mark_conversion_path(
+            user_id,
+            file_id,
+            pair.pdf_md5,
+            pair.mark_md5,
+        )
+        if await self.blob_storage.exists(CACHE_BUCKET, storage_key):
+            return
+        pdf_bytes = await asyncio.to_thread(
+            merge_pdf_marked_document,
+            pair.pdf_path,
+            pair.mark_path,
+        )
+        await self.blob_storage.put(CACHE_BUCKET, storage_key, pdf_bytes)
+
+    async def get_pdf_marked_pdf(self, user: str, file_id: int) -> ConvertedBlob | None:
+        """Resolve the current marked-PDF export cache and its download filename."""
+        try:
+            user_id = await self.user_service.get_user_id(user)
+        except ValueError:
+            return None
+        pair = await self.file_service.get_pdf_mark_pair(
+            file_id=file_id, user_id=user_id
+        )
+        if pair is None:
+            return None
+        storage_key = get_pdf_mark_conversion_path(
+            user_id,
+            file_id,
+            pair.pdf_md5,
+            pair.mark_md5,
+        )
+        if not await self.blob_storage.exists(CACHE_BUCKET, storage_key):
+            return None
+        async with self.session_manager.session() as session:
+            file_name = (
+                await session.execute(
+                    select(UserFileDO.file_name).where(
+                        UserFileDO.id == file_id,
+                        UserFileDO.user_id == user_id,
+                    )
+                )
+            ).scalar_one_or_none()
+        stem = Path(file_name).stem if file_name else f"document_{file_id}"
+        return ConvertedBlob(
+            storage_key=storage_key,
+            file_name=f"{stem}-annotated.pdf",
+        )
 
     async def get_note_pdf(
         self, user: str, file_id: int, page_no_list: list[int] | None = None
@@ -563,23 +845,82 @@ class ConversionService:
                     "Failed to delete stale conversion blob %s: %s", pdf_key, err
                 )
 
+    async def _delete_pdf_mark_conversion_blobs(
+        self, user_id: int, file_id: int
+    ) -> None:
+        """Delete every cached merged PDF+mark export for a file (all revisions)."""
+        prefix = get_pdf_mark_conversion_prefix(user_id, file_id)
+        for pdf_key in await self.blob_storage.list_blobs(CACHE_BUCKET, prefix):
+            try:
+                await self.blob_storage.delete(CACHE_BUCKET, pdf_key)
+            except (FileNotFoundError, OSError) as err:
+                logger.warning(
+                    "Failed to delete stale marked-PDF blob %s: %s", pdf_key, err
+                )
+
+    async def _delete_pdf_cover_blob(
+        self, user_id: int, file_id: int, file_md5: str
+    ) -> None:
+        """Delete the cached first-page cover PNG for a specific PDF revision."""
+        try:
+            cover_key = get_pdf_cover_png_path(user_id, file_id, file_md5)
+        except ValueError:
+            return
+        try:
+            await self.blob_storage.delete(CACHE_BUCKET, cover_key)
+        except (FileNotFoundError, OSError) as err:
+            logger.warning(
+                "Failed to delete stale PDF cover blob %s: %s", cover_key, err
+            )
+
     async def _handle_vfs_content_updated(self, event: VfsContentUpdatedEvent) -> None:
         """Remove stale cached PDF exports when a file's content MD5 changes."""
-        if event.old_md5 and event.old_md5 != event.new_md5:
-            await self._delete_conversion_pdf_blobs(
-                user_id=event.user_id,
-                file_id=event.item_id,
-                file_md5=event.old_md5,
+        if not (event.old_md5 and event.old_md5 != event.new_md5):
+            return
+        await self._delete_conversion_pdf_blobs(
+            user_id=event.user_id,
+            file_id=event.item_id,
+            file_md5=event.old_md5,
+        )
+        await self._delete_pdf_cover_blob(event.user_id, event.item_id, event.old_md5)
+        # Merged PDF+mark exports are revision-addressed by both source MD5s and
+        # live under the *PDF's* file-id namespace; a content change on the
+        # sidecar half must therefore sweep the paired PDF's key space too.
+        if event.name.lower().endswith(".pdf.mark"):
+            pdf_id = await self.file_service.get_paired_pdf_id_for_mark(
+                mark_file_id=event.item_id, user_id=event.user_id
             )
+            if pdf_id is not None:
+                await self._delete_pdf_mark_conversion_blobs(event.user_id, pdf_id)
+        else:
+            await self._delete_pdf_mark_conversion_blobs(event.user_id, event.item_id)
 
     async def _handle_vfs_item_purged(self, event: VfsItemPurgedEvent) -> None:
         """Remove cached PDF exports when a file is permanently purged."""
-        if not event.is_folder and event.md5:
+        if event.is_folder:
+            return
+        if event.md5:
             await self._delete_conversion_pdf_blobs(
                 user_id=event.user_id,
                 file_id=event.item_id,
                 file_md5=event.md5,
             )
+            await self._delete_pdf_cover_blob(event.user_id, event.item_id, event.md5)
+        # Purging either half of a pair leaves its merged-export revisions
+        # orphaned. Merged exports live under the *PDF's* file-id namespace, so
+        # when the purged node is a sidecar (whose row may already be gone),
+        # resolve the paired PDF by name instead of sweeping the sidecar's own
+        # (unused) key space.
+        if event.name.lower().endswith(".pdf.mark"):
+            pdf_id = await self.file_service.find_paired_pdf_id_by_name(
+                user_id=event.user_id,
+                mark_name=event.name,
+                directory_id=event.parent_id,
+            )
+            if pdf_id is not None:
+                await self._delete_pdf_mark_conversion_blobs(event.user_id, pdf_id)
+        else:
+            await self._delete_pdf_mark_conversion_blobs(event.user_id, event.item_id)
 
     async def _get_page_id(self, file_id: int, page_index: int) -> str | None:
         """Look up the `NotePageContentDO.page_id` for `(file_id, page_index)`."""
@@ -634,6 +975,91 @@ class ConversionService:
         except FileNotFoundError:
             return None
 
+    async def _load_pdf_page_png(
+        self,
+        *,
+        user_id: int,
+        file_id: int,
+        page_index: int,
+    ) -> tuple[str, bytes] | None:
+        """Resolve or generate a composite PNG for a PDF page."""
+        page_id = await self._get_page_id(file_id, page_index)
+        if page_id is not None:
+            png_key = get_page_png_path(file_id, page_id)
+            try:
+                return page_id, await self.blob_storage.get_bytes(
+                    CACHE_BUCKET,
+                    png_key,
+                    max_bytes=MAX_SOURCE_IMAGE_BYTES,
+                )
+            except FileNotFoundError:
+                pass
+
+        # The processor DAG has no PDF support on this branch, so the direct
+        # render path below is authoritative for every PDF page; there is no
+        # fallback pipeline to trigger.
+        return await self._render_pdf_page_direct(
+            user_id=user_id, file_id=file_id, page_index=page_index
+        )
+
+    async def _render_pdf_page_direct(
+        self,
+        *,
+        user_id: int,
+        file_id: int,
+        page_index: int,
+    ) -> tuple[str, bytes] | None:
+        """Render one PDF page straight from disk without the processor DAG.
+
+        Used as a fallback when no synthetic page identities exist yet (plain
+        PDFs before the paired-PDF pipeline slice lands): page 0 reuses the
+        cached cover render, other pages composite on demand.
+        """
+        async with self.session_manager.session() as session:
+            row = (
+                await session.execute(
+                    select(UserFileDO.md5, UserFileDO.storage_key).where(
+                        UserFileDO.id == file_id,
+                        UserFileDO.user_id == user_id,
+                        UserFileDO.is_active == "Y",
+                        UserFileDO.is_folder == "N",
+                    )
+                )
+            ).one_or_none()
+
+        pair = await self.file_service.get_pdf_mark_pair(
+            file_id=file_id, user_id=user_id
+        )
+
+        if pair is not None:
+            png_bytes = await asyncio.to_thread(
+                render_pdf_marked_page,
+                str(pair.pdf_path),
+                str(pair.mark_path),
+                page_index,
+            )
+            return f"pdf{page_index + 1}", png_bytes
+
+        file_md5, storage_key = (row.md5, row.storage_key) if row else (None, None)
+
+        if page_index == 0 and file_md5:
+            cover_key = get_pdf_cover_png_path(user_id, file_id, file_md5)
+            if await self.blob_storage.exists(CACHE_BUCKET, cover_key):
+                return (
+                    f"pdf{page_index + 1}",
+                    await self.blob_storage.get_bytes(
+                        CACHE_BUCKET,
+                        cover_key,
+                        max_bytes=MAX_SOURCE_IMAGE_BYTES,
+                    ),
+                )
+
+        if not storage_key:
+            return None
+        pdf_path = self.blob_storage.get_blob_path(USER_DATA_BUCKET, storage_key)
+        png_bytes = await asyncio.to_thread(render_pdf_page, pdf_path, page_index)
+        return f"pdf{page_index + 1}", png_bytes
+
     async def _load_standalone_image_bytes(
         self,
         *,
@@ -674,7 +1100,7 @@ class ConversionService:
         page_index: int = 0,
         max_dimension: int = DEFAULT_MAX_IMAGE_DIMENSION,
     ) -> PageImage | None:
-        """Return a normalized PNG `PageImage` for a `.note` page or standalone image.
+        """Return a normalized PNG `PageImage` for a `.note`/PDF page or standalone image.
 
         Returns `None` when the file or page is not accessible or does not exist.
 
@@ -707,8 +1133,9 @@ class ConversionService:
             return None
 
         is_note = file_do.file_name.lower().endswith(".note")
+        is_pdf = is_pdf_filename(file_do.file_name)
         is_image = is_image_filename(file_do.file_name)
-        if not is_note and not is_image:
+        if not is_note and not is_image and not is_pdf:
             raise ValueError(
                 f"Unsupported file type for get_page_image: '{file_do.file_name}'."
             )
@@ -716,7 +1143,14 @@ class ConversionService:
         if is_image and page_index != 0:
             return None
 
-        if is_note:
+        loaded: tuple[str, bytes] | None
+        if is_pdf:
+            loaded = await self._load_pdf_page_png(
+                user_id=user_id,
+                file_id=file_id,
+                page_index=page_index,
+            )
+        elif is_note:
             loaded = await self._load_note_page_png(
                 user_id=user_id,
                 file_id=file_id,

@@ -13,8 +13,10 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from sqlalchemy import select
+
 from supernote.models.base import BooleanEnum
-from supernote.server.constants import CATEGORY_CONTAINERS
+from supernote.server.constants import CATEGORY_CONTAINERS, USER_DATA_BUCKET
 from supernote.server.exceptions import (
     AccessDenied,
     FileError,
@@ -35,6 +37,7 @@ from ..events import (
     VfsItemMovedEvent,
 )
 from ..metrics import init_oss_and_upload_metrics
+from ..utils.pdf_mark import PdfMarkFiles, is_pdf_filename
 from .blob import BlobStorage
 from .file_recycle import BlobReferenceProvider, FileRecycleManager, RecycleEntity
 from .file_uploads import FileUploadCoordinator
@@ -984,3 +987,127 @@ class FileService:
                 file_entities.append(entity)
 
             return file_entities
+
+    async def get_pdf_mark_pair(
+        self,
+        file_id: int,
+        user_id: int,
+    ) -> PdfMarkFiles | None:
+        """Resolve the active PDF and same-directory `.pdf.mark` sidecar, if both exist.
+
+        Returns `None` when the file is not a PDF, has no active sidecar in the
+        same directory, or either blob is missing from storage.
+        """
+        async with self.session_manager.session() as session:
+            pdf = (
+                await session.execute(
+                    select(UserFileDO).where(
+                        UserFileDO.id == file_id,
+                        UserFileDO.user_id == user_id,
+                        UserFileDO.is_active == "Y",
+                        UserFileDO.is_folder == "N",
+                    )
+                )
+            ).scalar_one_or_none()
+            if (
+                pdf is None
+                or pdf.storage_key is None
+                or not is_pdf_filename(pdf.file_name)
+            ):
+                return None
+            mark = (
+                await session.execute(
+                    select(UserFileDO).where(
+                        UserFileDO.user_id == user_id,
+                        UserFileDO.directory_id == pdf.directory_id,
+                        UserFileDO.file_name == f"{pdf.file_name}.mark",
+                        UserFileDO.is_active == "Y",
+                        UserFileDO.is_folder == "N",
+                    )
+                )
+            ).scalar_one_or_none()
+            if mark is None or mark.storage_key is None:
+                return None
+            pdf_path = self.blob_storage.get_blob_path(
+                USER_DATA_BUCKET, pdf.storage_key
+            )
+            mark_path = self.blob_storage.get_blob_path(
+                USER_DATA_BUCKET, mark.storage_key
+            )
+            if not pdf_path.is_file() or not mark_path.is_file():
+                return None
+            return PdfMarkFiles(
+                pdf_file_id=pdf.id,
+                pdf_path=pdf_path,
+                mark_path=mark_path,
+                pdf_md5=pdf.md5 or pdf.storage_key,
+                mark_md5=mark.md5 or mark.storage_key,
+            )
+
+    async def get_paired_pdf_id_for_mark(
+        self,
+        *,
+        mark_file_id: int,
+        user_id: int,
+    ) -> int | None:
+        """Find a same-directory PDF when an uploaded `.pdf.mark` sidecar changes."""
+        async with self.session_manager.session() as session:
+            mark = (
+                await session.execute(
+                    select(UserFileDO).where(
+                        UserFileDO.id == mark_file_id,
+                        UserFileDO.user_id == user_id,
+                        UserFileDO.is_active == "Y",
+                        UserFileDO.is_folder == "N",
+                    )
+                )
+            ).scalar_one_or_none()
+            if mark is None or not mark.file_name.lower().endswith(".pdf.mark"):
+                return None
+            return (
+                await session.execute(
+                    select(UserFileDO.id).where(
+                        UserFileDO.user_id == user_id,
+                        UserFileDO.directory_id == mark.directory_id,
+                        UserFileDO.file_name == mark.file_name[: -len(".mark")],
+                        UserFileDO.is_active == "Y",
+                        UserFileDO.is_folder == "N",
+                    )
+                )
+            ).scalar_one_or_none()
+
+    async def find_paired_pdf_id_by_name(
+        self,
+        *,
+        user_id: int,
+        mark_name: str,
+        directory_id: int | None = None,
+    ) -> int | None:
+        """Find a still-active same-directory PDF named `<mark_name>` minus `.mark`.
+
+        Used during recycle-bin purges, when the `.pdf.mark` row itself may already be
+        deleted but its paired PDF may still need its processing artifacts cleaned up.
+        Returns `None` when no active PDF with the matching name exists in that
+        directory (or, when `directory_id` is unknown, anywhere for the user — in
+        which case an ambiguous match across multiple folders also returns `None`
+        rather than guessing, so cleanup never targets the wrong file's artifacts).
+        """
+        if not mark_name.lower().endswith(".pdf.mark"):
+            return None
+        pdf_name = mark_name[: -len(".mark")]
+        async with self.session_manager.session() as session:
+            stmt = select(UserFileDO.id).where(
+                UserFileDO.user_id == user_id,
+                UserFileDO.file_name == pdf_name,
+                UserFileDO.is_active == "Y",
+                UserFileDO.is_folder == "N",
+            )
+            if directory_id is not None:
+                stmt = stmt.where(UserFileDO.directory_id == directory_id)
+            rows = (await session.execute(stmt)).scalars().all()
+        if len(rows) != 1:
+            # Zero matches: nothing paired. Multiple matches (only possible when the
+            # directory is unknown): ambiguous — refuse to pick one so a purge can
+            # never wipe another folder's same-named PDF artifacts.
+            return None
+        return rows[0]
