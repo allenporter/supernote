@@ -312,7 +312,7 @@ async def handle_upload_apply(request: web.Request) -> web.Response:
     except (ValueError, TypeError):
         prospective_size = 0
 
-    await file_service.check_upload_apply_device(
+    quota_headroom = await file_service.check_upload_apply_device(
         user_email, req_data.path, file_name, prospective_size
     )
 
@@ -322,7 +322,12 @@ async def handle_upload_apply(request: web.Request) -> web.Response:
     inner_name = generate_inner_name(file_name, req_data.equipment_no)
     encoded_name = urllib.parse.quote(inner_name)
 
-    extra_claims = {"max_bytes": prospective_size} if prospective_size > 0 else None
+    max_bytes = quota_headroom
+    if prospective_size > 0:
+        max_bytes = (
+            prospective_size if max_bytes is None else min(prospective_size, max_bytes)
+        )
+    extra_claims = {"max_bytes": max_bytes} if max_bytes is not None else None
 
     # Simple Upload URL: /api/oss/upload?path={name}&timestamp={ms}
     base_url = get_request_base_url(request)

@@ -426,15 +426,19 @@ class FileService:
 
     async def check_upload_apply_device(
         self, user: str, path_str: str, filename: str, size: int
-    ) -> None:
+    ) -> int | None:
         """Pre-flight quota and disk headroom check before issuing device upload URLs."""
-        await self._uploads.check_upload_apply_device(user, path_str, filename, size)
+        return await self._uploads.check_upload_apply_device(
+            user, path_str, filename, size
+        )
 
     async def check_upload_apply_web(
         self, user: str, directory_id: int, file_name: str, size: int
-    ) -> None:
+    ) -> int | None:
         """Pre-flight quota and disk headroom check before issuing Web upload URLs."""
-        await self._uploads.check_upload_apply_web(user, directory_id, file_name, size)
+        return await self._uploads.check_upload_apply_web(
+            user, directory_id, file_name, size
+        )
 
     async def finish_upload(
         self,

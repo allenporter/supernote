@@ -12,6 +12,7 @@ import pytest
 from aiohttp import FormData
 from aiohttp.test_utils import TestClient
 from prometheus_client import REGISTRY
+from sqlalchemy import select
 
 from supernote.client.client import Client
 from supernote.client.device import DeviceClient
@@ -23,6 +24,8 @@ from supernote.models.system import FileChunkVO, UploadFileVO
 from supernote.server import constants
 from supernote.server.config import ServerConfig
 from supernote.server.constants import USER_DATA_BUCKET
+from supernote.server.db.models.user import UserDO
+from supernote.server.db.session import DatabaseSessionManager
 from supernote.server.keys import BLOB_STORAGE_KEY
 from supernote.server.metrics import (
     OSSTransferDirection,
@@ -31,6 +34,7 @@ from supernote.server.metrics import (
 )
 from supernote.server.utils.paths import get_file_chunk_path
 from supernote.server.utils.url_signer import UrlSigner
+from tests.fixtures.server import TEST_USERNAME
 
 TEST_USER = "user@example.com"
 
@@ -917,7 +921,10 @@ async def test_oss_upload_chunked_encoding_drain_and_ceiling(
     _assert_clean_temp(storage_root)
 
 
-@pytest.mark.parametrize(("part_number", "total_chunks"), [(0, 1), (-1, 2), (3, 2)])
+@pytest.mark.parametrize(
+    ("part_number", "total_chunks"),
+    [(0, 1), (-1, 2), (3, 2), (1, constants.MAX_UPLOAD_PARTS + 1)],
+)
 async def test_oss_upload_part_rejects_invalid_part_bounds(
     device_client: DeviceClient,
     client: TestClient,
@@ -986,4 +993,83 @@ async def test_oss_upload_part_oversized_chunk_and_merge_cleanup(
         apply2.inner_name,
     ):
         assert not await blob_storage.exists(USER_DATA_BUCKET, key)
+    _assert_clean_temp(storage_root)
+
+
+async def test_oss_upload_zero_declared_size_enforces_user_quota(
+    device_client: DeviceClient,
+    client: TestClient,
+    session_manager: DatabaseSessionManager,
+    storage_root: Path,
+) -> None:
+    """Declaring size=0 at upload_apply still caps OSS streaming at remaining quota headroom."""
+    async with session_manager.session() as session:
+        user = (
+            await session.execute(select(UserDO).where(UserDO.email == TEST_USERNAME))
+        ).scalar_one()
+        user.total_capacity = "500"
+        await session.commit()
+
+    await device_client.upload_content("/used.txt", b"a" * 300, equipment_no="T")
+
+    # Remaining quota is 200 bytes -> streaming 300 bytes with size=0 returns 413
+    apply_over = await device_client.upload_apply("over.bin", "/over.bin", 0, "T")
+    assert apply_over.full_upload_url and apply_over.inner_name
+    over = FormData()
+    over.add_field("file", b"b" * 300, filename="over.bin")
+    resp_over = await client.post(_rel_url(apply_over.full_upload_url), data=over)
+    assert resp_over.status == HTTPStatus.REQUEST_ENTITY_TOO_LARGE
+    assert not await client.app[BLOB_STORAGE_KEY].exists(
+        USER_DATA_BUCKET, apply_over.inner_name
+    )
+
+    # Fill remaining 200 bytes (quota 100% full): empty upload succeeds, 1-byte upload fails 413
+    await device_client.upload_content("/fill.txt", b"c" * 200, equipment_no="T")
+    for payload, expected in (
+        (b"", HTTPStatus.OK),
+        (b"x", HTTPStatus.REQUEST_ENTITY_TOO_LARGE),
+    ):
+        apply_vo = await device_client.upload_apply("z.bin", "/z.bin", 0, "T")
+        assert apply_vo.full_upload_url
+        data = FormData()
+        data.add_field("file", payload, filename="z.bin")
+        resp = await client.post(_rel_url(apply_vo.full_upload_url), data=data)
+        assert resp.status == expected
+    _assert_clean_temp(storage_root)
+
+
+async def test_oss_upload_part_enforces_cumulative_cap_on_intermediate_chunks(
+    device_client: DeviceClient,
+    client: TestClient,
+    storage_root: Path,
+) -> None:
+    """Intermediate chunks cannot amplify disk usage beyond max_bytes before the final chunk."""
+    blob_storage = client.app[BLOB_STORAGE_KEY]
+    apply_vo = await device_client.upload_apply("cum.bin", "/cum.bin", 100, "T")
+    assert apply_vo.part_upload_url and apply_vo.inner_name
+    part_url = _rel_url(apply_vo.part_upload_url)
+
+    p1 = FormData()
+    p1.add_field("file", b"1" * 70, filename="cum.bin")
+    assert (
+        await client.post(
+            part_url,
+            data=p1,
+            params={"uploadId": "u", "partNumber": 1, "totalChunks": 3},
+        )
+    ).status == HTTPStatus.OK
+
+    # Part 2 of 3 exceeds remaining 30-byte budget and is rejected before writing .part.2
+    p2 = FormData()
+    p2.add_field("file", b"2" * 70, filename="cum.bin")
+    assert (
+        await client.post(
+            part_url,
+            data=p2,
+            params={"uploadId": "u", "partNumber": 2, "totalChunks": 3},
+        )
+    ).status == HTTPStatus.REQUEST_ENTITY_TOO_LARGE
+    assert not await blob_storage.exists(
+        USER_DATA_BUCKET, get_file_chunk_path(apply_vo.inner_name, 2)
+    )
     _assert_clean_temp(storage_root)
