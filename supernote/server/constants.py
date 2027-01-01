@@ -44,6 +44,11 @@ CACHE_BUCKET = "supernote-cache"
 # Maximum upload size for file uploads
 MAX_UPLOAD_SIZE = 1024 * 1024 * 1024  # 1GB
 
+# Bounded request body drain before returning HTTP 413 so streaming clients
+# can read the JSON error response without hitting TCP ECONNRESET.
+MAX_UPLOAD_DRAIN_BYTES = 16 * 1024 * 1024  # 16 MiB
+UPLOAD_DRAIN_TIMEOUT_SECONDS = 5.0
+
 # Database connection settings
 SQLITE_TIMEOUT_SECONDS = 60.0
 

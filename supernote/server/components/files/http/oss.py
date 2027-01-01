@@ -6,22 +6,25 @@ Web UI:
 - `POST /api/oss/upload`: Single-shot multipart file upload to `USER_DATA_BUCKET`.
 - `POST /api/oss/upload/part` and `POST /api/oss/upload/complete`: Chunked multipart upload assembly.
 - `GET /api/oss/download`: Byte-range streaming downloads from `USER_DATA_BUCKET` (`supernote.server.services.blob.BlobStorage`).
-- `POST /api/oss/summary/upload` and `GET /api/oss/summary/download`: Summary handwriting blob transfer.
+
+Summary handwriting uploads reuse `/api/oss/upload` and `/api/oss/upload/part`.
 """
 
 import asyncio
 import logging
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Mapping
 from http import HTTPStatus
 from pathlib import Path
+from typing import Any
 
 from aiohttp import BodyPartReader, web
 
 from supernote.models.base import create_error_response
 from supernote.models.system import FileChunkParams, FileChunkVO, UploadFileVO
+from supernote.server import constants
 from supernote.server.components.http import stream_blob_response
 from supernote.server.constants import USER_DATA_BUCKET
-from supernote.server.exceptions import InvalidInputError
+from supernote.server.exceptions import InvalidInputError, PayloadTooLarge
 from supernote.server.keys import (
     BLOB_STORAGE_KEY,
     FILE_SERVICE_KEY,
@@ -43,12 +46,56 @@ logger = logging.getLogger(__name__)
 routes = web.RouteTableDef()
 
 
-async def _stream_upload_field(field: BodyPartReader) -> AsyncGenerator[bytes]:
-    """Stream chunks from a multipart field."""
+_MULTIPART_OVERHEAD_BYTES = 64 * 1024  # 64 KiB for headers and boundaries
+
+
+def _resolve_upload_limit(payload: Mapping[str, Any]) -> int:
+    """Return the effective byte limit from signed upload claims and server max."""
+    signed_limit = payload.get("max_bytes")
+    if (
+        isinstance(signed_limit, int)
+        and not isinstance(signed_limit, bool)
+        and signed_limit > 0
+    ):
+        return min(constants.MAX_UPLOAD_SIZE, signed_limit)
+    return constants.MAX_UPLOAD_SIZE
+
+
+def _check_upload_content_length(request: web.Request, max_bytes: int) -> None:
+    """Reject uploads whose declared Content-Length clearly exceeds allowed bounds."""
+    content_length = request.content_length
+    if content_length is None:
+        return
+    max_request_bytes = min(
+        constants.MAX_UPLOAD_SIZE, max_bytes + _MULTIPART_OVERHEAD_BYTES
+    )
+    if content_length > max_request_bytes:
+        raise PayloadTooLarge(
+            f"Upload exceeds maximum allowed size of {max_bytes} bytes."
+        )
+
+
+async def _stream_upload_field(
+    field: BodyPartReader,
+    *,
+    max_bytes: int | None = None,
+) -> AsyncGenerator[bytes]:
+    """Stream chunks from a multipart field, enforcing a byte limit."""
+    limit = constants.MAX_UPLOAD_SIZE if max_bytes is None else max_bytes
+    total_bytes = 0
     while True:
-        chunk = await field.read_chunk(STREAM_CHUNK_SIZE)
+        read_size = min(
+            STREAM_CHUNK_SIZE, max(BodyPartReader.chunk_size, limit - total_bytes + 1)
+        )
+        chunk = await field.read_chunk(read_size)
         if not chunk:
             break
+        total_bytes += len(chunk)
+        if total_bytes > limit:
+            raise PayloadTooLarge(
+                f"Upload exceeds maximum allowed size of {limit} bytes.",
+                bytes_read=total_bytes,
+            )
         yield chunk
 
 
@@ -86,11 +133,16 @@ async def handle_oss_upload(request: web.Request) -> web.Response:
             status=400,
         )
 
+    max_bytes = _resolve_upload_limit(payload)
+    _check_upload_content_length(request, max_bytes)
+
     reader = await request.multipart()
     field = await reader.next()
     if isinstance(field, BodyPartReader) and field.name == "file":
         metadata = await blob_storage.put(
-            USER_DATA_BUCKET, object_name, _stream_upload_field(field)
+            USER_DATA_BUCKET,
+            object_name,
+            _stream_upload_field(field, max_bytes=max_bytes),
         )
         record_oss_transfer_bytes(
             direction=OSSTransferDirection.UPLOAD,
@@ -159,13 +211,18 @@ async def handle_oss_upload_part(request: web.Request) -> web.Response:
             status=400,
         )
 
+    max_bytes = _resolve_upload_limit(payload)
+    _check_upload_content_length(request, max_bytes)
+
     reader = await request.multipart()
     field = await reader.next()
     if isinstance(field, BodyPartReader) and field.name == "file":
         chunk_key = get_file_chunk_path(params.path, params.part_number)
 
         metadata = await blob_storage.put(
-            USER_DATA_BUCKET, chunk_key, _stream_upload_field(field)
+            USER_DATA_BUCKET,
+            chunk_key,
+            _stream_upload_field(field, max_bytes=max_bytes),
         )
         chunk_md5 = metadata.content_md5
         total_bytes = metadata.size
@@ -191,13 +248,31 @@ async def handle_oss_upload_part(request: web.Request) -> web.Response:
                 ]
 
                 async def combined_stream() -> AsyncGenerator[bytes]:
+                    merged_bytes = 0
                     for source_key in source_keys:
                         async for chunk in blob_storage.get(
                             USER_DATA_BUCKET, source_key
                         ):
+                            merged_bytes += len(chunk)
+                            if merged_bytes > max_bytes:
+                                raise PayloadTooLarge(
+                                    f"Upload exceeds maximum allowed size of {max_bytes} bytes.",
+                                    bytes_read=total_bytes,
+                                )
                             yield chunk
 
-                await blob_storage.put(USER_DATA_BUCKET, params.path, combined_stream())
+                try:
+                    await blob_storage.put(
+                        USER_DATA_BUCKET, params.path, combined_stream()
+                    )
+                except PayloadTooLarge:
+                    await asyncio.gather(
+                        *[
+                            blob_storage.delete(USER_DATA_BUCKET, key)
+                            for key in source_keys
+                        ]
+                    )
+                    raise
                 logger.info(f"Successfully merged chunks for {params.path}")
 
                 # Cleanup chunks

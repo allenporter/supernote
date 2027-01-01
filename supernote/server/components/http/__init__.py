@@ -8,7 +8,9 @@ exemptions, and deferred catch-all resource mounting for components declaring
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable, Iterable, Mapping
+from http import HTTPStatus
 from typing import Any
 
 import aiohttp_remotes
@@ -16,10 +18,11 @@ from aiohttp import web
 from aiohttp.typedefs import Middleware
 from aiohttp.web_urldispatcher import SystemRoute
 
-from supernote.models.base import create_error_response
+from supernote.models.base import ErrorCode, create_error_response
+from supernote.server import constants
 from supernote.server.core import ServerCore
 from supernote.server.events import bind_event_actor
-from supernote.server.exceptions import SupernoteError
+from supernote.server.exceptions import PayloadTooLarge, SupernoteError
 from supernote.server.keys import (
     REQUEST_ACTOR_KEY,
     REQUEST_EQUIPMENT_NO_KEY,
@@ -79,6 +82,70 @@ async def _apply_security_headers(
         response.headers.setdefault(name, value)
 
 
+async def _drain_request_body(
+    request: web.Request,
+    *,
+    bytes_read: int = 0,
+) -> bool:
+    """Discard unread request body bytes up to bounded byte and time limits.
+
+    Returns True when the stream reaches EOF cleanly, or False when draining
+    is skipped or aborted because the body exceeds the ceiling or times out.
+    """
+    if request.content.at_eof():
+        return True
+    max_drain_bytes = constants.MAX_UPLOAD_DRAIN_BYTES
+    if (
+        request.content_length is not None
+        and request.content_length - bytes_read > max_drain_bytes
+    ):
+        return False
+
+    drained = 0
+    try:
+        async with asyncio.timeout(constants.UPLOAD_DRAIN_TIMEOUT_SECONDS):
+            while not request.content.at_eof():
+                chunk = await request.content.readany()
+                if not chunk:
+                    break
+                drained += len(chunk)
+                if drained > max_drain_bytes:
+                    return False
+    except (TimeoutError, ConnectionError, OSError):
+        return False
+    return True
+
+
+async def _respond_payload_too_large(
+    request: web.Request,
+    message: str,
+    *,
+    bytes_read: int = 0,
+) -> web.Response:
+    """Drain bounded unread bytes and return a JSON HTTP 413 error response.
+
+    When draining hits the byte or time ceiling, sends `Connection: close`,
+    flushes the JSON response, and closes the protocol immediately so aiohttp
+    does not linger-drain an abusive body.
+    """
+    drained_cleanly = await _drain_request_body(request, bytes_read=bytes_read)
+    response = web.json_response(
+        create_error_response(message, ErrorCode.PAYLOAD_TOO_LARGE).to_dict(),
+        status=HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+    )
+    if not drained_cleanly:
+        response.force_close()
+        try:
+            await response.prepare(request)
+            await response.write_eof()
+        except ConnectionError:
+            pass
+        finally:
+            if request.protocol is not None:
+                request.protocol.force_close()
+    return response
+
+
 @web.middleware
 async def error_handling_middleware(
     request: web.Request,
@@ -87,6 +154,14 @@ async def error_handling_middleware(
     """Translate `SupernoteError` and uncaught exceptions into JSON error responses."""
     try:
         return await handler(request)
+    except PayloadTooLarge as err:
+        return await _respond_payload_too_large(
+            request, err.message, bytes_read=err.bytes_read
+        )
+    except web.HTTPRequestEntityTooLarge as err:
+        return await _respond_payload_too_large(
+            request, err.text or "Payload too large"
+        )
     except web.HTTPException:
         raise
     except SupernoteError as err:

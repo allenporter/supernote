@@ -322,11 +322,13 @@ async def handle_upload_apply(request: web.Request) -> web.Response:
     inner_name = generate_inner_name(file_name, req_data.equipment_no)
     encoded_name = urllib.parse.quote(inner_name)
 
+    extra_claims = {"max_bytes": prospective_size} if prospective_size > 0 else None
+
     # Simple Upload URL: /api/oss/upload?path={name}&timestamp={ms}
     base_url = get_request_base_url(request)
     simple_path = f"/api/oss/upload?path={encoded_name}"
     full_upload_url_path = await url_signer.sign(
-        simple_path, user=request[REQUEST_USER_KEY]
+        simple_path, user=request[REQUEST_USER_KEY], extra_claims=extra_claims
     )
     full_upload_url = f"{base_url}{full_upload_url_path}"
 
@@ -340,7 +342,7 @@ async def handle_upload_apply(request: web.Request) -> web.Response:
     # Client will append &uploadId=...&partNumber=...
     part_path = f"/api/oss/upload/part?path={encoded_name}"
     part_upload_url_path = await url_signer.sign(
-        part_path, user=request[REQUEST_USER_KEY]
+        part_path, user=request[REQUEST_USER_KEY], extra_claims=extra_claims
     )
     part_upload_url = f"{base_url}{part_upload_url_path}"
 
