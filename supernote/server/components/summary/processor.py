@@ -54,6 +54,7 @@ from supernote.server.utils.paths import (
     get_ai_summaries_group_id,
     get_summary_id,
 )
+from supernote.server.utils.pdf_mark import is_pdf_or_mark_filename
 
 from . import SUMMARY_CONFIG_KEY
 from .chunking import (
@@ -167,7 +168,7 @@ class SummaryModule(ProcessorModule):
                     select(UserFileDO.file_name).where(UserFileDO.id == file_id)
                 )
             ).scalar_one_or_none()
-            if not file_name or not file_name.lower().endswith(".note"):
+            if not file_name or not file_name.lower().endswith((".note", ".pdf")):
                 return False
 
             pages = (
@@ -404,6 +405,8 @@ class SummaryModule(ProcessorModule):
             )
             return
 
+        if is_pdf_or_mark_filename(file_do.file_name):
+            custom_type = "pdf"
         chunks = partition_pages(
             formatted_pages,
             max_pages_per_chunk=self.config.max_pages_per_chunk,

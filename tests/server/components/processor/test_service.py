@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 from PIL import Image
 from prometheus_client import REGISTRY
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from supernote.models.base import ProcessingStatus, TaskEntityType, TaskType
 from supernote.notebook import fileformat
@@ -170,6 +170,42 @@ class SlowModule(ProcessorModule):
             await asyncio.sleep(self.sleep_time)
         finally:
             self.active_count -= 1
+
+
+class CheckpointAwareSlowModule(ProcessorModule):
+    """Minimal module that honors its `SystemTaskDO` checkpoint like real modules do.
+
+    Records each `process()` call and inherits the default
+    `ProcessorModule.run_if_needed`, which skips work already COMPLETED. Real
+    pipeline modules rely on that contract, so a duplicate enqueue (e.g. from a
+    recovery scan racing an in-flight pass) runs no extra `process()` call;
+    `SlowModule` forces re-execution unconditionally, which turns such races
+    into observable duplicate calls.
+    """
+
+    def __init__(self, name: str, sleep_time: float):
+        self._name = name
+        self.sleep_time = sleep_time
+        self.calls: list[tuple[int, int | None, str | None]] = []
+
+    @property
+    def name(self) -> str:
+        return self._name
+
+    @property
+    def task_type(self) -> str:
+        return TaskType.PAGE_HASHING
+
+    async def process(
+        self,
+        file_id: int,
+        session_manager: DatabaseSessionManager,
+        page_index: int | None = None,
+        page_id: str | None = None,
+        **kwargs: object,
+    ) -> None:
+        self.calls.append((file_id, page_index, page_id))
+        await asyncio.sleep(self.sleep_time)
 
 
 async def test_processor_lifecycle(processor_service: ProcessorService) -> None:
@@ -660,6 +696,97 @@ async def test_recover_stalled_tasks_time_threshold(
     )
 
 
+async def test_recover_tasks_skips_pdf_work_items(
+    processor_service: ProcessorService, session_manager: DatabaseSessionManager
+) -> None:
+    """Stale PDF task rows must not be re-enqueued into a DAG that cannot hash them."""
+    async with session_manager.session() as session:
+        session.add_all(
+            [
+                UserFileDO(
+                    id=901,
+                    user_id=1,
+                    directory_id=0,
+                    file_name="paper.pdf",
+                    storage_key="k901",
+                    is_active="Y",
+                    is_folder="N",
+                ),
+                UserFileDO(
+                    id=902,
+                    user_id=1,
+                    directory_id=0,
+                    file_name="notes.note",
+                    storage_key="k902",
+                    is_active="Y",
+                    is_folder="N",
+                ),
+                SystemTaskDO(
+                    user_id=1,
+                    entity_type=TaskEntityType.FILE.value,
+                    entity_id=901,
+                    task_type=TaskType.PAGE_HASHING,
+                    key="global",
+                    status=ProcessingStatus.FAILED,
+                ),
+                SystemTaskDO(
+                    user_id=1,
+                    entity_type=TaskEntityType.FILE.value,
+                    entity_id=902,
+                    task_type=TaskType.PAGE_HASHING,
+                    key="global",
+                    status=ProcessingStatus.FAILED,
+                ),
+            ]
+        )
+        await session.commit()
+
+    await processor_service.recover_tasks()
+
+    assert ProcessingFile(1, 902) in processor_service.processing_files
+    assert ProcessingFile(1, 901) not in processor_service.processing_files
+    assert processor_service.queue.qsize() == 1
+    assert await processor_service.queue.get() == ProcessorWorkItem(
+        TaskEntityType.FILE, 1, 902
+    )
+
+
+async def test_recover_stalled_tasks_skips_pdf_work_items(
+    processor_service: ProcessorService, session_manager: DatabaseSessionManager
+) -> None:
+    """The stall poller applies the same PDF gate as startup recovery."""
+    stale_ms = int(time.time() * 1000) - (600 * 1000)
+    async with session_manager.session() as session:
+        session.add_all(
+            [
+                UserFileDO(
+                    id=903,
+                    user_id=1,
+                    directory_id=0,
+                    file_name="paper.pdf",
+                    storage_key="k903",
+                    is_active="Y",
+                    is_folder="N",
+                ),
+                SystemTaskDO(
+                    user_id=1,
+                    entity_type=TaskEntityType.FILE.value,
+                    entity_id=903,
+                    task_type=TaskType.PAGE_HASHING,
+                    key="global",
+                    status=ProcessingStatus.PROCESSING,
+                    update_time=stale_ms,
+                ),
+            ]
+        )
+        await session.commit()
+
+    await processor_service.recover_stalled_tasks()
+
+    assert ProcessingFile(1, 903) not in processor_service.processing_files
+    assert processor_service.queue.qsize() == 0
+
+
 async def test_page_parallelism(
     processor_service: ProcessorService, session_manager: DatabaseSessionManager
 ) -> None:
@@ -753,8 +880,10 @@ async def test_processor_pause_resume(
     assert processor_service.is_processing_enabled() is False
     assert await coordination_service.get_value("queue_paused") == "true"
 
-    # Start service in paused state
-    hashing = SlowModule("Hashing", 0.0)
+    # Start service in paused state. A checkpoint-aware module mirrors the real
+    # pipeline's COMPLETED-skip contract, so a recovery scan spawned by resume()
+    # that races the worker's pass cannot turn into a duplicate process() call.
+    hashing = CheckpointAwareSlowModule("Hashing", 0.0)
     processor_service.set_modules([hashing])
 
     # Start the workers (they will be blocked since it's paused)
@@ -782,6 +911,82 @@ async def test_processor_pause_resume(
 
     # Cleanup
     await processor_service.stop()
+
+
+async def test_recover_tasks_skips_item_being_processed(
+    session_manager: DatabaseSessionManager,
+    file_service: FileService,
+) -> None:
+    """Recovery/stall-retry scans must not re-enqueue an entity a worker is running.
+
+    The checkpoint row for an in-flight pass reads PROCESSING (non-COMPLETED), so
+    `find_incomplete_work_items` / `find_stalled_work_items` surface the entity;
+    a scan that reaches its enqueue loop after the worker finished and discarded
+    it from `processing_entities` would otherwise re-queue duplicate work. The
+    guard in the recovery loops skips items that are queued or actively running.
+    """
+    processor_service = ProcessorService(
+        event_bus=LocalEventBus(),
+        session_manager=session_manager,
+        file_service=file_service,
+        concurrency=1,
+    )
+
+    class GatedSlowModule(SlowModule):
+        async def process(
+            self,
+            file_id: int,
+            session_manager: DatabaseSessionManager,
+            page_index: int | None = None,
+            page_id: str | None = None,
+            **kwargs: object,
+        ) -> None:
+            self.calls.append((file_id, page_index, page_id))
+
+    module = GatedSlowModule("Hashing", 0.0)
+    processor_service.set_modules([module])
+
+    item = ProcessorWorkItem(TaskEntityType.FILE, 1, 101)
+    # Simulate the queue state while a worker runs the item: claimed for dedup
+    # and tracked as active, with its checkpoint row reading PROCESSING.
+    processor_service.processing_entities.add(item)
+    processor_service._active_entities.add(item)
+    async with session_manager.session() as session:
+        session.add(
+            SystemTaskDO(
+                user_id=1,
+                entity_id=101,
+                entity_type=TaskEntityType.FILE.value,
+                task_type=TaskType.PAGE_HASHING,
+                key="global",
+                status=ProcessingStatus.PROCESSING,
+            )
+        )
+        await session.commit()
+
+    # A stale scan observing the PROCESSING row must skip the active item.
+    await processor_service.recover_tasks()
+    assert processor_service.queue.qsize() == 0
+    assert not processor_service._rerun_entities
+
+    # Stall-retry sees the same in-flight checkpoint once past the threshold.
+    stale_ms = int((time.time() - 600) * 1000)
+    async with session_manager.session() as session:
+        await session.execute(
+            update(SystemTaskDO)
+            .where(SystemTaskDO.entity_id == 101)
+            .values(update_time=stale_ms)
+        )
+        await session.commit()
+    await processor_service.recover_stalled_tasks()
+    assert processor_service.queue.qsize() == 0
+    assert not processor_service._rerun_entities
+
+    # Once the worker discards the item, recovery may re-enqueue it.
+    processor_service._active_entities.discard(item)
+    processor_service.processing_entities.discard(item)
+    await processor_service.recover_tasks()
+    assert processor_service.queue.qsize() == 1
 
 
 async def test_process_file_without_page_modules(
@@ -2911,3 +3116,272 @@ async def test_resume_persists_unpaused_before_enabling_workers(
     await processor_service.stop()
     assert enabled_during_set_value == [False]
     assert processor_service.is_processing_enabled() is True
+
+
+async def test_processor_requeues_update_received_during_processing(
+    processor_service: ProcessorService,
+) -> None:
+    started = asyncio.Event()
+    release_first_run = asyncio.Event()
+    second_run_started = asyncio.Event()
+
+    class GatedModule(SlowModule):
+        async def process(
+            self,
+            file_id: int,
+            session_manager: DatabaseSessionManager,
+            page_index: int | None = None,
+            page_id: str | None = None,
+            **kwargs: object,
+        ) -> None:
+            self.calls.append((file_id, page_index, page_id))
+            if len(self.calls) == 1:
+                started.set()
+                await release_first_run.wait()
+            else:
+                second_run_started.set()
+
+    module = GatedModule("Hashing", 0.0)
+    processor_service.set_modules([module])
+    await processor_service.start()
+    event = NoteUpdatedEvent(file_id=123, user_id=1, file_path="test.note")
+
+    try:
+        await processor_service.handle_note_updated(event)
+        await asyncio.wait_for(started.wait(), timeout=1)
+        await processor_service.handle_note_updated(event)
+        release_first_run.set()
+        await asyncio.wait_for(second_run_started.wait(), timeout=1)
+        await asyncio.wait_for(processor_service.queue.join(), timeout=1)
+
+        assert module.calls == [(123, None, None), (123, None, None)]
+    finally:
+        await processor_service.stop()
+
+
+async def test_handle_purged_pdf_mark_cleans_paired_pdf_artifacts(
+    component_core: ServerCore,
+    load_components: LoadComponents,
+    session_manager: DatabaseSessionManager,
+    test_user_id: int,
+) -> None:
+    """Purging a .pdf.mark sidecar redirects cleanup to the paired PDF's file_id.
+
+    Mirrors the real purge order: the sidecar's VFS row is already gone when the
+    event fires, but the paired PDF row remains active until purged separately.
+    """
+    await load_components("processor", "note_metadata", start=False)
+    processor_service = component_core.app[PROCESSOR_SERVICE_KEY]
+
+    pdf_id = 701
+    async with session_manager.session() as session:
+        session.add_all(
+            [
+                UserFileDO(
+                    id=pdf_id,
+                    user_id=test_user_id,
+                    file_name="document.pdf",
+                    directory_id=0,
+                    is_active="Y",
+                    is_folder="N",
+                ),
+                NoteMetadataDO(user_id=test_user_id, file_id=pdf_id, file_type="pdf"),
+                NotePageMetadataDO(
+                    user_id=test_user_id, file_id=pdf_id, page_index=0, page_id="pdf1"
+                ),
+                NotePageContentDO(
+                    file_id=pdf_id,
+                    page_index=0,
+                    page_id="pdf1",
+                    content_hash="h1",
+                    text_content="printed text",
+                ),
+                SystemTaskDO(
+                    user_id=test_user_id,
+                    entity_id=pdf_id,
+                    entity_type=TaskEntityType.FILE.value,
+                    task_type=TaskType.PAGE_HASHING,
+                    key="global",
+                    status=ProcessingStatus.COMPLETED,
+                ),
+            ]
+        )
+        await session.commit()
+
+    await processor_service.handle_vfs_item_purged(
+        VfsItemPurgedEvent(
+            item_id=pdf_id + 1,
+            user_id=test_user_id,
+            name="document.pdf.mark",
+        )
+    )
+
+    async with session_manager.session() as session:
+        assert await session.get(NoteMetadataDO, (test_user_id, pdf_id)) is None
+        assert await session.get(NotePageMetadataDO, (test_user_id, pdf_id, 0)) is None
+        content_rows = (
+            (
+                await session.execute(
+                    select(NotePageContentDO).where(NotePageContentDO.file_id == pdf_id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert content_rows == []
+        task_rows = (
+            (
+                await session.execute(
+                    select(SystemTaskDO).where(
+                        SystemTaskDO.user_id == test_user_id,
+                        SystemTaskDO.entity_id == pdf_id,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert task_rows == []
+
+
+async def test_purging_pdf_cleans_up_even_when_sidecar_survives(
+    component_core: ServerCore,
+    load_components: LoadComponents,
+    session_manager: DatabaseSessionManager,
+    test_user_id: int,
+) -> None:
+    """Verify a purged PDF's artifacts are removed even if its `.pdf.mark` sidecar lives on.
+
+    The surviving sidecar cannot keep them alive: every artifact is keyed by the
+    PDF's file id, and `purge_recycle` hard-deletes that row before this event is
+    published, so leaving them behind would strand unreachable rows and blobs.
+    """
+    await load_components("processor", "note_metadata", start=False)
+    processor_service = component_core.app[PROCESSOR_SERVICE_KEY]
+
+    async with session_manager.session() as session:
+        session.add_all(
+            [
+                UserFileDO(
+                    id=610,
+                    user_id=test_user_id,
+                    directory_id=0,
+                    file_name="doc.pdf",
+                    is_active="Y",
+                    is_folder="N",
+                ),
+                # The sidecar outlives the purge; it must not suppress cleanup.
+                UserFileDO(
+                    id=611,
+                    user_id=test_user_id,
+                    directory_id=0,
+                    file_name="doc.pdf.mark",
+                    is_active="Y",
+                    is_folder="N",
+                ),
+                NoteMetadataDO(
+                    user_id=test_user_id, file_id=610, file_type="pdf", total_pages=1
+                ),
+                NotePageContentDO(
+                    file_id=610, page_index=0, page_id="p0", content_hash="h0"
+                ),
+                SystemTaskDO(
+                    user_id=test_user_id,
+                    entity_type=TaskEntityType.FILE.value,
+                    entity_id=610,
+                    task_type=TaskType.PNG_CONVERSION,
+                    key="global",
+                    status=ProcessingStatus.PENDING,
+                ),
+            ]
+        )
+        await session.commit()
+
+    # The sidecar row still exists at purge time; it must not suppress cleanup.
+    await processor_service.handle_vfs_item_purged(
+        VfsItemPurgedEvent(
+            item_id=610,
+            user_id=test_user_id,
+            name="doc.pdf",
+            parent_id=0,
+        )
+    )
+
+    async with session_manager.session() as session:
+        assert await session.get(NoteMetadataDO, (test_user_id, 610)) is None
+        pages = (
+            (
+                await session.execute(
+                    select(NotePageContentDO).where(NotePageContentDO.file_id == 610)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert pages == []
+        tasks = (
+            (
+                await session.execute(
+                    select(SystemTaskDO).where(SystemTaskDO.entity_id == 610)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert tasks == []
+
+
+async def test_purging_sidecar_redirects_cleanup_to_same_directory_pdf_only(
+    component_core: ServerCore,
+    load_components: LoadComponents,
+    session_manager: DatabaseSessionManager,
+    test_user_id: int,
+) -> None:
+    """Verify a sidecar purge cleans its own folder's PDF and never another folder's namesake."""
+    await load_components("processor", "note_metadata", start=False)
+    processor_service = component_core.app[PROCESSOR_SERVICE_KEY]
+
+    async with session_manager.session() as session:
+        session.add_all(
+            [
+                # Target pair in directory 5.
+                UserFileDO(
+                    id=620,
+                    user_id=test_user_id,
+                    directory_id=5,
+                    file_name="doc.pdf",
+                    is_active="Y",
+                    is_folder="N",
+                ),
+                NoteMetadataDO(
+                    user_id=test_user_id, file_id=620, file_type="pdf", total_pages=1
+                ),
+                # Namesake pair in the root directory, which must survive.
+                UserFileDO(
+                    id=621,
+                    user_id=test_user_id,
+                    directory_id=0,
+                    file_name="doc.pdf",
+                    is_active="Y",
+                    is_folder="N",
+                ),
+                NoteMetadataDO(
+                    user_id=test_user_id, file_id=621, file_type="pdf", total_pages=1
+                ),
+            ]
+        )
+        await session.commit()
+
+    # The sidecar row is already deleted by the time this event fires.
+    await processor_service.handle_vfs_item_purged(
+        VfsItemPurgedEvent(
+            item_id=622,
+            user_id=test_user_id,
+            name="doc.pdf.mark",
+            parent_id=5,
+        )
+    )
+
+    async with session_manager.session() as session:
+        assert await session.get(NoteMetadataDO, (test_user_id, 620)) is None
+        assert await session.get(NoteMetadataDO, (test_user_id, 621)) is not None

@@ -26,6 +26,8 @@ from supernote.server.services.user import UserService
 from supernote.server.utils.paths import (
     get_conversion_pdf_path,
     get_page_png_path,
+    get_pdf_mark_conversion_path,
+    get_pdf_mark_conversion_prefix,
     get_summary_handwriting_prefix,
     get_title_png_path,
 )
@@ -979,3 +981,87 @@ async def test_verify_full_disk_flags_artifacts_for_missing_or_folder_files(
         for i in report.issues
         if i.issue_type == IntegrityIssueType.UNREFERENCED_BLOB
     } == {missing_png, folder_png, folder_title_png}
+
+
+async def test_verify_full_disk_marked_pair_exports(
+    integrity_service: IntegrityService,
+    blob_storage: LocalBlobStorage,
+    test_user_id: int,
+    db_session: AsyncSession,
+) -> None:
+    """Verify merged PDF+mark exports of a live pair are not flagged unreferenced.
+
+    These keys are revision-addressed, so no DB row names the current digest;
+    any cached revision of a paired PDF must count as referenced — including
+    after either member is recycled, until purge removes it entirely.
+    """
+    pdf = UserFileDO(
+        user_id=test_user_id,
+        file_name="Reading.pdf",
+        is_folder="N",
+        directory_id=0,
+        storage_key="reading.pdf",
+        md5="pdf-md5",
+        is_active="Y",
+    )
+    sidecar = UserFileDO(
+        user_id=test_user_id,
+        file_name="Reading.pdf.mark",
+        is_folder="N",
+        directory_id=0,
+        storage_key="reading.pdf.mark",
+        md5="mark-md5",
+        is_active="Y",
+    )
+    db_session.add_all([pdf, sidecar])
+    await db_session.commit()
+
+    prefix = get_pdf_mark_conversion_prefix(test_user_id, pdf.id)
+    live_key = get_pdf_mark_conversion_path(test_user_id, pdf.id, "pdf-md5", "mark-md5")
+    stale_revision = f"{prefix}{'b' * 64}.pdf"
+    for key in (live_key, stale_revision):
+        await blob_storage.put(CACHE_BUCKET, key, b"merged")
+
+    clean_report = await integrity_service.verify_full_disk()
+    assert {
+        i.file_name
+        for i in clean_report.issues
+        if i.issue_type == IntegrityIssueType.UNREFERENCED_BLOB
+    } == set()
+
+    # A merge cached for a file whose pair no longer exists is still garbage.
+    orphan_prefix = get_pdf_mark_conversion_prefix(test_user_id, 424242)
+    orphan_key = f"{orphan_prefix}{'c' * 64}.pdf"
+    await blob_storage.put(CACHE_BUCKET, orphan_key, b"merged")
+
+    dirty_report = await integrity_service.verify_full_disk()
+    assert {
+        i.file_name
+        for i in dirty_report.issues
+        if i.issue_type == IntegrityIssueType.UNREFERENCED_BLOB
+    } == {orphan_key}
+
+    # Recycling either member of the pair must not orphan its cached merges:
+    # they stay referenced until purge removes the file row entirely.
+    await db_session.execute(
+        update(UserFileDO).where(UserFileDO.id == pdf.id).values(is_active="N")
+    )
+    recycled_report = await integrity_service.verify_full_disk()
+    assert {
+        i.file_name
+        for i in recycled_report.issues
+        if i.issue_type == IntegrityIssueType.UNREFERENCED_BLOB
+    } == {orphan_key}
+
+    await db_session.execute(
+        update(UserFileDO).where(UserFileDO.id == pdf.id).values(is_active="Y")
+    )
+    await db_session.execute(
+        update(UserFileDO).where(UserFileDO.id == sidecar.id).values(is_active="N")
+    )
+    recycled_report = await integrity_service.verify_full_disk()
+    assert {
+        i.file_name
+        for i in recycled_report.issues
+        if i.issue_type == IntegrityIssueType.UNREFERENCED_BLOB
+    } == {orphan_key}

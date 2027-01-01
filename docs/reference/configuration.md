@@ -74,6 +74,9 @@ ai:
     provider: gemini
     model: gemini-embedding-2  # see evals/search/RESULTS.md
     max_concurrency: 5
+
+processor:
+  enable_pdf_processing: true  # Also OCR/summarize paired PDFs (off by default)
 ```
 
 ### Example 3: Local AI & Named OpenAI-Compatible Providers (`ollama` + `llamacpp`)
@@ -193,6 +196,7 @@ webhooks:
 | `enable_image_processing` *(`processor.enable_image_processing`)* | — *(YAML / DB)* | `bool` | `true` | Enables background OCR and indexing for standalone raster images (`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.bmp`). |
 | `image_include_patterns` *(`processor.image_include_patterns`)* | — *(YAML / DB)* | `list[str]` | `[]` | Optional VFS path globs restricting standalone image indexing (empty allows all paths not excluded). |
 | `image_exclude_patterns` *(`processor.image_exclude_patterns`)* | — *(YAML / DB)* | `list[str]` | `["MyStyle/**", "EXPORT/**"]` | VFS path globs excluded from standalone image indexing. |
+| `enable_pdf_processing` *(`processor.enable_pdf_processing`)* | — *(YAML / DB)* | `bool` | `false` | Enables background OCR, embedding, and summary generation for paired `.pdf` files (PDFs with a same-directory `.pdf.mark` annotation sidecar). `.note` processing is unaffected. On-demand annotated-PDF rendering and first-page thumbnails always stay available regardless of this setting. Changing this requires a server restart to take effect. |
 | `event_log_retention_days` *(`events.retention_days`)* | `SUPERNOTE_EVENT_LOG_RETENTION_DAYS` | `int` | `90` | Number of days to retain domain events in `f_user_event` (`UserEventDO`, managed by `supernote.server.components.events.service.EventLogService`). Set `0` to retain indefinitely. |
 | `proxy_mode` *(`http.proxy_mode`)* | `SUPERNOTE_PROXY_MODE` | `str \| None` | `None` | Reverse proxy header handling: `None`/`"disabled"` (ignore `X-Forwarded-*`), `"relaxed"` (trust immediate upstream proxy and disable MCP DNS rebinding check), or `"strict"` (only trust `trusted_proxies`). |
 | `trusted_proxies` *(`http.trusted_proxies`)* | `SUPERNOTE_TRUSTED_PROXIES` | `list[str]` *(comma-separated in env)* | `["127.0.0.1", "::1", "172.17.0.0/16"]` | IP addresses or CIDR ranges trusted when `proxy_mode` is `"strict"`. |

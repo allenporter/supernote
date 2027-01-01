@@ -80,18 +80,22 @@ test('useProcessingStatus.js: reacts to watchers, schedules 3s polls, queues for
         assert.equal(typeof winListeners['supernote:digest-sync'], 'function');
         assert.equal(typeof docListeners.visibilitychange, 'function');
 
-        // Reactive `files` update polls only .note files
+        // Reactive `files` update polls .note and .pdf files (PDF covers depend on
+        // the same preview DAG, and FileCard reloads covers once COMPLETED)
         files.value = [
             { id: '101', name: 'Notebook.note', extension: 'note', isDirectory: false },
             { id: '102', name: 'Slide.pdf', extension: 'pdf', isDirectory: false },
         ];
         assert.equal(pendingPolls.length, 1);
-        assert.deepEqual(polledBatches[0], ['101']);
+        assert.deepEqual(polledBatches[0], ['101', '102']);
 
         // Pending status schedules a 3000ms follow-up poll
-        pendingPolls[0]({ 101: 'PROCESSING' });
+        pendingPolls[0]({ 101: 'PROCESSING', 102: 'PROCESSING' });
         await flushAsync();
-        assert.deepEqual(result.processingStatuses.value, { 101: 'PROCESSING' });
+        assert.deepEqual(result.processingStatuses.value, {
+            101: 'PROCESSING',
+            102: 'PROCESSING',
+        });
 
         t.mock.timers.tick(3000);
         assert.equal(pendingPolls.length, 2);
@@ -100,13 +104,16 @@ test('useProcessingStatus.js: reacts to watchers, schedules 3s polls, queues for
         winListeners['supernote:digest-sync']();
         assert.equal(pendingPolls.length, 2);
 
-        pendingPolls[1]({ 101: 'COMPLETED' });
+        pendingPolls[1]({ 101: 'COMPLETED', 102: 'COMPLETED' });
         await flushAsync();
         assert.equal(pendingPolls.length, 3);
 
-        pendingPolls[2]({ 101: 'COMPLETED' });
+        pendingPolls[2]({ 101: 'COMPLETED', 102: 'COMPLETED' });
         await flushAsync();
-        assert.deepEqual(result.processingStatuses.value, { 101: 'COMPLETED' });
+        assert.deepEqual(result.processingStatuses.value, {
+            101: 'COMPLETED',
+            102: 'COMPLETED',
+        });
 
         // Visibility / tab / auth transitions pause and resume polling cleanly
         docState.hidden = true;

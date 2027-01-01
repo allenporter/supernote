@@ -140,6 +140,7 @@ class FileRecycleManager:
                 name=node.file_name,
                 is_folder=node.is_folder == "Y",
                 md5=node.md5,
+                parent_id=node.directory_id,
             )
             for node in purged_nodes
         ]

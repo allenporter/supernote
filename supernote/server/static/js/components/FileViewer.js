@@ -2,7 +2,10 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { downloadFile, fetchDownloadUrl, searchFiles } from '../api/files.js';
 import {
     convertNoteToPng,
+    downloadPdfMarkPdf,
     exportNoteToPdf,
+    fetchCachedPdfMarkUrl,
+    fetchNoteCover,
     fetchNoteMetadata,
     fetchSummaries,
     fetchTranscript,
@@ -50,6 +53,14 @@ export default {
         const pages = ref([]);
         /** @type {import('vue').Ref<string | null>} */
         const previewUrl = ref(null);
+        /**
+         * Cover PNG shown behind a marked-PDF placeholder while the merged
+         * annotated export builds. `null` keeps the generic spinner fallback.
+         * @type {import('vue').Ref<string | null>}
+         */
+        const coverPreviewUrl = ref(null);
+        /** When true, a marked PDF previews/downloads the untouched base file instead of the merged annotated PDF. */
+        const showOriginalPdf = ref(false);
         const textContent = ref('');
         const isTextTooLarge = ref(false);
         const isLoading = ref(true);
@@ -108,16 +119,125 @@ export default {
             }
         }
 
+        const MERGED_PDF_POLL_MS = 4000;
+        /**
+         * Cap on merge-export probes while the placeholder is shown. The probe
+         * endpoint can build the merge when it isn't cached, so a bounded budget
+         * prevents an abandoned poller from retrying failed builds forever.
+         */
+        const MERGED_PDF_MAX_POLLS = 15;
+        /** @type {ReturnType<typeof setInterval> | null} */
+        let mergedPdfPollTimer = null;
+
+        function stopMergedPdfPoll() {
+            if (mergedPdfPollTimer) {
+                clearInterval(mergedPdfPollTimer);
+                mergedPdfPollTimer = null;
+            }
+        }
+
+        /**
+         * Append the browser's `inline=1` hint so PDFs render inside the viewer
+         * iframe instead of triggering a download.
+         * @param {string} signedUrl
+         */
+        const withInlineFlag = (signedUrl) =>
+            signedUrl.includes('?') ? `${signedUrl}&inline=1` : `${signedUrl}?inline=1`;
+
+        /**
+         * Apply an inline PDF URL as the active preview, honoring a requested
+         * initial page via the `#page=` fragment.
+         * @param {string} inlineUrl
+         */
+        const setPreviewUrl = (inlineUrl) => {
+            previewUrl.value =
+                typeof props.initialPage === 'number' && props.initialPage >= 0
+                    ? `${inlineUrl}#page=${props.initialPage + 1}`
+                    : inlineUrl;
+        };
+
+        /**
+         * Resolve the merged annotated-PDF URL for `fileId`, preferring the
+         * server's cache. The `/to/pdf` endpoint is cache-first, so a cached
+         * export resolves immediately; an unpaired file or any failure reports
+         * `null` and callers keep showing their cover placeholder instead of
+         * erroring. Explicit download (`downloadPdfMarkPdf`) uses the same
+         * endpoint as its eager build trigger.
+         * @param {string | number} fileId
+         * @returns {Promise<string | null>}
+         */
+        const resolveCachedMergedPdf = async (fileId) => fetchCachedPdfMarkUrl(fileId);
+
+        /**
+         * Start polling `fileId` for its merged annotated-PDF export and swap
+         * the preview from the cover placeholder to the PDF iframe once one
+         * resolves. The first probe fires immediately (a cached export swaps in
+         * right away); later probes run on an interval, skipping ticks while a
+         * previous probe is still in flight because probing the cache-first
+         * endpoint can start a merge build that takes minutes. Polling stops on
+         * file switch (`activeLoadSeq` bumps), toggle, unmount, once a URL
+         * resolves, or after `MERGED_PDF_MAX_POLLS` issued probes so an
+         * abandoned poller cannot retry failed builds forever. While the
+         * placeholder is shown the "Building annotated PDF…" badge carries the
+         * loading state.
+         * @param {string | number} fileId
+         */
+        const startMergedPdfPolling = (fileId) => {
+            stopMergedPdfPoll();
+            const seq = activeLoadSeq;
+            let attempts = 0;
+            let probing = false;
+
+            const pollOnce = async () => {
+                if (seq !== activeLoadSeq || !props.file) {
+                    stopMergedPdfPoll();
+                    return;
+                }
+                // A build probe can still be running; don't stack requests.
+                if (probing) return;
+                if (++attempts > MERGED_PDF_MAX_POLLS) {
+                    stopMergedPdfPoll();
+                    return;
+                }
+                probing = true;
+                let mergedUrl = null;
+                try {
+                    mergedUrl = await resolveCachedMergedPdf(fileId);
+                } catch {
+                    // Best-effort polling: a failed probe just waits for the next tick.
+                } finally {
+                    probing = false;
+                }
+                if (seq !== activeLoadSeq || !props.file) {
+                    stopMergedPdfPoll();
+                    return;
+                }
+                if (!mergedUrl) return;
+
+                stopMergedPdfPoll();
+                setPreviewUrl(withInlineFlag(mergedUrl));
+            };
+
+            void pollOnce();
+            mergedPdfPollTimer = setInterval(() => void pollOnce(), MERGED_PDF_POLL_MS);
+        };
+
         const fileExt = computed(() => resolveFileExt(props.file));
         const fileCategory = computed(() => resolveFileCategory(fileExt.value));
 
         const showSidePanel = computed(() => {
             return (
                 fileCategory.value === 'note' ||
+                (fileCategory.value === 'pdf' && Boolean(props.file?.isPdfMarked)) ||
                 transcriptPages.value.length > 0 ||
                 realSummaries.value.length > 0
             );
         });
+        const canNavigatePages = computed(
+            () =>
+                pages.value.length > 0 ||
+                (fileCategory.value === 'pdf' && Boolean(props.file?.isPdfMarked)),
+        );
 
         const pageMetaByIndex = computed(() => {
             /** @type {Map<number, NotePageMeta>} */
@@ -194,6 +314,14 @@ export default {
          * @param {number} pageIndex
          */
         const handleSelectSidePanelPage = (pageIndex) => {
+            if (fileCategory.value === 'pdf' && props.file?.isPdfMarked) {
+                activePageIndex.value = pageIndex;
+                if (previewUrl.value) {
+                    previewUrl.value = `${previewUrl.value.split('#')[0]}#page=${pageIndex + 1}`;
+                }
+                isMobileSidePanelOpen.value = false;
+                return;
+            }
             scrollToCanvasPage(pageIndex);
             scrollTranscriptToPage(pageIndex);
             isMobileSidePanelOpen.value = false;
@@ -294,9 +422,74 @@ export default {
             if (!props.file || downloading.value) return;
             downloading.value = true;
             try {
-                await downloadFile(props.file.id);
+                if (
+                    fileCategory.value === 'pdf' &&
+                    props.file.isPdfMarked &&
+                    !showOriginalPdf.value
+                ) {
+                    await downloadPdfMarkPdf(props.file.id);
+                } else {
+                    await downloadFile(props.file.id);
+                }
             } catch (e) {
                 showToast(`Failed to download: ${getErrorMessage(e)}`);
+            } finally {
+                downloading.value = false;
+            }
+        };
+
+        /**
+         * Switch the marked-PDF preview between the merged annotated PDF and the
+         * untouched base PDF. Swaps only `previewUrl` — no full `loadFileContent()`
+         * re-fetch, so the side panel/transcript state survives the toggle. The
+         * `activeLoadSeq` guard drops stale results when a file switch (or another
+         * toggle) races this request. Toggling back to Annotated asks the same
+         * cache-first endpoint once: a cached export swaps in immediately,
+         * otherwise the cover placeholder stays and a bounded poller upgrades to
+         * the iframe if the export appears while the viewer is open.
+         */
+        const handleToggleOriginalPdf = async () => {
+            if (!props.file || isLoading.value) return;
+            showOriginalPdf.value = !showOriginalPdf.value;
+            const seq = ++activeLoadSeq;
+            stopMergedPdfPoll();
+            const category = fileCategory.value;
+            if (category !== 'pdf') return;
+            try {
+                if (showOriginalPdf.value) {
+                    const signedUrl = await fetchDownloadUrl(props.file.id);
+                    if (seq !== activeLoadSeq || !props.file) return;
+                    setPreviewUrl(withInlineFlag(signedUrl));
+                    return;
+                }
+
+                // Annotated mode: ask the cache-first merge endpoint once; a
+                // miss leaves the placeholder up and lets the poller retry.
+                const mergedUrl = await resolveCachedMergedPdf(props.file.id);
+                if (seq !== activeLoadSeq || !props.file) return;
+                if (mergedUrl) {
+                    setPreviewUrl(withInlineFlag(mergedUrl));
+                    return;
+                }
+                startMergedPdfPolling(props.file.id);
+            } catch (e) {
+                if (seq !== activeLoadSeq) return;
+                // Restore the previous mode so the toggle reflects what is shown.
+                showOriginalPdf.value = !showOriginalPdf.value;
+                showToast(`Failed to switch PDF version: ${getErrorMessage(e)}`);
+            }
+        };
+
+        /** Download the paired binary `.pdf.mark` sidecar (backup / re-sync to another device). */
+        const handleDownloadSidecar = async () => {
+            // `pdfMarkFileId` is undefined for notes and unpaired PDFs; bail out rather
+            // than request a download with no id.
+            if (!props.file?.pdfMarkFileId || downloading.value) return;
+            downloading.value = true;
+            try {
+                await downloadFile(props.file.pdfMarkFileId);
+            } catch (e) {
+                showToast(`Failed to download sidecar: ${getErrorMessage(e)}`);
             } finally {
                 downloading.value = false;
             }
@@ -350,15 +543,62 @@ export default {
             return true;
         };
 
-        const loadFileContent = async () => {
+        /**
+         * Fire the transcript/summary/metadata fetch off the critical rendering
+         * path: the page already shows its cover or preview, and results land in
+         * the side panel whenever they arrive (stale loads are dropped via `seq`).
+         * @param {string | number} fileId
+         * @param {number} seq
+         */
+        const loadInsightsAsync = async (fileId, seq) => {
+            try {
+                const applied = await fetchAndApplyNoteInsights(fileId, seq);
+                if (!applied || seq !== activeLoadSeq) return;
+                if (
+                    summariesEnabled.value &&
+                    displayTranscriptPages.value.length === 0 &&
+                    realSummaries.value.length > 0
+                ) {
+                    activeRightTab.value = 'insights';
+                } else if (
+                    displayTranscriptPages.value.length === 0 &&
+                    outlineItems.value.length > 0 &&
+                    typeof window !== 'undefined' &&
+                    window.innerWidth < 1024
+                ) {
+                    activeRightTab.value = 'outline';
+                } else {
+                    activeRightTab.value = 'transcription';
+                }
+            } catch {
+                // Side-panel data is best-effort; a failed insights fetch must not
+                // blank out an already-rendered page.
+            } finally {
+                if (seq === activeLoadSeq) {
+                    isLoadingTranscript.value = false;
+                }
+            }
+        };
+
+        /**
+         * Reload the viewer content. External callers (file switch, pairing
+         * change) pass no options and land on the annotated view; the
+         * Original/Annotated toggle re-invokes this with an explicit mode so
+         * the flag is never read-and-reset here (that would flip the mode back).
+         * @param {{ original?: boolean }} [options]
+         */
+        const loadFileContent = async ({ original = false } = {}) => {
             if (!props.file) return;
             const seq = ++activeLoadSeq;
             abortTextFetch();
 
             teardownPageObserver();
             clearPendingTargetPage();
+            stopMergedPdfPoll();
             pages.value = [];
             previewUrl.value = null;
+            coverPreviewUrl.value = null;
+            showOriginalPdf.value = original;
             textContent.value = '';
             isTextTooLarge.value = false;
             transcriptPages.value = [];
@@ -392,12 +632,28 @@ export default {
                     if (seq !== activeLoadSeq) return;
                     previewUrl.value = signedUrl;
                     transcriptPages.value = transcriptData.pages;
+                } else if (category === 'pdf' && props.file.isPdfMarked) {
+                    // Marked PDFs render their cover placeholder immediately and
+                    // resolve the merged annotated export in the background: a
+                    // cached one swaps into the iframe right away, otherwise a
+                    // bounded poller upgrades once the export appears. Only if
+                    // no cover exists yet do we fall back to the plain spinner.
+                    const useMerged = !showOriginalPdf.value;
+                    if (useMerged) {
+                        coverPreviewUrl.value = previewsEnabled.value
+                            ? await fetchNoteCover(props.file.id).catch(() => null)
+                            : null;
+                        if (seq !== activeLoadSeq || !props.file) return;
+                        startMergedPdfPolling(props.file.id);
+                    } else {
+                        const signedUrl = await fetchDownloadUrl(props.file.id);
+                        if (seq !== activeLoadSeq || !props.file) return;
+                        setPreviewUrl(withInlineFlag(signedUrl));
+                    }
                 } else if (category === 'pdf') {
                     const signedUrl = await fetchDownloadUrl(props.file.id);
-                    if (seq !== activeLoadSeq) return;
-                    previewUrl.value = signedUrl.includes('?')
-                        ? `${signedUrl}&inline=1`
-                        : `${signedUrl}?inline=1`;
+                    if (seq !== activeLoadSeq || !props.file) return;
+                    setPreviewUrl(withInlineFlag(signedUrl));
                 } else if (category === 'text') {
                     const fileSize = Number(props.file.size || 0);
                     if (fileSize > MAX_TEXT_PREVIEW_BYTES) {
@@ -426,25 +682,15 @@ export default {
                     }
                 }
 
-                if (category === 'note') {
-                    const applied = await fetchAndApplyNoteInsights(props.file.id, seq);
-                    if (!applied) return;
-                    if (
-                        summariesEnabled.value &&
-                        displayTranscriptPages.value.length === 0 &&
-                        realSummaries.value.length > 0
-                    ) {
-                        activeRightTab.value = 'insights';
-                    } else if (
-                        displayTranscriptPages.value.length === 0 &&
-                        outlineItems.value.length > 0 &&
-                        typeof window !== 'undefined' &&
-                        window.innerWidth < 1024
-                    ) {
-                        activeRightTab.value = 'outline';
-                    } else {
-                        activeRightTab.value = 'transcription';
-                    }
+                if (
+                    category === 'note' ||
+                    (category === 'pdf' && Boolean(props.file.isPdfMarked))
+                ) {
+                    // Insights fill the side panel asynchronously — the page renders
+                    // from its cover/preview above without waiting on OCR results,
+                    // and `fetchAndApplyNoteInsights` drops stale writes via `seq`.
+                    activeRightTab.value = 'transcription';
+                    void loadInsightsAsync(props.file.id, seq);
                 } else {
                     activeRightTab.value = 'transcription';
                 }
@@ -452,8 +698,8 @@ export default {
                 if (seq !== activeLoadSeq) return;
                 console.error('Failed to load file content:', e);
                 error.value =
-                    category === 'note'
-                        ? 'Failed to render notebook pages.'
+                    category === 'note' || (category === 'pdf' && Boolean(props.file.isPdfMarked))
+                        ? 'Failed to load document preview.'
                         : `Failed to load file preview: ${getErrorMessage(e)}`;
             } finally {
                 if (seq === activeLoadSeq) {
@@ -496,7 +742,10 @@ export default {
                 }
                 return;
             }
-            if (fileCategory.value !== 'note') {
+            if (
+                fileCategory.value !== 'note' &&
+                !(fileCategory.value === 'pdf' && props.file?.isPdfMarked)
+            ) {
                 transcriptPages.value = [];
                 titleTranscripts.value = {};
                 realSummaries.value = [];
@@ -522,12 +771,21 @@ export default {
          */
         const handleFileSync = (event) => {
             if (!props.file) return;
+            // `pdfMarkFileId` is undefined for notes and unpaired PDFs. Without this
+            // guard, an event carrying neither `id` nor `newId` compares
+            // `String(undefined) === String(undefined)` and reloads the viewer for an
+            // unrelated file.
+            const markFileId = props.file.pdfMarkFileId;
+            const hasMarkPair = Boolean(markFileId);
             const entries = event?.detail?.data;
             if (Array.isArray(entries)) {
                 const matchesFile = entries.some(
                     (item) =>
                         String(item.id) === String(props.file.id) ||
                         String(item.newId) === String(props.file.id) ||
+                        (hasMarkPair &&
+                            (String(item.id) === String(markFileId) ||
+                                String(item.newId) === String(markFileId))) ||
                         item.messageType === 'STARTSYNC',
                 );
                 if (matchesFile) {
@@ -554,17 +812,23 @@ export default {
         onUnmounted(() => {
             activeLoadSeq++;
             abortTextFetch();
+            stopMergedPdfPoll();
             window.removeEventListener('supernote:digest-sync', handleDigestSync);
             window.removeEventListener('supernote:file-sync', handleFileSync);
         });
 
         watch(
-            () => [props.file?.id, fileCategory.value],
-            ([newId, newCategory], [oldId, oldCategory]) => {
+            () => [props.file?.id, fileCategory.value, props.file?.isPdfMarked],
+            ([newId, newCategory, newPdfMarked], [oldId, oldCategory, oldPdfMarked]) => {
                 if (newId !== oldId) {
                     isMobileSidePanelOpen.value = false;
                 }
-                if (newId && (newId !== oldId || newCategory !== oldCategory)) {
+                if (
+                    newId &&
+                    (newId !== oldId ||
+                        newCategory !== oldCategory ||
+                        Boolean(newPdfMarked) !== Boolean(oldPdfMarked))
+                ) {
                     loadFileContent();
                 }
             },
@@ -588,11 +852,22 @@ export default {
         return {
             pages,
             previewUrl,
+            coverPreviewUrl,
+            showMergedPdfPlaceholder: computed(
+                () =>
+                    fileCategory.value === 'pdf' &&
+                    Boolean(props.file?.isPdfMarked) &&
+                    !showOriginalPdf.value &&
+                    isLoading.value === false &&
+                    error.value === null &&
+                    !previewUrl.value,
+            ),
             textContent,
             isTextTooLarge,
             fileExt,
             fileCategory,
             showSidePanel,
+            canNavigatePages,
             zoomPercent,
             canvasMaxWidthPx,
             zoomOut,
@@ -605,6 +880,13 @@ export default {
             error,
             downloading,
             handleDownload,
+            showOriginalPdf,
+            canToggleOriginalPdf: computed(
+                () => fileCategory.value === 'pdf' && Boolean(props.file?.isPdfMarked),
+            ),
+            handleToggleOriginalPdf,
+            handleDownloadSidecar,
+            handleFileSync,
             exportingPdf,
             handleExportPdf,
             isLoadingTranscript,
@@ -655,6 +937,10 @@ export default {
             :is-outline-open="isOutlineOpen"
             :show-side-panel="showSidePanel"
             :is-mobile-side-panel-open="isMobileSidePanelOpen"
+            :show-original="showOriginalPdf"
+            :can-toggle-original="canToggleOriginalPdf"
+            @toggle-original-pdf="handleToggleOriginalPdf"
+            @download-sidecar="handleDownloadSidecar"
             @close="$emit('close')"
             @prev-page="prevPage"
             @next-page="nextPage"
@@ -738,6 +1024,25 @@ export default {
                     </div>
                 </template>
 
+                <!-- Marked-PDF cover placeholder: renders immediately while the merged
+                     annotated export builds; the iframe swaps in via the poller. -->
+                <template v-else-if="showMergedPdfPlaceholder">
+                    <div class="max-w-5xl w-full mx-auto flex flex-col items-center space-y-3 my-auto">
+                        <div v-if="coverPreviewUrl"
+                            class="w-full bg-white rounded-xl notebook-page-shadow border border-stone-200/80 overflow-hidden">
+                            <img :src="coverPreviewUrl" class="w-full h-auto block bg-white" alt="Annotated PDF cover preview" />
+                        </div>
+                        <div v-else
+                            class="w-full min-h-[240px] sm:min-h-[360px] bg-white rounded-xl notebook-page-shadow border border-stone-200/80 flex items-center justify-center">
+                            <div class="animate-spin rounded-full h-7 w-7 border-2 border-stone-300 border-t-slate-900"></div>
+                        </div>
+                        <p class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-stone-100 text-[11px] font-mono font-semibold uppercase tracking-wider text-stone-600">
+                            <span class="animate-pulse w-1.5 h-1.5 rounded-full bg-slate-900"></span>
+                            Building annotated PDF…
+                        </p>
+                    </div>
+                </template>
+
                 <!-- Image, PDF, Text, and Fallback Previews -->
                 <ViewerMediaPreview
                     v-else
@@ -761,7 +1066,7 @@ export default {
                 :is-open-mobile="isMobileSidePanelOpen"
                 :active-tab="activeRightTab"
                 :active-page-index="activePageIndex"
-                :has-canvas-pages="pages.length > 0"
+                :can-navigate-pages="canNavigatePages"
                 :is-loading-transcript="isLoadingTranscript"
                 :transcript-pages="transcriptPages"
                 :display-transcript-pages="displayTranscriptPages"

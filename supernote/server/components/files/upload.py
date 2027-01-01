@@ -33,7 +33,7 @@ __all__ = [
     "validate_upload_target",
 ]
 
-MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MiB
+MAX_UPLOAD_BYTES = 30 * 1024 * 1024  # 30 MiB
 UPLOAD_TOKEN_TTL_SECONDS = 300  # 5 minutes
 UPLOAD_TICKET_PREFIX = "files:upload:"
 

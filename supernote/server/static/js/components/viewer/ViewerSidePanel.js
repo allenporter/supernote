@@ -20,7 +20,7 @@ export default {
         isOpenMobile: { type: Boolean, default: false },
         activeTab: { type: String, default: 'transcription' },
         activePageIndex: { type: Number, default: 0 },
-        hasCanvasPages: { type: Boolean, default: false },
+        canNavigatePages: { type: Boolean, default: false },
         isLoadingTranscript: { type: Boolean, default: false },
         transcriptPages: { type: Array, default: () => [] },
         displayTranscriptPages: { type: Array, default: () => [] },
@@ -41,7 +41,7 @@ export default {
      *   isOpenMobile: boolean,
      *   activeTab: string,
      *   activePageIndex: number,
-     *   hasCanvasPages: boolean,
+     *   canNavigatePages: boolean,
      *   isLoadingTranscript: boolean,
      *   transcriptPages: TranscriptPage[],
      *   displayTranscriptPages: TranscriptPage[],
@@ -346,7 +346,7 @@ export default {
                             : 'border-l-2 border-transparent bg-white'"
                         class="group px-4 py-3.5 transition-colors">
                         <div class="flex items-center justify-between gap-2 mb-2">
-                            <button v-if="hasCanvasPages" type="button"
+                            <button v-if="canNavigatePages" type="button"
                                 @click="$emit('select-page', pageItem.pageIndex)"
                                 class="flex items-center gap-1.5 min-w-0 text-left hover:text-slate-900 transition-colors cursor-pointer">
                                 <span :class="activePageIndex === pageItem.pageIndex ? 'text-slate-900 font-semibold' : 'text-stone-600 font-medium'"

@@ -19,6 +19,7 @@ import { onMounted, onUnmounted, ref } from 'vue';
 import { fetchPathInfo } from '../api/files.js';
 import { getFileExtension } from '../utils/format.js';
 import { parseOAuthBridgeReturnTo } from '../utils/oauth.js';
+import { groupPdfMarkFiles } from '../utils/pdfMark.js';
 
 const SYSTEM_ROOT_UPPER = new Set(['EXPORT', 'INBOX', 'SCREENSHOT']);
 
@@ -366,7 +367,9 @@ export function useRouter({
             (fallbackItem?.parentId === undefined ||
                 String(fallbackItem.parentId) === String(currentDirectoryId.value));
         const existingFile = hasMatchingLoadedDir
-            ? files.value.find((f) => !f.isDirectory && String(f.id) === targetFileId)
+            ? groupPdfMarkFiles(files.value).find(
+                  (f) => !f.isDirectory && String(f.id) === targetFileId,
+              )
             : null;
         if (existingFile) {
             selectedFile.value = existingFile;
@@ -420,7 +423,9 @@ export function useRouter({
 
             await loadDirectory(parentDirId);
             if (seq !== activeSyncSeq) return;
-            const loadedFile = files.value.find((f) => String(f.id) === targetFileId);
+            const loadedFile = groupPdfMarkFiles(files.value).find(
+                (f) => String(f.id) === targetFileId,
+            );
             if (loadedFile) {
                 selectedFile.value = loadedFile;
             }

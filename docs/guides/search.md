@@ -1,6 +1,6 @@
 # Search & Retrieval
 
-You can search across all of your synced `.note` notebooks and standalone images from the Web UI (`Cmd/Ctrl+K`), the CLI (`supernote cloud search`), or an AI assistant connected over MCP.
+You can search across all of your synced `.note` notebooks, annotated PDFs (`.pdf` + `.pdf.mark` pairs), and standalone images from the Web UI (`Cmd/Ctrl+K`), the CLI (`supernote cloud search`), or an AI assistant connected over MCP.
 
 With no AI configured, search matches the native page keywords you tag on your Supernote tablet (plus any existing OCR transcripts). When you add an OCR provider and an embedding model, it automatically upgrades to hybrid search across your full handwritten text, combining exact keyword matching with semantic similarity.
 

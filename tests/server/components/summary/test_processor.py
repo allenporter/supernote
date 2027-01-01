@@ -107,6 +107,7 @@ async def test_summary_success(
     assert "TRANSCRIPT:" in prompt_arg
     assert 'Notebook Filename: "Work/real.note"' in prompt_arg
     assert prompt_arg.count("Notebook Filename:") == 2
+    assert "NOTE FILE PATH" not in prompt_arg
     assert "Page 1 text" in prompt_arg
     assert "Page 2 text" in prompt_arg
 

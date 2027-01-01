@@ -16,6 +16,11 @@ class ProcessorConfig(DataClassJSONMixin):
     enabled: bool = True
     """Whether the background notebook processing pipeline is enabled."""
 
+    enable_pdf_processing: bool = False
+    """Whether paired `.pdf` files (with a same-directory `.pdf.mark` sidecar) are processed by the background OCR, embedding, and summary stages.
+
+    Merged annotated-PDF rendering and page previews are unaffected by this toggle; it only gates the expensive AI extraction/summarization stages for PDFs."""
+
     enable_image_processing: bool = True
     """Whether standalone raster images (`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.bmp`) are indexed by the background OCR pipeline."""
 

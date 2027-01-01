@@ -38,8 +38,15 @@ export function useProcessingStatus({ files, isLoggedIn, activeTab, view }) {
     }
 
     function getDirectoryNoteIds() {
+        // PDFs are polled too: their covers render through the same preview DAG,
+        // and FileCard reloads a missing cover when a file reaches COMPLETED.
         return files.value
-            .filter((f) => f.extension === 'note' && f.id !== undefined && f.id !== null)
+            .filter(
+                (f) =>
+                    (f.extension === 'note' || f.extension === 'pdf') &&
+                    f.id !== undefined &&
+                    f.id !== null,
+            )
             .map((f) => String(f.id));
     }
 

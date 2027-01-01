@@ -36,6 +36,8 @@ from supernote.server.utils.paths import (
     get_conversion_pdf_path,
     get_full_conversion_pdf_path,
     get_page_png_path,
+    get_pdf_cover_png_path,
+    get_pdf_mark_conversion_owner,
     get_summary_handwriting_prefix,
     get_summary_handwriting_prefix_of,
     get_title_png_path,
@@ -372,10 +374,15 @@ class IntegrityService:
         for key in disk_cache_keys:
             full_export_key = get_full_conversion_pdf_path(key)
             summary_prefix = get_summary_handwriting_prefix_of(key)
+            mark_pair_owner = get_pdf_mark_conversion_owner(key)
             if (
                 key not in referenced_cache_keys
                 and full_export_key not in referenced_cache_keys
                 and summary_prefix not in referenced_cache_keys
+                and not (
+                    mark_pair_owner is not None
+                    and ("pdf_mark_pair", *mark_pair_owner) in referenced_cache_keys
+                )
             ):
                 report.scanned += 1
                 detail = f"Unreferenced cache blob in {CACHE_BUCKET}: {key}"
@@ -971,9 +978,11 @@ class IntegrityService:
         }
         return file_keys | summary_keys
 
-    async def _query_referenced_cache_keys(self, session: AsyncSession) -> set[str]:
+    async def _query_referenced_cache_keys(
+        self, session: AsyncSession
+    ) -> set[str | tuple[str, int, int]]:
         """Return logical CACHE_BUCKET keys (and summary render prefixes) referenced by DB rows."""
-        referenced: set[str] = set()
+        referenced: set[str | tuple[str, int, int]] = set()
 
         page_stmt = select(NotePageContentDO.file_id, NotePageContentDO.page_id).join(
             UserFileDO,
@@ -1025,6 +1034,34 @@ class IntegrityService:
         for uid, fid, md5 in (await session.execute(conv_stmt)).all():
             if md5:
                 referenced.add(get_conversion_pdf_path(uid, fid, md5))
+                try:
+                    referenced.add(get_pdf_cover_png_path(uid, fid, md5))
+                except ValueError:
+                    pass
+
+        # Merged PDF+mark exports are revision-addressed (`marked_{digest}.pdf`),
+        # so no single DB row names the current key. Treat every cached merge of
+        # a paired PDF as referenced until purge — including recycled files, which
+        # retain ownership of their cache artifacts per the integrity policy;
+        # stale revisions are swept by ConversionService on
+        # content-update/purge, and unpaired/orphaned ones still surface as
+        # unreferenced.
+        mark_file = aliased(UserFileDO)
+        paired_stmt = select(UserFileDO.user_id, UserFileDO.id).where(
+            UserFileDO.is_folder == "N",
+            UserFileDO.file_name.ilike("%.pdf"),
+            select(mark_file.id)
+            .where(
+                mark_file.user_id == UserFileDO.user_id,
+                mark_file.directory_id == UserFileDO.directory_id,
+                mark_file.file_name == UserFileDO.file_name + ".mark",
+                mark_file.is_folder == "N",
+            )
+            .correlate(UserFileDO)
+            .exists(),
+        )
+        for uid, fid in (await session.execute(paired_stmt)).all():
+            referenced.add(("pdf_mark_pair", uid, fid))
 
         summary_stmt = select(
             SummaryDO.user_id, SummaryDO.id, SummaryDO.handwrite_md5

@@ -17,7 +17,7 @@ The `config` component resolves each built-in component's effective configuratio
 | `ai` | Yes | — | `http` | AI provider registry (`ocr`, `summary`, `embedding`, `text`) and prompt/provider coordination. |
 | `apple` | No | `ai` | `ocr` | macOS Vision (`vision-accurate` / `vision-fast`) offline OCR provider. |
 | `config` | Yes | — | `http` | Server configuration normalization, runtime component reconfiguration, and admin config HTTP routes. |
-| `conversion` | Yes | `ai`, `processor` | `http`, `mcp`, `processor` | `.note` and digest handwriting conversion to PDF, PNG, and SVG (`/api/file/*/to/*`), PNG caching, and `get_page_image` MCP tool. |
+| `conversion` | Yes | `ai`, `processor` | `http`, `mcp`, `processor` | `.note`, annotated PDF (`.pdf` + `.pdf.mark` pair), and digest handwriting conversion to PDF, PNG, and SVG (`/api/file/*/to/*`, `/api/file/pdf/mark/to/pdf`), PNG caching, and `get_page_image` MCP tool. |
 | `events` | Yes | — | `http`, `mcp` | Durable domain event log (`f_user_event`), retention pruning, and event inspection. |
 | `fake_ai` | No | `ai` | `ocr`, `summary`, `embedding`, `text` | Deterministic in-memory AI provider for tests and ephemeral local runs. |
 | `files` | Yes | — | `http`, `mcp` | Web UI file & recycle bin routes (`/api/file/*`), hardware device sync routes (`/api/file/2/*`, `/api/file/3/*`), signed local OSS transfer routes (`/api/oss/*`), presigned binary uploads (`PUT /api/extended/uploads/{upload_id}`), text/Markdown upload & EPUB/PDF/note rendering (`POST /api/extended/files/upload`), and MCP file tools. |
@@ -29,7 +29,7 @@ The `config` component resolves each built-in component's effective configuratio
 | `note_metadata` | Yes | `processor` | `http`, `processor`, `timeline` | `.note` structure extraction (`NoteMetadataModule`), metadata API (`POST /api/extended/file/note/metadata`), signed title crop previews (`GET /api/oss/title/*`), and page activity timeline provider (`<PAGEID>` + `note.pages_delta`). |
 | `oauth` | Yes | — | `http` | OAuth 2.1 Authorization Server (PKCE, CIMD, consent UI, token issuance/revocation). |
 | `openai` | No | `ai` | `ocr`, `summary`, `embedding`, `text` | OpenAI-compatible provider supporting OpenAI API, Ollama, vLLM, llama.cpp, and LM Studio. |
-| `processor` | Yes | — | `http`, `processor` | Incremental background note/image processing queue and page hashing. |
+| `processor` | Yes | — | `http`, `processor` | Incremental background note/image/paired-PDF processing queue and page hashing (unpaired `.pdf`/`.pdf.mark` files are skipped). |
 | `rapid_log` | No | `transcript` | `processor` | Opt-in Bullet Journal Rapid Logging parser, recursive structural diff engine, append-only `f_rapid_log_diff` ledger, silent once-per-page processor backfill (`RapidLogModule`), and `rapid_log.diffs_recorded` domain events. |
 | `schedule` | Yes | — | `http`, `mcp` | Supernote Tasks & Schedule CRUD, RFC 5545 `.ics` feed export, and 4 MCP task tools. |
 | `search` | Yes | `ai` | `http`, `mcp`, `processor` | Lexical keyword search, vector embeddings, hybrid ranking, and `list_notebooks` / `search_notebook_chunks` MCP tools. |
