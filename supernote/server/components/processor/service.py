@@ -501,6 +501,20 @@ class ProcessorService:
                 )
                 await session.commit()
 
+    def _skip_for_recovery(self, item: ProcessorWorkItem) -> bool:
+        """Return True when a recovery/stall-retry scan must not re-enqueue `item`.
+
+        Recovery scans observe `SystemTaskDO` checkpoints, and an entity being
+        processed right now has a non-COMPLETED checkpoint row. If the scan's
+        enqueue lands after the worker finished that pass (and discarded it from
+        `processing_entities`), dedup misses and the work runs a second time —
+        real modules skip it via their COMPLETED check in `run_if_needed`, but
+        recovery must not schedule redundant passes at all. Skipping items that
+        are queued or actively running also keeps a stale scan from turning into
+        a guaranteed duplicate when it records a rerun mid-pass.
+        """
+        return item in self.processing_entities or item in self._active_entities
+
     async def _scan_untracked(
         self, coro: Coroutine[Any, Any, list[ProcessorWorkItem]]
     ) -> list[ProcessorWorkItem]:
@@ -538,6 +552,8 @@ class ProcessorService:
             find_incomplete_work_items(self.session_manager)
         )
         for item in items:
+            if self._skip_for_recovery(item):
+                continue
             logger.info(
                 f"Recovering incomplete pipeline for user {item.user_id} {item.entity_type.value} {item.entity_id}"
             )
@@ -571,6 +587,8 @@ class ProcessorService:
         logger.info(f"Found {len(items)} stalled entities. Enqueuing...")
         PROCESSOR_STALLED_TASKS_RECOVERED_TOTAL.inc(len(items))
         for item in items:
+            if self._skip_for_recovery(item):
+                continue
             logger.info(
                 f"Enqueuing stalled user {item.user_id} {item.entity_type.value} {item.entity_id} for retry."
             )
@@ -597,6 +615,8 @@ class ProcessorService:
             )
             PROCESSOR_MISSING_TASKS_RECOVERED_TOTAL.inc(len(missing_files))
             for item in missing_files:
+                if self._skip_for_recovery(item):
+                    continue
                 logger.info(
                     f"Enqueuing user {item.user_id} file {item.entity_id} for initial processing."
                 )
@@ -618,6 +638,8 @@ class ProcessorService:
             )
             PROCESSOR_MISSING_TASKS_RECOVERED_TOTAL.inc(len(missing_summaries))
             for item in missing_summaries:
+                if self._skip_for_recovery(item):
+                    continue
                 await self.enqueue_entity(
                     item.entity_type, item.user_id, item.entity_id
                 )
@@ -807,6 +829,8 @@ class ProcessorService:
                 NoteUpdatedEvent(file_id=fid, user_id=user_id, file_path="")
             )
         for item in non_file_items:
+            if self._skip_for_recovery(item):
+                continue
             await self.enqueue_entity(item.entity_type, item.user_id, item.entity_id)
         return target_file_ids
 

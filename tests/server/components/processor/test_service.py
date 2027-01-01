@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 from PIL import Image
 from prometheus_client import REGISTRY
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from supernote.models.base import ProcessingStatus, TaskEntityType, TaskType
 from supernote.notebook import fileformat
@@ -170,6 +170,42 @@ class SlowModule(ProcessorModule):
             await asyncio.sleep(self.sleep_time)
         finally:
             self.active_count -= 1
+
+
+class CheckpointAwareSlowModule(ProcessorModule):
+    """Minimal module that honors its `SystemTaskDO` checkpoint like real modules do.
+
+    Records each `process()` call and inherits the default
+    `ProcessorModule.run_if_needed`, which skips work already COMPLETED. Real
+    pipeline modules rely on that contract, so a duplicate enqueue (e.g. from a
+    recovery scan racing an in-flight pass) runs no extra `process()` call;
+    `SlowModule` forces re-execution unconditionally, which turns such races
+    into observable duplicate calls.
+    """
+
+    def __init__(self, name: str, sleep_time: float):
+        self._name = name
+        self.sleep_time = sleep_time
+        self.calls: list[tuple[int, int | None, str | None]] = []
+
+    @property
+    def name(self) -> str:
+        return self._name
+
+    @property
+    def task_type(self) -> str:
+        return TaskType.PAGE_HASHING
+
+    async def process(
+        self,
+        file_id: int,
+        session_manager: DatabaseSessionManager,
+        page_index: int | None = None,
+        page_id: str | None = None,
+        **kwargs: object,
+    ) -> None:
+        self.calls.append((file_id, page_index, page_id))
+        await asyncio.sleep(self.sleep_time)
 
 
 async def test_processor_lifecycle(processor_service: ProcessorService) -> None:
@@ -844,8 +880,10 @@ async def test_processor_pause_resume(
     assert processor_service.is_processing_enabled() is False
     assert await coordination_service.get_value("queue_paused") == "true"
 
-    # Start service in paused state
-    hashing = SlowModule("Hashing", 0.0)
+    # Start service in paused state. A checkpoint-aware module mirrors the real
+    # pipeline's COMPLETED-skip contract, so a recovery scan spawned by resume()
+    # that races the worker's pass cannot turn into a duplicate process() call.
+    hashing = CheckpointAwareSlowModule("Hashing", 0.0)
     processor_service.set_modules([hashing])
 
     # Start the workers (they will be blocked since it's paused)
@@ -873,6 +911,82 @@ async def test_processor_pause_resume(
 
     # Cleanup
     await processor_service.stop()
+
+
+async def test_recover_tasks_skips_item_being_processed(
+    session_manager: DatabaseSessionManager,
+    file_service: FileService,
+) -> None:
+    """Recovery/stall-retry scans must not re-enqueue an entity a worker is running.
+
+    The checkpoint row for an in-flight pass reads PROCESSING (non-COMPLETED), so
+    `find_incomplete_work_items` / `find_stalled_work_items` surface the entity;
+    a scan that reaches its enqueue loop after the worker finished and discarded
+    it from `processing_entities` would otherwise re-queue duplicate work. The
+    guard in the recovery loops skips items that are queued or actively running.
+    """
+    processor_service = ProcessorService(
+        event_bus=LocalEventBus(),
+        session_manager=session_manager,
+        file_service=file_service,
+        concurrency=1,
+    )
+
+    class GatedSlowModule(SlowModule):
+        async def process(
+            self,
+            file_id: int,
+            session_manager: DatabaseSessionManager,
+            page_index: int | None = None,
+            page_id: str | None = None,
+            **kwargs: object,
+        ) -> None:
+            self.calls.append((file_id, page_index, page_id))
+
+    module = GatedSlowModule("Hashing", 0.0)
+    processor_service.set_modules([module])
+
+    item = ProcessorWorkItem(TaskEntityType.FILE, 1, 101)
+    # Simulate the queue state while a worker runs the item: claimed for dedup
+    # and tracked as active, with its checkpoint row reading PROCESSING.
+    processor_service.processing_entities.add(item)
+    processor_service._active_entities.add(item)
+    async with session_manager.session() as session:
+        session.add(
+            SystemTaskDO(
+                user_id=1,
+                entity_id=101,
+                entity_type=TaskEntityType.FILE.value,
+                task_type=TaskType.PAGE_HASHING,
+                key="global",
+                status=ProcessingStatus.PROCESSING,
+            )
+        )
+        await session.commit()
+
+    # A stale scan observing the PROCESSING row must skip the active item.
+    await processor_service.recover_tasks()
+    assert processor_service.queue.qsize() == 0
+    assert not processor_service._rerun_entities
+
+    # Stall-retry sees the same in-flight checkpoint once past the threshold.
+    stale_ms = int((time.time() - 600) * 1000)
+    async with session_manager.session() as session:
+        await session.execute(
+            update(SystemTaskDO)
+            .where(SystemTaskDO.entity_id == 101)
+            .values(update_time=stale_ms)
+        )
+        await session.commit()
+    await processor_service.recover_stalled_tasks()
+    assert processor_service.queue.qsize() == 0
+    assert not processor_service._rerun_entities
+
+    # Once the worker discards the item, recovery may re-enqueue it.
+    processor_service._active_entities.discard(item)
+    processor_service.processing_entities.discard(item)
+    await processor_service.recover_tasks()
+    assert processor_service.queue.qsize() == 1
 
 
 async def test_process_file_without_page_modules(
