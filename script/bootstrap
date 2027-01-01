@@ -21,11 +21,17 @@ else
   exit 1
 fi
 
-echo "==> Installing pre-commit hooks..."
-if command -v uv >/dev/null 2>&1; then
-  uv run --no-sync pre-commit install
-else
-  pre-commit install
+GIT_DIR="$(git rev-parse --git-dir 2>/dev/null || true)"
+GIT_COMMON_DIR="$(git rev-parse --git-common-dir 2>/dev/null || true)"
+if [ -n "$GIT_DIR" ] && [ "$GIT_DIR" = "$GIT_COMMON_DIR" ]; then
+  echo "==> Installing pre-commit hooks..."
+  if command -v uv >/dev/null 2>&1; then
+    uv run --no-sync pre-commit install
+  else
+    pre-commit install
+  fi
+elif [ -n "$GIT_DIR" ]; then
+  echo "==> Skipping pre-commit hook install in linked git worktree."
 fi
 
 echo "==> System is ready to go!"

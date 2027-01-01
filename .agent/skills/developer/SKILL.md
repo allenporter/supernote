@@ -20,7 +20,7 @@ This skill teaches you how to interact with the Supernote codebase using standar
 ## Usage Patterns
 
 ### Standard Development Flow
-1. **Initialize**: `./script/bootstrap`
+1. **Initialize**: `[ -x .venv/bin/python ] || ./script/bootstrap` (run `./script/bootstrap` directly when dependencies change)
 2. **Implement**: Make your changes to the code.
 3. **Database**: If you changed models, run `./script/db_revision "..."`.
 4. **Lint**: `./script/lint` to check for style issues.
@@ -40,7 +40,12 @@ This skill teaches you how to interact with the Supernote codebase using standar
   1. **Adversarial self-review by default**: Run a brief two-pass review on `git diff origin/main` before opening the PR—Pass 1 (Invariants & Boundaries: multi-user `user_id` scoping, lifecycle/delete semantics, generalization over parallel ad-hoc paths, `testing-style.md` typed clients/`load_components`) and Pass 2 (Subtractive / Anti-Fluff: delete dead wrappers, magic sentinels, and scope creep). Also check whether backend behavior changes require updating end-user docs or Web UI copy.
   2. **Full lint & test verification**: Stage any newly created files (`git add -N <new_files>`) before running `./script/lint`—`pre-commit run --all-files` skips untracked files, so `codespell` and `yamllint` will otherwise miss them until commit time. Run `(./script/lint || ./script/lint) && ./script/test` (the first `./script/lint` run lets `biome check --write` / `ruff` auto-format modified files; the second confirms zero remaining issues across `supernote/`, `tests/`, and `script/`). When changes touch component defaults/dependencies or `/api/extended/system/*` auth, also run `uv run --no-sync pytest tests/integration/test_web_ui.py tests/integration/test_live_server.py -q`.
   3. **Watch CI after push**: Run `sleep 3 && gh pr checks --watch <pr_number>` so new workflow runs register and any CI failure is caught proactively.
-- **Direct `uv run` & Worktree Notes**: Always include `--no-sync` on ad-hoc `uv run` commands so `requirements_dev.txt` packages remain installed; batch independent `read_file` calls in parallel; in secondary git worktrees where `main` is checked out elsewhere, `gh pr merge <pr_number> --squash` merges the PR on GitHub before exiting non-zero on local `git checkout main`—follow with `git fetch origin main` and switch off `origin/main`.
+- **Direct `uv run` & Worktree Notes**:
+  - In fresh checkouts or git worktrees where `.venv` may be missing, run `[ -x .venv/bin/python ] || ./script/bootstrap` before any `uv run --no-sync` or `pytest` command (`uv run --no-sync` without `.venv` creates an empty venv and raises `ModuleNotFoundError`).
+  - Always include `--no-sync` on ad-hoc `uv run` commands so `requirements_dev.txt` packages remain installed.
+  - Omit `--cov=supernote.<submodule>` on targeted `pytest` runs (even with `-n auto`), as loading `tests.fixtures.oauth` with submodule coverage triggers a `potrace`/`numpy` `ImportError` (`cannot load module more than once per process`); omit `--cov` on targeted runs or use `-n auto --cov=supernote`.
+  - For worktree `pre-commit` safety, run `PATH="$PWD/.venv/bin:$PATH" git commit ...` so commits fall back to the worktree's `.venv/bin/pre-commit` if the shared `.git/hooks/pre-commit` `INSTALL_PYTHON` points to another or deleted worktree.
+  - Batch independent `read_file` calls in parallel; in secondary git worktrees where `main` is checked out elsewhere, `gh pr merge <pr_number> --squash` merges the PR on GitHub before exiting non-zero on local `git checkout main`—follow with `git fetch origin main` and switch off `origin/main`.
 
 ### Notes
 - All scripts are located in the `script/` directory at the project root.
