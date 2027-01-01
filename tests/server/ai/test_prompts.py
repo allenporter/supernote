@@ -303,3 +303,25 @@ def test_sanitize_xml_tags_and_render_prompt_template() -> None:
         {"a": "{{b}}", "b": "value"},
     )
     assert rendered == "A={{b}} B=value C={{unknown}}"
+
+
+def test_builtin_ocr_variants_inherit_shared_rapid_logging_and_visual_rules() -> None:
+    """Built-in daily/weekly/monthly/default OCR prompts all include visual element guidance."""
+    for file_name, expected_heading in (
+        ("Notes.note", "Default Page Transcription Instruction"),
+        ("Daily.note", "# Daily Log"),
+        ("Weekly.note", "# Weekly Log"),
+        ("Monthly.note", "# Monthly Log"),
+    ):
+        prompt = format_ocr_prompt(
+            PageMetadata(
+                file_name=file_name,
+                page_index=0,
+                page_id="P1",
+                notebook_create_time=None,
+            )
+        )
+        assert expected_heading in prompt
+        assert "Rapid Logging Symbol Mapping" in prompt
+        assert "Visual Elements (Diagrams, Tables, and Sketches)" in prompt
+        assert "```mermaid" in prompt
