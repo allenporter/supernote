@@ -131,6 +131,7 @@ class ProcessorService:
         self.workers: list[asyncio.Task] = []
         self.polling_task: asyncio.Task | None = None
         self._recovery_tasks: set[asyncio.Task[Any]] = set()
+        self._active_recovery_scans: dict[int, set[ProcessorWorkItem]] = {}
         self._shutdown_event = asyncio.Event()
         self._processing_enabled = asyncio.Event()
         init_note_processing_metrics()
@@ -284,12 +285,12 @@ class ProcessorService:
 
     async def resume(self) -> None:
         """Resume processing of tasks."""
-        self._set_processing_enabled(True)
         if self.coordination_service:
             try:
                 await self.coordination_service.set_value("queue_paused", "false")
             except Exception as e:
                 logger.error(f"Failed to persist queue resumed state: {e}")
+        self._set_processing_enabled(True)
         logger.info("ProcessorService queue processing resumed.")
 
         # Trigger immediate recovery scan on resume to pick up any pending work immediately
@@ -439,10 +440,29 @@ class ProcessorService:
                 )
                 await session.commit()
 
+    async def _scan_untracked(
+        self, coro: Coroutine[Any, Any, list[ProcessorWorkItem]]
+    ) -> list[ProcessorWorkItem]:
+        """Run a recovery query and drop items active or finished while it ran."""
+        completed: set[ProcessorWorkItem] = set()
+        scan_id = id(completed)
+        self._active_recovery_scans[scan_id] = completed
+        try:
+            items = await coro
+        finally:
+            self._active_recovery_scans.pop(scan_id, None)
+        return [
+            item
+            for item in items
+            if item not in completed and item not in self.processing_entities
+        ]
+
     async def recover_tasks(self) -> None:
         """Check DB for incomplete tasks on startup."""
         logger.info("Recovering pending processing tasks...")
-        items = await find_incomplete_work_items(self.session_manager)
+        items = await self._scan_untracked(
+            find_incomplete_work_items(self.session_manager)
+        )
         for item in items:
             logger.info(
                 f"Recovering incomplete pipeline for user {item.user_id} {item.entity_type.value} {item.entity_id}"
@@ -468,7 +488,9 @@ class ProcessorService:
     async def recover_stalled_tasks(self) -> None:
         """Find tasks that haven't been updated recently and retry them."""
         logger.info("Checking for stalled tasks...")
-        items = await find_stalled_work_items(self.session_manager)
+        items = await self._scan_untracked(
+            find_stalled_work_items(self.session_manager)
+        )
         if not items:
             return
 
@@ -483,14 +505,16 @@ class ProcessorService:
     async def recover_missing_tasks(self, user_id: int | None = None) -> None:
         """Find .note files that have missing or outdated tasks and enqueue them."""
         logger.info("Checking for files with missing tasks...")
-        missing_files = await find_missing_file_work_items(
-            self.session_manager,
-            self.file_service,
-            self.task_graph,
-            enable_image_processing=self.enable_image_processing,
-            image_include_patterns=self.image_include_patterns,
-            image_exclude_patterns=self.image_exclude_patterns,
-            user_id=user_id,
+        missing_files = await self._scan_untracked(
+            find_missing_file_work_items(
+                self.session_manager,
+                self.file_service,
+                self.task_graph,
+                enable_image_processing=self.enable_image_processing,
+                image_include_patterns=self.image_include_patterns,
+                image_exclude_patterns=self.image_exclude_patterns,
+                user_id=user_id,
+            )
         )
         if missing_files:
             logger.info(
@@ -505,10 +529,12 @@ class ProcessorService:
                     item.entity_type, item.user_id, item.entity_id
                 )
 
-        missing_summaries = await find_missing_summary_work_items(
-            self.session_manager,
-            self.task_graph,
-            user_id=user_id,
+        missing_summaries = await self._scan_untracked(
+            find_missing_summary_work_items(
+                self.session_manager,
+                self.task_graph,
+                user_id=user_id,
+            )
         )
         if missing_summaries:
             logger.info(
@@ -549,6 +575,8 @@ class ProcessorService:
                         exc_info=True,
                     )
                 finally:
+                    for completed in self._active_recovery_scans.values():
+                        completed.add(item)
                     self.processing_entities.discard(item)
                     self.queue.task_done()
                     self._update_queue_metrics()
