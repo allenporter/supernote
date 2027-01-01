@@ -33,6 +33,11 @@ __all__ = [
 ]
 
 _CODE_FENCE = re.compile(r"^```[a-zA-Z]*\s*\n(.*?)\n?```\s*$", re.DOTALL)
+_OCR_VOCABULARY_CLAUSE = (
+    "These names and terms may appear in the text. If a handwritten word closely "
+    "matches one of them, prefer that spelling. Never insert one of these terms "
+    "where the handwriting does not support it:"
+)
 
 
 def _strip_code_fence(text: str) -> str:
@@ -145,8 +150,9 @@ def format_ocr_prompt(
     terms = [term for term in vocabulary if term.casefold() not in on_page]
     if not terms:
         return f"{metadata_block}\n\n{prompt}"
-    clause = prompt_loader.get_prompt(PromptId.OCR_VOCABULARY)
-    return f"{metadata_block}\n\n{prompt}\n\n{clause} {', '.join(terms)}"
+    return (
+        f"{metadata_block}\n\n{prompt}\n\n{_OCR_VOCABULARY_CLAUSE} {', '.join(terms)}"
+    )
 
 
 def format_image_ocr_prompt(

@@ -10,6 +10,7 @@ from supernote.models.wiki import WikiPageDTO, WikiSourceRefDTO, WikiSourceType
 from supernote.server.components.wiki.prompts import (
     OVERSIZED_PAGE_CHARS,
     build_compile_prompt,
+    build_lint_prompt,
     get_compile_json_schema,
     get_lint_json_schema,
     parse_compile_plan,
@@ -361,3 +362,24 @@ def test_build_compile_prompt_exposes_body_chars_and_oversized_flag() -> None:
     assert candidates["topics/company-ops"]["oversized"] is True
     assert candidates["projects/kestrel"]["body_chars"] == len("Concise project page.")
     assert candidates["projects/kestrel"]["oversized"] is False
+
+
+def test_build_lint_prompt_renders_packaged_template() -> None:
+    page = WikiPageDTO(
+        page_id=1,
+        slug="projects/kestrel",
+        title="Kestrel",
+        page_kind="project",
+        summary="Launch plan",
+        body_md="Body",
+        claims=[],
+        edit_policy="auto",
+        last_author_kind="compiler",
+        version=1,
+        create_time=1,
+        update_time=1,
+    )
+    prompt = build_lint_prompt([page], [])
+    assert "WikiLintReport" in prompt
+    assert '"slug": "projects/kestrel"' in prompt
+    assert "<task_snapshots>\n[]\n</task_snapshots>" in prompt

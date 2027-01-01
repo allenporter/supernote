@@ -2,7 +2,7 @@
 
 High-level data flow for the two LLM prompts owned by this module:
 
-1. **Incremental Compile & Backfill (`PromptId.WIKI_COMPILE` -> `WikiCompilePlan`)**
+1. **Incremental Compile & Backfill (`templates/compile.md` -> `WikiCompilePlan`)**
    - *Inputs*: the user's compact wiki index (`<user_index>`), top existing
      candidate pages with their `edit_policy` and `version` (`<candidate_pages>`),
      the batch of uncompiled domain events or backfill note pages (`<source_diff>`),
@@ -12,7 +12,7 @@ High-level data flow for the two LLM prompts owned by this module:
      (semantic issues recorded in `f_wiki_lint_issue`), and an optional
      `log_entry`.
 
-2. **Semantic Health Audit (`PromptId.WIKI_LINT` -> `WikiLintReport`)**
+2. **Semantic Health Audit (`templates/lint.md` -> `WikiLintReport`)**
    - *Inputs*: a batch of active wiki page summaries/aliases/claims
      (`<pages_batch>`) and current schedule task snapshots (`<task_snapshots>`).
    - *Output*: a `WikiLintReport` JSON object listing non-mutating findings
@@ -28,6 +28,7 @@ containing `{{...}}` cannot trigger chained expansion.
 
 from __future__ import annotations
 
+import importlib.resources
 import json
 import re
 from collections.abc import Mapping, Sequence
@@ -40,7 +41,6 @@ from mashumaro.mixins.json import DataClassJSONMixin
 
 from supernote.models.wiki import WikiSourceType
 from supernote.server.db.models.schedule import ScheduleTaskDO
-from supernote.server.utils.prompt_loader import PROMPT_LOADER, PromptId
 
 from .models import WikiPageDTO
 
@@ -69,6 +69,16 @@ __all__ = [
 
 
 OVERSIZED_PAGE_CHARS = 4000
+
+_TEMPLATES_DIR = (
+    importlib.resources.files("supernote.server.components.wiki") / "templates"
+)
+
+
+@lru_cache(maxsize=4)
+def _load_template(name: str) -> str:
+    """Load an internal wiki prompt template packaged alongside this component."""
+    return (_TEMPLATES_DIR / name).read_text(encoding="utf-8").strip()
 
 
 @dataclass(frozen=True)
@@ -165,7 +175,7 @@ class WikiLintProposalPayload(DataClassJSONMixin):
 
 @dataclass
 class WikiPageOp(DataClassJSONMixin):
-    """A single wiki page create/update operation emitted by `PromptId.WIKI_COMPILE`."""
+    """A single wiki page create/update operation emitted by wiki compilation."""
 
     slug: str = field(
         metadata={
@@ -226,7 +236,7 @@ class WikiLintProposalOp(DataClassJSONMixin):
 
 @dataclass
 class WikiCompilePlan(DataClassJSONMixin):
-    """Structured output schema for `PromptId.WIKI_COMPILE`."""
+    """Structured output schema for wiki compilation."""
 
     page_ops: list[WikiPageOp] = field(
         default_factory=list,
@@ -244,7 +254,7 @@ class WikiCompilePlan(DataClassJSONMixin):
 
 @dataclass
 class WikiLintIssueOp(DataClassJSONMixin):
-    """A single semantic health finding emitted by `PromptId.WIKI_LINT`."""
+    """A single semantic health finding emitted by wiki lint."""
 
     issue_type: str = field(
         metadata={
@@ -266,7 +276,7 @@ class WikiLintIssueOp(DataClassJSONMixin):
 
 @dataclass
 class WikiLintReport(DataClassJSONMixin):
-    """Structured output schema for `PromptId.WIKI_LINT`."""
+    """Structured output schema for wiki lint."""
 
     issues: list[WikiLintIssueOp] = field(
         default_factory=list,
@@ -713,7 +723,7 @@ def build_compile_prompt(
     *,
     max_pages_per_batch: int = 5,
 ) -> BuiltCompilePrompt:
-    """Render `PromptId.WIKI_COMPILE` using short source handles and return the lookup map."""
+    """Render the wiki compile prompt using short source handles and return the lookup map."""
     compact_index = "\n".join(
         f"- [[{p.slug}]] ({p.page_kind}): {p.title} — {p.summary}"
         for p in all_pages
@@ -739,7 +749,7 @@ def build_compile_prompt(
     prompt_diff, prompt_linked, source_handles = _assign_source_handles(
         diff_payload, linked_context
     )
-    template = PROMPT_LOADER.get_prompt(PromptId.WIKI_COMPILE)
+    template = _load_template("compile.md")
     prompt = render_prompt_template(
         template,
         {
@@ -763,7 +773,7 @@ def build_lint_prompt(
     pages: Sequence[WikiPageDTO],
     tasks: Sequence[ScheduleTaskDO],
 ) -> str:
-    """Render `PromptId.WIKI_LINT` with sanitized page summaries/claims and task snapshots."""
+    """Render the wiki lint prompt with sanitized page summaries/claims and task snapshots."""
     pages_json = sanitize_xml_payload(
         json.dumps(
             [
@@ -791,7 +801,7 @@ def build_lint_prompt(
             ]
         )
     )
-    template = PROMPT_LOADER.get_prompt(PromptId.WIKI_LINT)
+    template = _load_template("lint.md")
     return render_prompt_template(
         template,
         {
