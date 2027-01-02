@@ -29,6 +29,7 @@ from dataclasses import dataclass
 from enum import Enum, auto
 from io import BytesIO
 
+import numpy as np
 import potrace
 import svgwrite
 from PIL import Image
@@ -68,6 +69,11 @@ def build_visibility_overlay(
 
 _NON_TRANSPARENT_LUT = [0 if x == color.TRANSPARENT else 1 for x in range(256)]
 _TRANSPARENT_LUT = [1 if x == color.TRANSPARENT else 0 for x in range(256)]
+# Luminance upper bounds for stacked painter's-order SVG tracing:
+# 0..78 -> black, 79..178 -> darkgray, 179..253 -> gray, 254 -> opaque white ink (255 = transparent).
+_SVG_BLACK_MAX = 78
+_SVG_DARK_GRAY_MAX = 178
+_SVG_GRAY_MAX = color.WHITE - 1
 
 
 class ImageConverter:
@@ -413,49 +419,68 @@ class SvgConverter:
 
         vo_except_bg = build_visibility_overlay(background=VisibilityOverlay.INVISIBLE)
         img = self.image_converter.convert(page_number, visibility_overlay=vo_except_bg)
+        gray = np.asarray(img.convert("L"))
 
-        def generate_color_mask(img, c):
-            mask = img.copy().convert("L")
-            return mask.point(lambda x: 0 if x == c else 1, mode="1")
-
-        default_palette = color.DEFAULT_COLORPALETTE
-        default_color_list = [
-            default_palette.black,
-            default_palette.darkgray,
-            default_palette.gray,
-            default_palette.white,
-        ]
-        user_color_list = [
-            self.palette.black,
-            self.palette.darkgray,
-            self.palette.gray,
-            self.palette.white,
-        ]
-        for i, c in enumerate(default_color_list):
-            user_color = user_color_list[i]
-            mask = generate_color_mask(img, c)
-            # create a bitmap from the array
-            bmp = potrace.Bitmap(mask)
-            # trace the bitmap to a path
+        # Trace cumulative masks in painter's order (gray -> darkgray -> black -> white)
+        # so X2 anti-aliased fringes form solid connected shapes instead of hollow 1px
+        # speckle rings, skipping any shade band absent from the page and cropping to its
+        # bounding box before invoking pure-Python potrace.
+        shade_layers = (
+            (
+                self.palette.gray,
+                (gray > _SVG_DARK_GRAY_MAX) & (gray <= _SVG_GRAY_MAX),
+                gray <= _SVG_GRAY_MAX,
+            ),
+            (
+                self.palette.darkgray,
+                (gray > _SVG_BLACK_MAX) & (gray <= _SVG_DARK_GRAY_MAX),
+                gray <= _SVG_DARK_GRAY_MAX,
+            ),
+            (
+                self.palette.black,
+                gray <= _SVG_BLACK_MAX,
+                gray <= _SVG_BLACK_MAX,
+            ),
+            (
+                self.palette.white,
+                gray == color.WHITE,
+                gray == color.WHITE,
+            ),
+        )
+        for user_color, own_band, stack_mask in shade_layers:
+            if not np.any(own_band):
+                continue
+            ys, xs = np.nonzero(stack_mask)
+            y0, y1 = int(ys.min()), int(ys.max()) + 1
+            x0, x1 = int(xs.min()), int(xs.max()) + 1
+            # potrace.Bitmap traces False/0 pixels as foreground and True/1 as background.
+            bmp = potrace.Bitmap(~stack_mask[y0:y1, x0:x1])
             path = bmp.trace()
-            # iterate over path curves
             if len(path) > 0:
                 svgpath = dwg.path(
                     fill=color.web_string(user_color, mode=self.palette.mode)
                 )
                 for curve in path:
                     start = curve.start_point
-                    svgpath.push("M", start.x, start.y)
+                    svgpath.push("M", start.x + x0, start.y + y0)
                     for segment in curve:
                         end = segment.end_point
                         if segment.is_corner:
                             c = segment.c
-                            svgpath.push("L", c.x, c.y)
-                            svgpath.push("L", end.x, end.y)
+                            svgpath.push("L", c.x + x0, c.y + y0)
+                            svgpath.push("L", end.x + x0, end.y + y0)
                         else:
                             c1 = segment.c1
                             c2 = segment.c2
-                            svgpath.push("C", c1.x, c1.y, c2.x, c2.y, end.x, end.y)
+                            svgpath.push(
+                                "C",
+                                c1.x + x0,
+                                c1.y + y0,
+                                c2.x + x0,
+                                c2.y + y0,
+                                end.x + x0,
+                                end.y + y0,
+                            )
                     svgpath.push("Z")
                 dwg.add(svgpath)
         return dwg.tostring()
@@ -622,7 +647,7 @@ class PdfConverter:
                     try:
                         c.bookmarkPage(pageid)
                         scaled_rect = self._calc_link_rect(
-                            keyword.rect, renderer.get_scale()
+                            keyword.rect, renderer.get_scale(), pagesize
                         )
                         c.textAnnotation(keyword.keyword, scaled_rect)
                     except Exception:
@@ -631,7 +656,7 @@ class PdfConverter:
                 pageid = page.page_id
                 if pageid is not None:
                     c.bookmarkPage(pageid)
-                    self._add_links(c, page, renderer.get_scale())
+                    self._add_links(c, page, renderer.get_scale(), pagesize)
             c.showPage()
 
         if toc_entries:
@@ -718,7 +743,11 @@ class PdfConverter:
             level_stack.append(target_level)
 
     def _add_links(
-        self, cvs: canvas.Canvas, page: fileformat.Page, scale: tuple[float, float]
+        self,
+        cvs: canvas.Canvas,
+        page: fileformat.Page,
+        scale: tuple[float, float],
+        pagesize: tuple[float, float] | None = None,
     ) -> None:
         for link in page.links:
             if link.direction == fileformat.Link.DIRECTION_IN:
@@ -729,18 +758,23 @@ class PdfConverter:
             if link_type == fileformat.Link.TYPE_PAGE_LINK and is_internal_link:
                 tag = link.page_id
                 if tag is not None:
-                    scaled_rect = self._calc_link_rect(link.rect, scale)
+                    scaled_rect = self._calc_link_rect(link.rect, scale, pagesize)
                     cvs.linkAbsolute("Link", tag, scaled_rect)
             elif link_type == fileformat.Link.TYPE_WEB_LINK:
                 url = link.target
                 if url is not None:
-                    scaled_rect = self._calc_link_rect(link.rect, scale)
+                    scaled_rect = self._calc_link_rect(link.rect, scale, pagesize)
                     cvs.linkURL(url, scaled_rect)
 
-    def _calc_link_rect(self, rect, scale):
+    def _calc_link_rect(
+        self,
+        rect: tuple[int, int, int, int],
+        scale: tuple[float, float],
+        pagesize: tuple[float, float] | None = None,
+    ) -> tuple[float, float, float, float]:
         (left, top, right, bottom) = rect
         (scale_x, scale_y) = scale
-        (w, h) = self.pagesize
+        (_, h) = pagesize if pagesize is not None else self.pagesize
         return (
             left * scale_x,
             h - top * scale_y,
