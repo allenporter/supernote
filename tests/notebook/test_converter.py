@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import io
 import re
 import zlib
@@ -8,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from PIL import Image, ImageChops
+from PIL import Image, ImageChops, ImageDraw
 from reportlab.pdfgen import canvas as reportlab_canvas
 from syrupy.extensions.image import PNGImageSnapshotExtension
 
@@ -18,12 +19,15 @@ from supernote.notebook import (
     PdfConverter,
     PdfOutlineEntry,
     PngConverter,
+    SupernoteMetadata,
     SvgConverter,
     TextConverter,
     VisibilityOverlay,
     color,
+    encoder,
     exceptions,
     fileformat,
+    load,
     load_notebook,
 )
 from supernote.notebook import (
@@ -39,7 +43,11 @@ from supernote.notebook.color import (
 from supernote.notebook.converter import build_visibility_overlay
 from supernote.notebook.decoder import TextElement
 from supernote.notebook.exceptions import DecoderException
-from supernote.notebook.schema import RecognitionStatus
+from supernote.notebook.schema import (
+    EquipmentType,
+    PageOrientation,
+    RecognitionStatus,
+)
 
 from .conftest import (
     HORIZONTAL_NOTE_PATH,
@@ -47,6 +55,11 @@ from .conftest import (
     STROLLER_NOTE_PATH,
     TEST_DATA_DIR,
     FakeDecoder,
+    SyntheticLayer,
+    blank_rle_x2,
+    build_synthetic_note,
+    encode_b64_layer_info,
+    png_bytes,
 )
 
 NOTE_PATHS = sorted(
@@ -927,3 +940,313 @@ def test_convert_title_rejects_out_of_range_page_number(page_number: int) -> Non
 
     with pytest.raises(DecoderException, match="out of range"):
         converter.convert_title(title)
+
+
+# --- Chauvet 3.31.45 Transforms, Plugins, and Text Box Compatibility ---
+
+
+def test_chauvet_33145_flipped_handwriting_and_totalpath_preservation() -> None:
+    """Horizontally and vertically flipped high-res X2 handwriting decodes to exact quadrants."""
+    width, height = fileformat.PAGE_WIDTH, fileformat.PAGE_HEIGHT
+    base_img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(base_img)
+    draw.rectangle([100, 120, 260, 220], fill=(0, 0, 0, 255))
+    draw.rectangle([261, 120, 290, 220], fill=(120, 120, 120, 255))
+
+    flipped_h = base_img.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+    flipped_v = base_img.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+
+    rle_enc = encoder.RattaRleX2Encoder(highres_grayscale=True)
+    bg_rle = blank_rle_x2(width, height)
+    layer_info = encode_b64_layer_info(
+        [
+            {
+                "layerId": 0,
+                "name": "Main layer",
+                "isBackgroundLayer": False,
+                "isVisible": True,
+            },
+            {
+                "layerId": -1,
+                "name": "Background",
+                "isBackgroundLayer": True,
+                "isVisible": True,
+            },
+        ]
+    )
+
+    raw_bytes, _ = build_synthetic_note(
+        signature="SN_FILE_VER_20260016",
+        equipment="N6",
+        pages=[
+            {
+                "layer_info": layer_info,
+                "totalpath": b"TOTALPATH_POINT_CONTOUR_FLIP_H_V1",
+                "layers": [
+                    SyntheticLayer(
+                        "MAINLAYER",
+                        rle_enc.encode(flipped_h, white_is_transparent=True),
+                    ),
+                    SyntheticLayer("BGLAYER", bg_rle),
+                ],
+            },
+            {
+                "layer_info": layer_info,
+                "totalpath": b"TOTALPATH_POINT_CONTOUR_FLIP_V_V1",
+                "layers": [
+                    SyntheticLayer(
+                        "MAINLAYER",
+                        rle_enc.encode(flipped_v, white_is_transparent=True),
+                    ),
+                    SyntheticLayer("BGLAYER", bg_rle),
+                ],
+            },
+        ],
+    )
+
+    nb = load(io.BytesIO(raw_bytes))
+    assert nb.signature == "SN_FILE_VER_20260016"
+    assert nb.metadata.header.extra == {}
+    assert nb.page(0).totalpath == b"TOTALPATH_POINT_CONTOUR_FLIP_H_V1"
+    assert nb.page(1).totalpath == b"TOTALPATH_POINT_CONTOUR_FLIP_V_V1"
+    assert nb.page(0).has_ink is True
+    assert nb.page(1).has_ink is True
+
+    converter = ImageConverter(nb)
+    img_h = converter.convert(0)
+    assert img_h.getpixel((width - 180, 170)) == (0, 0, 0)
+    assert img_h.getpixel((180, 170)) == (255, 255, 255)
+    assert img_h.getpixel((width - 275, 170)) == (120, 120, 120)
+
+    img_v = converter.convert(1)
+    assert img_v.getpixel((180, height - 170)) == (0, 0, 0)
+    assert img_v.getpixel((180, 170)) == (255, 255, 255)
+
+    assert PdfConverter(nb).convert(-1).startswith(b"%PDF-")
+
+
+def test_chauvet_33145_scaled_rotated_plugin_layers_and_hidden_ink() -> None:
+    """Non-proportionally scaled/rotated plugin shapes across N5 multi-layer + PNG BGLAYER."""
+    width, height = fileformat.A5X2_PAGE_WIDTH, fileformat.A5X2_PAGE_HEIGHT
+    bg_png = png_bytes(Image.new("RGB", (width, height), (210, 210, 210)))
+    bg_md5 = hashlib.md5(bg_png).hexdigest()
+
+    main_img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    ImageDraw.Draw(main_img).ellipse([200, 300, 1100, 600], fill=(0, 0, 0, 255))
+
+    rot_stamp = Image.new("RGBA", (300, 100), (0, 0, 0, 0))
+    ImageDraw.Draw(rot_stamp).rectangle([20, 30, 280, 70], fill=(157, 157, 157, 255))
+    rotated = rot_stamp.rotate(35, expand=True, resample=Image.Resampling.BILINEAR)
+    main_img.alpha_composite(rotated, dest=(400, 900))
+
+    layer1_img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    ImageDraw.Draw(layer1_img).rectangle(
+        [500, 380, 800, 520], fill=(255, 255, 255, 255)
+    )
+
+    layer2_img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    ImageDraw.Draw(layer2_img).rectangle([100, 100, 220, 220], fill=(0, 0, 0, 255))
+
+    rle_x2 = encoder.RattaRleX2Encoder(highres_grayscale=True)
+    layer_info = encode_b64_layer_info(
+        [
+            {
+                "layerId": 2,
+                "name": "Plugin #Hidden",
+                "isBackgroundLayer": False,
+                "isVisible": False,
+            },
+            {
+                "layerId": 1,
+                "name": "Plugin Shapes",
+                "isBackgroundLayer": False,
+                "isVisible": True,
+            },
+            {
+                "layerId": 0,
+                "name": "Main Layer",
+                "isBackgroundLayer": False,
+                "isVisible": True,
+            },
+            {
+                "layerId": -1,
+                "name": "Background",
+                "isBackgroundLayer": True,
+                "isVisible": True,
+            },
+        ]
+    )
+
+    raw_bytes, _ = build_synthetic_note(
+        signature="SN_FILE_VER_20260016",
+        equipment="N5",
+        pages=[
+            {
+                "style": "user_plugin_grid",
+                "style_md5": bg_md5,
+                "layer_seq": "LAYER2,LAYER1,MAINLAYER,BGLAYER",
+                "layer_info": layer_info,
+                "page_textbox": 1,
+                "disable": "63,341,1735,616|84,195,1506,126|",
+                "layers": [
+                    SyntheticLayer(
+                        "MAINLAYER",
+                        rle_x2.encode(main_img, white_is_transparent=True),
+                    ),
+                    SyntheticLayer(
+                        "LAYER1",
+                        rle_x2.encode(layer1_img, white_is_transparent=False),
+                    ),
+                    SyntheticLayer(
+                        "LAYER2",
+                        rle_x2.encode(layer2_img, white_is_transparent=True),
+                    ),
+                    SyntheticLayer(
+                        "BGLAYER", bg_png, protocol=None, layer_type="BACKGROUND"
+                    ),
+                ],
+            }
+        ],
+    )
+
+    nb = load(io.BytesIO(raw_bytes))
+    assert (nb.width, nb.height) == (width, height)
+    page = nb.page(0)
+    assert page.has_ink is True
+    assert page.has_hidden_ink is True
+    assert page.has_textbox is True
+    assert page.metadata.disable == "63,341,1735,616|84,195,1506,126|"
+
+    converter = ImageConverter(nb)
+    rendered = converter.convert(0)
+    assert rendered.size == (width, height)
+    assert rendered.getpixel((320, 450)) == (0, 0, 0)
+    assert rendered.getpixel((650, 450)) == (color.WHITE, color.WHITE, color.WHITE)
+    assert rendered.getpixel((50, 50)) == (210, 210, 210)
+    assert rendered.getpixel((150, 150)) == (210, 210, 210)
+
+    overlay = build_visibility_overlay(layer2=VisibilityOverlay.VISIBLE)
+    revealed = converter.convert(0, visibility_overlay=overlay)
+    assert revealed.getpixel((150, 150)) == (0, 0, 0)
+
+    wire = nb.metadata.to_wire_dict()
+    assert SupernoteMetadata.from_wire_dict(wire) == nb.metadata
+    assert SupernoteMetadata.from_json(nb.metadata.to_json()) == nb.metadata
+
+
+def test_chauvet_33145_landscape_png_background_and_pdf_export() -> None:
+    """Landscape orientations (`1090`, `1270`) swap canvas dimensions for PNG + RLE layers."""
+    landscape_w, landscape_h = fileformat.PAGE_HEIGHT, fileformat.PAGE_WIDTH
+    bg_png = png_bytes(Image.new("RGB", (landscape_w, landscape_h), (235, 235, 235)))
+    bg_md5 = hashlib.md5(bg_png).hexdigest()
+
+    ink_img = Image.new("RGBA", (landscape_w, landscape_h), (0, 0, 0, 0))
+    ImageDraw.Draw(ink_img).rectangle([1600, 100, 1750, 250], fill=(0, 0, 0, 255))
+    rle_bytes = encoder.RattaRleX2Encoder().encode(ink_img, white_is_transparent=True)
+
+    layer_info = encode_b64_layer_info(
+        [
+            {
+                "layerId": 0,
+                "name": "Main layer",
+                "isBackgroundLayer": False,
+                "isVisible": True,
+            },
+            {
+                "layerId": -1,
+                "name": "Background",
+                "isBackgroundLayer": True,
+                "isVisible": True,
+            },
+        ]
+    )
+
+    raw_bytes, _ = build_synthetic_note(
+        signature="SN_FILE_VER_20260016",
+        equipment="N6",
+        pages=[
+            {
+                "style": "user_landscape_template",
+                "style_md5": bg_md5,
+                "orientation": PageOrientation.HORIZONTAL.value,
+                "layer_info": layer_info,
+                "layers": [
+                    SyntheticLayer("MAINLAYER", rle_bytes),
+                    SyntheticLayer("BGLAYER", bg_png, protocol="PNG"),
+                ],
+            },
+            {
+                "style": "user_landscape_template",
+                "style_md5": bg_md5,
+                "orientation": PageOrientation.HORIZONTAL_270.value,
+                "layer_info": layer_info,
+                "layers": [
+                    SyntheticLayer("MAINLAYER", rle_bytes),
+                    SyntheticLayer("BGLAYER", bg_png, protocol="PNG"),
+                ],
+            },
+        ],
+    )
+
+    nb = load(io.BytesIO(raw_bytes))
+    converter = ImageConverter(nb)
+    for page_idx in (0, 1):
+        assert nb.page(page_idx).is_horizontal() is True
+        rendered = converter.convert(page_idx)
+        assert rendered.size == (landscape_w, landscape_h)
+        assert rendered.getpixel((1675, 175)) == (0, 0, 0)
+        assert rendered.getpixel((50, 50)) == (235, 235, 235)
+
+    assert PdfConverter(nb).convert(-1).startswith(b"%PDF-")
+
+
+@pytest.mark.parametrize(
+    ("relative_path", "expected_sig", "expected_equipment", "expected_pages"),
+    [
+        (
+            "philips/stroke-n5-20260016-isolation-tools-colors-widths.note",
+            "SN_FILE_VER_20260016",
+            EquipmentType.N5,
+            5,
+        ),
+        (
+            "philips/erase-n5-20260016-white-pen-cover.note",
+            "SN_FILE_VER_20260016",
+            EquipmentType.N5,
+            4,
+        ),
+        (
+            "philips/caligraphy-n5-20260016-widths-erase.note",
+            "SN_FILE_VER_20260016",
+            EquipmentType.N5,
+            4,
+        ),
+        (
+            "philips/color-n6-20230015-unknown-palette.note",
+            "SN_FILE_VER_20230015",
+            EquipmentType.N6,
+            1,
+        ),
+    ],
+)
+def test_real_device_20260016_and_x2_fixtures_parse_and_render(
+    relative_path: str,
+    expected_sig: str,
+    expected_equipment: EquipmentType,
+    expected_pages: int,
+) -> None:
+    """Newly imported real-device Chauvet fixtures parse cleanly and render to PNG and PDF."""
+    note_path: Path = TEST_DATA_DIR / relative_path
+    nb = load_notebook(note_path)
+    assert nb.signature == expected_sig
+    assert nb.metadata.header.apply_equipment == expected_equipment
+    assert nb.total_pages == expected_pages
+    assert nb.supports_highres_grayscale() is True
+
+    ic = ImageConverter(nb)
+    for page_idx in range(nb.total_pages):
+        img = ic.convert(page_idx)
+        assert img.size == (nb.width, nb.height)
+
+    pdf_bytes = PdfConverter(nb).convert(-1, enable_link=True, enable_keyword=True)
+    assert pdf_bytes.startswith(b"%PDF-")
