@@ -68,7 +68,6 @@ from supernote.server.utils.image import (
 from . import queries, runner
 from .base import ProcessorModule, ProcessorWorkItem, TaskGraph, TaskScope
 from .recovery import (
-    filter_processable_file_items,
     find_incomplete_work_items,
     find_missing_file_work_items,
     find_missing_summary_work_items,
@@ -444,8 +443,7 @@ class ProcessorService:
     async def _scan_untracked(
         self, coro: Coroutine[Any, Any, list[ProcessorWorkItem]]
     ) -> list[ProcessorWorkItem]:
-        """Run a recovery query, drop PDF items that must not re-enter the DAG,
-        and drop items active or finished while it ran."""
+        """Run a recovery query and drop items that became active or finished while it ran."""
         completed: set[ProcessorWorkItem] = set()
         scan_id = id(completed)
         self._active_recovery_scans[scan_id] = completed
@@ -453,15 +451,12 @@ class ProcessorService:
             items = await coro
         finally:
             self._active_recovery_scans.pop(scan_id, None)
-        # Stale `SystemTaskDO` rows for PDFs (left by earlier runs or on-demand
-        # preview renders) would otherwise be re-enqueued into a DAG whose page
-        # hashing cannot parse them, failing forever.
-        items = await filter_processable_file_items(self.session_manager, items)
         return [
             item
             for item in items
             if item not in completed and item not in self.processing_entities
         ]
+
     async def recover_tasks(self) -> None:
         """Check DB for incomplete tasks on startup."""
         logger.info("Recovering pending processing tasks...")

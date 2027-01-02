@@ -52,6 +52,26 @@ __all__ = [
 ]
 
 
+def _validate_pdf_mark_pair_name(new_name: str) -> str:
+    """Trim and validate a renamed annotated-PDF name; raise `InvalidPath` otherwise.
+
+    A pair rename derives the sidecar's name from this one (`{new_name}.mark`), so
+    an empty stem, a path separator (either flavour), or a control character would
+    corrupt the pairing or escape the directory.
+    """
+    name = new_name.strip()
+    if not name.lower().endswith(".pdf"):
+        raise InvalidPath("An annotated PDF must keep its .pdf extension")
+    stem = name[: -len(".pdf")]
+    if not stem:
+        raise InvalidPath("An annotated PDF must have a non-empty file name")
+    if "/" in name or "\\" in name:
+        raise InvalidPath("An annotated PDF name must not contain path separators")
+    if any(char in name for char in ("\x00", "\n", "\r", "\t")):
+        raise InvalidPath("An annotated PDF name must not contain control characters")
+    return name
+
+
 @dataclass
 class FileEntity:
     """Domain object representing a file in the system."""
@@ -866,10 +886,7 @@ class FileService:
         self, user: str, pdf_id: int, mark_file_id: int, new_name: str
     ) -> None:
         """Rename a PDF and its same-directory `.pdf.mark` sidecar in one transaction."""
-        if not new_name.lower().endswith(".pdf") or "/" in new_name:
-            raise InvalidPath(
-                "An annotated PDF must keep its .pdf extension without path separators"
-            )
+        new_name = _validate_pdf_mark_pair_name(new_name)
 
         user_id = await self.user_service.get_user_id(user)
         moved_events: list[VfsItemMovedEvent] = []

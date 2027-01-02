@@ -4,9 +4,9 @@ import {
     convertNoteToPng,
     downloadPdfMarkPdf,
     exportNoteToPdf,
-    fetchCachedPdfMarkUrl,
     fetchNoteCover,
     fetchNoteMetadata,
+    fetchPdfMarkPdfUrl,
     fetchSummaries,
     fetchTranscript,
 } from '../api/notes.js';
@@ -59,6 +59,14 @@ export default {
          * @type {import('vue').Ref<string | null>}
          */
         const coverPreviewUrl = ref(null);
+        /** Resolved merged annotated-PDF URL for the current file, kept so toggling back to Annotated needs no second request. */
+        /** @type {import('vue').Ref<string | null>} */
+        const mergedPdfUrl = ref(null);
+        /** True while a merged annotated-PDF request is in flight (drives the "Building annotated PDF…" badge). */
+        const mergedPdfLoading = ref(false);
+        /** Inline error message when the merged annotated-PDF request fails; clears on retry. */
+        /** @type {import('vue').Ref<string | null>} */
+        const mergedPdfError = ref(null);
         /** When true, a marked PDF previews/downloads the untouched base file instead of the merged annotated PDF. */
         const showOriginalPdf = ref(false);
         const textContent = ref('');
@@ -119,21 +127,11 @@ export default {
             }
         }
 
-        const MERGED_PDF_POLL_MS = 4000;
-        /**
-         * Cap on merge-export probes while the placeholder is shown. The probe
-         * endpoint can build the merge when it isn't cached, so a bounded budget
-         * prevents an abandoned poller from retrying failed builds forever.
-         */
-        const MERGED_PDF_MAX_POLLS = 15;
-        /** @type {ReturnType<typeof setInterval> | null} */
-        let mergedPdfPollTimer = null;
+        /** Bumped by every preview swap so a background merge resolves only for the current one. */
+        let previewSeq = 0;
 
-        function stopMergedPdfPoll() {
-            if (mergedPdfPollTimer) {
-                clearInterval(mergedPdfPollTimer);
-                mergedPdfPollTimer = null;
-            }
+        function invalidatePreviews() {
+            previewSeq += 1;
         }
 
         /**
@@ -154,72 +152,6 @@ export default {
                 typeof props.initialPage === 'number' && props.initialPage >= 0
                     ? `${inlineUrl}#page=${props.initialPage + 1}`
                     : inlineUrl;
-        };
-
-        /**
-         * Resolve the merged annotated-PDF URL for `fileId`, preferring the
-         * server's cache. The `/to/pdf` endpoint is cache-first, so a cached
-         * export resolves immediately; an unpaired file or any failure reports
-         * `null` and callers keep showing their cover placeholder instead of
-         * erroring. Explicit download (`downloadPdfMarkPdf`) uses the same
-         * endpoint as its eager build trigger.
-         * @param {string | number} fileId
-         * @returns {Promise<string | null>}
-         */
-        const resolveCachedMergedPdf = async (fileId) => fetchCachedPdfMarkUrl(fileId);
-
-        /**
-         * Start polling `fileId` for its merged annotated-PDF export and swap
-         * the preview from the cover placeholder to the PDF iframe once one
-         * resolves. The first probe fires immediately (a cached export swaps in
-         * right away); later probes run on an interval, skipping ticks while a
-         * previous probe is still in flight because probing the cache-first
-         * endpoint can start a merge build that takes minutes. Polling stops on
-         * file switch (`activeLoadSeq` bumps), toggle, unmount, once a URL
-         * resolves, or after `MERGED_PDF_MAX_POLLS` issued probes so an
-         * abandoned poller cannot retry failed builds forever. While the
-         * placeholder is shown the "Building annotated PDF…" badge carries the
-         * loading state.
-         * @param {string | number} fileId
-         */
-        const startMergedPdfPolling = (fileId) => {
-            stopMergedPdfPoll();
-            const seq = activeLoadSeq;
-            let attempts = 0;
-            let probing = false;
-
-            const pollOnce = async () => {
-                if (seq !== activeLoadSeq || !props.file) {
-                    stopMergedPdfPoll();
-                    return;
-                }
-                // A build probe can still be running; don't stack requests.
-                if (probing) return;
-                if (++attempts > MERGED_PDF_MAX_POLLS) {
-                    stopMergedPdfPoll();
-                    return;
-                }
-                probing = true;
-                let mergedUrl = null;
-                try {
-                    mergedUrl = await resolveCachedMergedPdf(fileId);
-                } catch {
-                    // Best-effort polling: a failed probe just waits for the next tick.
-                } finally {
-                    probing = false;
-                }
-                if (seq !== activeLoadSeq || !props.file) {
-                    stopMergedPdfPoll();
-                    return;
-                }
-                if (!mergedUrl) return;
-
-                stopMergedPdfPoll();
-                setPreviewUrl(withInlineFlag(mergedUrl));
-            };
-
-            void pollOnce();
-            mergedPdfPollTimer = setInterval(() => void pollOnce(), MERGED_PDF_POLL_MS);
         };
 
         const fileExt = computed(() => resolveFileExt(props.file));
@@ -439,41 +371,84 @@ export default {
         };
 
         /**
+         * Request the merged annotated-PDF export for the file currently shown,
+         * off the critical rendering path. The `/to/pdf` endpoint builds the merge
+         * inline on a cache miss and only errors on a genuine failure (unpaired
+         * pair, unreadable PDF), so this fires once — there is nothing to poll.
+         * Results are guarded by `previewSeq`: a file switch or another preview
+         * swap invalidates them, while a toggle leaves the merge request alone
+         * because its answer still applies to the Annotated view. On success the
+         * iframe swaps in; on failure the placeholder stays and an inline retry is
+         * offered instead of an endless "Building annotated PDF…" pulse.
+         */
+        const loadMergedPdfPreview = () => {
+            if (!props.file?.isPdfMarked) return;
+            const seq = previewSeq;
+            mergedPdfLoading.value = true;
+            mergedPdfError.value = null;
+            void fetchPdfMarkPdfUrl(props.file.id)
+                .then((resolvedUrl) => {
+                    if (seq !== previewSeq || !props.file) return;
+                    mergedPdfUrl.value = resolvedUrl;
+                    if (!showOriginalPdf.value) setPreviewUrl(withInlineFlag(resolvedUrl));
+                })
+                .catch(() => {
+                    if (seq !== previewSeq || !props.file) return;
+                    mergedPdfError.value = 'Annotated PDF unavailable.';
+                })
+                .finally(() => {
+                    if (seq === previewSeq) mergedPdfLoading.value = false;
+                });
+        };
+
+        /** Retry a failed merged-PDF request after clearing its error. */
+        const handleRetryMergedPdf = () => loadMergedPdfPreview();
+
+        /**
          * Switch the marked-PDF preview between the merged annotated PDF and the
          * untouched base PDF. Swaps only `previewUrl` — no full `loadFileContent()`
-         * re-fetch, so the side panel/transcript state survives the toggle. The
-         * `activeLoadSeq` guard drops stale results when a file switch (or another
-         * toggle) races this request. Toggling back to Annotated asks the same
-         * cache-first endpoint once: a cached export swaps in immediately,
-         * otherwise the cover placeholder stays and a bounded poller upgrades to
-         * the iframe if the export appears while the viewer is open.
+         * re-fetch, so the side panel/transcript state survives the toggle, and a
+         * separate `previewSeq` guard drops stale results when another preview
+         * swap races this request (a file switch bumps both). Toggling back to
+         * Annotated clears the base PDF's URL first so the placeholder never shows
+         * the wrong document, then reuses an already-resolved export or requests
+         * it once in the background.
          */
         const handleToggleOriginalPdf = async () => {
             if (!props.file || isLoading.value) return;
             showOriginalPdf.value = !showOriginalPdf.value;
-            const seq = ++activeLoadSeq;
-            stopMergedPdfPoll();
+            invalidatePreviews();
+            mergedPdfError.value = null;
+            const seq = previewSeq;
             const category = fileCategory.value;
             if (category !== 'pdf') return;
+
+            // Switching to Annotated with no resolved export: clear whatever the
+            // iframe was showing so it cannot keep rendering the base PDF, and
+            // let the placeholder carry the cover until the merge swaps in.
+            if (!showOriginalPdf.value && !previewUrl.value) {
+                previewUrl.value = null;
+                loadMergedPdfPreview();
+                return;
+            }
+
             try {
                 if (showOriginalPdf.value) {
                     const signedUrl = await fetchDownloadUrl(props.file.id);
-                    if (seq !== activeLoadSeq || !props.file) return;
+                    if (seq !== previewSeq || !props.file) return;
                     setPreviewUrl(withInlineFlag(signedUrl));
                     return;
                 }
 
-                // Annotated mode: ask the cache-first merge endpoint once; a
-                // miss leaves the placeholder up and lets the poller retry.
-                const mergedUrl = await resolveCachedMergedPdf(props.file.id);
-                if (seq !== activeLoadSeq || !props.file) return;
-                if (mergedUrl) {
-                    setPreviewUrl(withInlineFlag(mergedUrl));
+                // Switching to Annotated without a cached export: reuse the one
+                // already resolved for this file, otherwise request it now.
+                if (mergedPdfUrl.value) {
+                    setPreviewUrl(withInlineFlag(mergedPdfUrl.value));
                     return;
                 }
-                startMergedPdfPolling(props.file.id);
+                loadMergedPdfPreview();
             } catch (e) {
-                if (seq !== activeLoadSeq) return;
+                if (seq !== previewSeq) return;
                 // Restore the previous mode so the toggle reflects what is shown.
                 showOriginalPdf.value = !showOriginalPdf.value;
                 showToast(`Failed to switch PDF version: ${getErrorMessage(e)}`);
@@ -574,6 +549,9 @@ export default {
                 // Side-panel data is best-effort; a failed insights fetch must not
                 // blank out an already-rendered page.
             } finally {
+                // The side panel's own lifecycle owns this flag: `loadFileContent()`
+                // must not clear it while the insights fetch is still in flight, or
+                // a background merge request would leave it stuck on "loading".
                 if (seq === activeLoadSeq) {
                     isLoadingTranscript.value = false;
                 }
@@ -594,7 +572,10 @@ export default {
 
             teardownPageObserver();
             clearPendingTargetPage();
-            stopMergedPdfPoll();
+            invalidatePreviews();
+            mergedPdfUrl.value = null;
+            mergedPdfLoading.value = false;
+            mergedPdfError.value = null;
             pages.value = [];
             previewUrl.value = null;
             coverPreviewUrl.value = null;
@@ -635,16 +616,17 @@ export default {
                 } else if (category === 'pdf' && props.file.isPdfMarked) {
                     // Marked PDFs render their cover placeholder immediately and
                     // resolve the merged annotated export in the background: a
-                    // cached one swaps into the iframe right away, otherwise a
-                    // bounded poller upgrades once the export appears. Only if
-                    // no cover exists yet do we fall back to the plain spinner.
+                    // cached one swaps into the iframe right away, otherwise the
+                    // request completes once and an inline error/retry appears if
+                    // it fails. Only if no cover exists yet do we fall back to
+                    // the plain spinner.
                     const useMerged = !showOriginalPdf.value;
                     if (useMerged) {
                         coverPreviewUrl.value = previewsEnabled.value
                             ? await fetchNoteCover(props.file.id).catch(() => null)
                             : null;
                         if (seq !== activeLoadSeq || !props.file) return;
-                        startMergedPdfPolling(props.file.id);
+                        loadMergedPdfPreview();
                     } else {
                         const signedUrl = await fetchDownloadUrl(props.file.id);
                         if (seq !== activeLoadSeq || !props.file) return;
@@ -705,7 +687,6 @@ export default {
                 if (seq === activeLoadSeq) {
                     textFetchController = null;
                     isLoading.value = false;
-                    isLoadingTranscript.value = false;
                     if (category === 'note' && pages.value.length > 0) {
                         const initialTarget =
                             typeof props.initialPage === 'number' && props.initialPage >= 0
@@ -811,8 +792,8 @@ export default {
 
         onUnmounted(() => {
             activeLoadSeq++;
+            invalidatePreviews();
             abortTextFetch();
-            stopMergedPdfPoll();
             window.removeEventListener('supernote:digest-sync', handleDigestSync);
             window.removeEventListener('supernote:file-sync', handleFileSync);
         });
@@ -853,6 +834,9 @@ export default {
             pages,
             previewUrl,
             coverPreviewUrl,
+            mergedPdfLoading,
+            mergedPdfError,
+            handleRetryMergedPdf,
             showMergedPdfPlaceholder: computed(
                 () =>
                     fileCategory.value === 'pdf' &&
@@ -1025,7 +1009,8 @@ export default {
                 </template>
 
                 <!-- Marked-PDF cover placeholder: renders immediately while the merged
-                     annotated export builds; the iframe swaps in via the poller. -->
+                     annotated export is requested in the background; the iframe
+                     swaps in once it resolves, or an inline error offers a retry. -->
                 <template v-else-if="showMergedPdfPlaceholder">
                     <div class="max-w-5xl w-full mx-auto flex flex-col items-center space-y-3 my-auto">
                         <div v-if="coverPreviewUrl"
@@ -1036,7 +1021,13 @@ export default {
                             class="w-full min-h-[240px] sm:min-h-[360px] bg-white rounded-xl notebook-page-shadow border border-stone-200/80 flex items-center justify-center">
                             <div class="animate-spin rounded-full h-7 w-7 border-2 border-stone-300 border-t-slate-900"></div>
                         </div>
-                        <p class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-stone-100 text-[11px] font-mono font-semibold uppercase tracking-wider text-stone-600">
+                        <p v-if="mergedPdfError" data-viewer-merge-error
+                            class="text-xs text-rose-600 font-medium">{{ mergedPdfError }}</p>
+                        <button v-if="mergedPdfError" @click="handleRetryMergedPdf" type="button" data-viewer-merge-retry
+                            class="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-[11px] font-semibold transition-colors">
+                            Retry annotated PDF
+                        </button>
+                        <p v-else-if="mergedPdfLoading" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-stone-100 text-[11px] font-mono font-semibold uppercase tracking-wider text-stone-600">
                             <span class="animate-pulse w-1.5 h-1.5 rounded-full bg-slate-900"></span>
                             Building annotated PDF…
                         </p>

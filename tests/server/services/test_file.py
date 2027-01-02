@@ -1628,10 +1628,15 @@ async def test_rename_pdf_mark_pair_is_atomic_and_publishes_both_moves(
 
     event_bus.subscribe(VfsItemMovedEvent, capture)
 
-    with pytest.raises(InvalidPath):
-        await file_service.rename_pdf_mark_pair(user, pdf.id, mark.id, "notes.txt")
-    with pytest.raises(InvalidPath):
-        await file_service.rename_pdf_mark_pair(user, pdf.id, mark.id, "sub/dir.pdf")
+    for bad_name in (
+        "notes.txt",  # wrong extension
+        ".pdf",  # empty stem
+        "   .pdf",  # whitespace-only stem (trims to the same thing)
+        "sub\\dir.pdf",  # backslash separator
+        "bad\x00name.pdf",  # control character
+    ):
+        with pytest.raises(InvalidPath):
+            await file_service.rename_pdf_mark_pair(user, pdf.id, mark.id, bad_name)
     with pytest.raises(FileAlreadyExists):
         await file_service.rename_pdf_mark_pair(user, pdf.id, mark.id, "taken.pdf")
 
@@ -1640,7 +1645,8 @@ async def test_rename_pdf_mark_pair_is_atomic_and_publishes_both_moves(
     assert unchanged_pdf is not None and unchanged_pdf.name == "paper.pdf"
     assert unchanged_mark is not None and unchanged_mark.name == "paper.pdf.mark"
 
-    await file_service.rename_pdf_mark_pair(user, pdf.id, mark.id, "renamed.pdf")
+    # Surrounding whitespace is trimmed before the pair is renamed.
+    await file_service.rename_pdf_mark_pair(user, pdf.id, mark.id, "  renamed.pdf  ")
     await asyncio.sleep(0.05)
 
     renamed_pdf = await file_service.get_file_info_by_id(user, pdf.id)

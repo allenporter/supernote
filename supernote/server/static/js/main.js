@@ -484,6 +484,7 @@ createApp({
             uploadFiles,
             publishDocument,
             handleRenameItem,
+            loadDirectory,
             switchTab,
             openTimeline,
             closeTimeline,

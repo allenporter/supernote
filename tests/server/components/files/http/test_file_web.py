@@ -1,16 +1,21 @@
 import hashlib
 
 import pytest
+from aiohttp.test_utils import TestClient
 from sqlalchemy import select
 
 from supernote.client.client import Client
 from supernote.client.exceptions import BadRequestException, ForbiddenException
 from supernote.client.web import WebClient
+from supernote.models.base import ErrorCode
 from supernote.models.extended import WebSummaryListRequestDTO, WebSummaryListVO
 from supernote.models.summary import AddSummaryVO
+from supernote.server.constants import USER_DATA_BUCKET
 from supernote.server.db.models.user import UserDO
 from supernote.server.db.session import DatabaseSessionManager
+from supernote.server.keys import FILE_SERVICE_KEY
 from supernote.server.services.blob import BlobStorage
+from supernote.server.services.file import FileService
 from tests.fixtures.server import TEST_USERNAME
 
 
@@ -220,3 +225,198 @@ async def test_web_upload_finish_enforces_quota_via_api(
     # Next upload of 300 bytes brings total to 600 > 500 - should fail with ForbiddenException (403)
     with pytest.raises(ForbiddenException):
         await web_client.upload_file(0, "overflow.txt", b"b" * 300)
+
+
+async def _create_pdf_mark_pair(
+    file_service: FileService,
+) -> tuple[int, int]:
+    """Upload a `paper.pdf` + `paper.pdf.mark` pair via the service layer and return `(pdf_id, mark_id)`."""
+    pdf_content = b"paper pdf bytes"
+    mark_content = b"paper mark bytes"
+    entities = []
+    for name, content in (
+        ("paper.pdf", pdf_content),
+        ("paper.pdf.mark", mark_content),
+    ):
+        md5 = hashlib.md5(content).hexdigest()
+        await file_service.blob_storage.put(
+            USER_DATA_BUCKET, f"http_pair_{name}", content
+        )
+        entities.append(
+            await file_service.finish_upload(
+                TEST_USERNAME, name, "/", md5, f"http_pair_{name}"
+            )
+        )
+    return entities[0].id, entities[1].id
+
+
+async def test_web_pdf_mark_rename_parses_camel_case_64_bit_string_ids(
+    authenticated_client: Client,
+    client: TestClient,
+) -> None:
+    """Verify rename accepts camelCase DTO fields with stringified 64-bit IDs and renames both nodes."""
+    file_service: FileService = client.app[FILE_SERVICE_KEY]
+    pdf_id, mark_id = await _create_pdf_mark_pair(file_service)
+
+    resp = await authenticated_client.post(
+        "/api/extended/file/pdf/mark/rename",
+        json={
+            "pdfId": str(pdf_id),
+            "markFileId": str(mark_id),
+            "newName": "  renamed paper.pdf  ",
+        },
+    )
+    assert resp.status == 200
+    body = await resp.json()
+    assert body["success"] is True
+
+    pdf_entity = await file_service.get_file_info_by_id(TEST_USERNAME, pdf_id)
+    mark_entity = await file_service.get_file_info_by_id(TEST_USERNAME, mark_id)
+    assert pdf_entity is not None and pdf_entity.name == "renamed paper.pdf"
+    assert mark_entity is not None and mark_entity.name == "renamed paper.pdf.mark"
+
+
+async def test_web_pdf_mark_rename_rejects_invalid_and_conflicting_names(
+    client: TestClient,
+    auth_headers: dict[str, str],
+) -> None:
+    """Verify rename surfaces 400 for invalid names and 409 for destination collisions."""
+    file_service: FileService = client.app[FILE_SERVICE_KEY]
+    pdf_id, mark_id = await _create_pdf_mark_pair(file_service)
+
+    # A non-.pdf name (and the whitespace-trimmed empty stem) must 400 with BAD_REQUEST.
+    for bad_name in ("notes.txt", "   .pdf"):
+        resp = await client.post(
+            "/api/extended/file/pdf/mark/rename",
+            headers=auth_headers,
+            json={
+                "pdfId": str(pdf_id),
+                "markFileId": str(mark_id),
+                "newName": bad_name,
+            },
+        )
+        assert resp.status == 400, bad_name
+        body = await resp.json()
+        assert body["success"] is False
+        assert body["errorCode"] == ErrorCode.BAD_REQUEST.value
+
+    # A colliding name must 409 with CONFLICT_EXISTS.
+    taken_md5 = hashlib.md5(b"taken").hexdigest()
+    await file_service.blob_storage.put(USER_DATA_BUCKET, "http_taken_blob", b"taken")
+    await file_service.finish_upload(
+        TEST_USERNAME, "renamed.pdf", "/", taken_md5, "http_taken_blob"
+    )
+
+    resp = await client.post(
+        "/api/extended/file/pdf/mark/rename",
+        headers=auth_headers,
+        json={
+            "pdfId": str(pdf_id),
+            "markFileId": str(mark_id),
+            "newName": "renamed.pdf",
+        },
+    )
+    assert resp.status == 409
+    body = await resp.json()
+    assert body["success"] is False
+    assert body["errorCode"] == ErrorCode.CONFLICT_EXISTS.value
+
+
+async def test_web_pdf_mark_rename_missing_pair_returns_404(
+    client: TestClient,
+    auth_headers: dict[str, str],
+) -> None:
+    """Verify rename of a nonexistent PDF returns 404 with PATH_NOT_FOUND."""
+    resp = await client.post(
+        "/api/extended/file/pdf/mark/rename",
+        headers=auth_headers,
+        json={"pdfId": "999999", "markFileId": "999998", "newName": "ghost.pdf"},
+    )
+    assert resp.status == 404
+    body = await resp.json()
+    assert body["success"] is False
+    assert body["errorCode"] == ErrorCode.PATH_NOT_FOUND.value
+
+
+async def test_web_pdf_mark_move_and_delete_routes(
+    authenticated_client: Client,
+    client: TestClient,
+) -> None:
+    """Verify move relocates both nodes together and delete recycles both nodes."""
+    file_service: FileService = client.app[FILE_SERVICE_KEY]
+    pdf_id, mark_id = await _create_pdf_mark_pair(file_service)
+    destination = await file_service.create_directory(TEST_USERNAME, "/Destination")
+
+    resp = await authenticated_client.post(
+        "/api/extended/file/pdf/mark/move",
+        json={
+            "pdfId": str(pdf_id),
+            "markFileId": str(mark_id),
+            "targetDirectoryId": str(destination.id),
+        },
+    )
+    assert resp.status == 200
+    assert (await resp.json())["success"] is True
+
+    pdf_entity = await file_service.get_file_info_by_id(TEST_USERNAME, pdf_id)
+    mark_entity = await file_service.get_file_info_by_id(TEST_USERNAME, mark_id)
+    assert pdf_entity is not None and pdf_entity.parent_id == destination.id
+    assert mark_entity is not None and mark_entity.parent_id == destination.id
+
+    resp = await authenticated_client.post(
+        "/api/extended/file/pdf/mark/delete",
+        json={"pdfId": str(pdf_id), "markFileId": str(mark_id)},
+    )
+    assert resp.status == 200
+    assert (await resp.json())["success"] is True
+
+    assert await file_service.get_file_info_by_id(TEST_USERNAME, pdf_id) is None
+    assert await file_service.get_file_info_by_id(TEST_USERNAME, mark_id) is None
+
+
+async def test_web_pdf_mark_move_rejects_invalid_destination(
+    authenticated_client: Client,
+    client: TestClient,
+) -> None:
+    """Verify move to a nonexistent destination raises BadRequestException."""
+    file_service: FileService = client.app[FILE_SERVICE_KEY]
+    pdf_id, mark_id = await _create_pdf_mark_pair(file_service)
+
+    with pytest.raises(BadRequestException):
+        await authenticated_client.post(
+            "/api/extended/file/pdf/mark/move",
+            json={
+                "pdfId": str(pdf_id),
+                "markFileId": str(mark_id),
+                "targetDirectoryId": "999997",
+            },
+        )
+
+
+async def test_web_pdf_mark_delete_missing_pair_returns_404(
+    client: TestClient,
+    auth_headers: dict[str, str],
+) -> None:
+    """Verify delete of a nonexistent pair returns 404 with PATH_NOT_FOUND."""
+    resp = await client.post(
+        "/api/extended/file/pdf/mark/delete",
+        headers=auth_headers,
+        json={"pdfId": "999995", "markFileId": "999994"},
+    )
+    assert resp.status == 404
+    body = await resp.json()
+    assert body["success"] is False
+    assert body["errorCode"] == ErrorCode.PATH_NOT_FOUND.value
+
+
+async def test_web_pdf_mark_routes_reject_malformed_bodies(
+    authenticated_client: Client,
+) -> None:
+    """Verify malformed request bodies return 400 BadRequestException from the DTO parser."""
+    for url in (
+        "/api/extended/file/pdf/mark/rename",
+        "/api/extended/file/pdf/mark/move",
+        "/api/extended/file/pdf/mark/delete",
+    ):
+        with pytest.raises(BadRequestException):
+            await authenticated_client.post(url, json={})

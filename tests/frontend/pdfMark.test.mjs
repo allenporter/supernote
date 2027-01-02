@@ -7,10 +7,7 @@ import {
     renamePdfMarkPair,
 } from '../../supernote/server/static/js/api/files.js';
 import { logout, setToken } from '../../supernote/server/static/js/api/http.js';
-import {
-    expandPdfMarkSourceIds,
-    groupPdfMarkFiles,
-} from '../../supernote/server/static/js/utils/pdfMark.js';
+import { groupPdfMarkFiles } from '../../supernote/server/static/js/utils/pdfMark.js';
 
 /**
  * Deterministically drain pending promise chains (mocked fetch resolves on a
@@ -41,7 +38,6 @@ test('pdfMark.js: groups only exact same-directory PDF + sidecar pairs', () => {
     const paired = grouped[0];
     assert.equal(paired.isPdfMarked, true);
     assert.equal(paired.pdfMarkFileId, '2');
-    assert.deepEqual(paired.sourceIds, ['1', '2']);
 
     // The orphaned sidecar stays a standalone item with no pair metadata.
     assert.equal(grouped[1].isPdfMarked, undefined);
@@ -75,19 +71,6 @@ test('pdfMark.js: a sidecar without its PDF is never paired', () => {
         ['Orphan.pdf.mark', 'Other.PDFX'],
     );
     assert.equal(grouped[0].isPdfMarked, undefined);
-});
-
-test('pdfMark.js: expandPdfMarkSourceIds expands logical selections and dedupes', () => {
-    const files = [
-        { id: '1', name: 'Paper.pdf', isDirectory: false, sourceIds: ['1', '2'] },
-        { id: '3', name: 'Loose.pdf.mark', isDirectory: false },
-    ];
-
-    // Paired logical file expands to both VFS ids; unpaired ids pass through;
-    // duplicate selections collapse.
-    assert.deepEqual(expandPdfMarkSourceIds(files, ['1', '3', '1']), ['1', '2', '3']);
-    // Numeric ids are normalized to strings like the wire DTOs.
-    assert.deepEqual(expandPdfMarkSourceIds(files, [1]), ['1', '2']);
 });
 
 test('files.js: renamePdfMarkPair posts both ids and the new name', async () => {

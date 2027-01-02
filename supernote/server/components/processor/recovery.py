@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Sequence
 
 from sqlalchemy import and_, or_, select
 from sqlalchemy.sql import ColumnElement
@@ -31,7 +31,6 @@ from supernote.server.utils.image import (
     DEFAULT_IMAGE_EXCLUDE_PATTERNS,
     is_indexable_image_path,
 )
-from supernote.server.utils.pdf_mark import is_pdf_filename
 
 from .base import ProcessorWorkItem, TaskGraph, TaskScope
 
@@ -39,8 +38,6 @@ logger = logging.getLogger(__name__)
 
 STALLED_TASK_THRESHOLD_SECONDS = 300
 MAX_TASK_RETRIES = 5
-_SQL_PARAM_CHUNK_SIZE = 400
-"""Keys per batched predicate, leaving room under SQLite's 999 bound-parameter cap."""
 
 _IMAGE_NAME_SUFFIX_PATTERNS: tuple[str, ...] = (
     "%.png",
@@ -128,68 +125,6 @@ async def _query_incomplete_work_items(
             )
         )
     return items
-
-
-def _chunked(keys: Iterable[tuple[int, int]]) -> Iterator[Sequence[tuple[int, int]]]:
-    """Split `(user_id, entity_id)` keys into predicate-sized batches."""
-    ordered = list(keys)
-    for start in range(0, len(ordered), _SQL_PARAM_CHUNK_SIZE):
-        yield ordered[start : start + _SQL_PARAM_CHUNK_SIZE]
-
-
-async def filter_processable_file_items(
-    session_manager: DatabaseSessionManager,
-    items: Sequence[ProcessorWorkItem],
-) -> list[ProcessorWorkItem]:
-    """Drop PDF work items that must not re-enter background processing.
-
-    Recovery and stall-retry queries only see `SystemTaskDO` checkpoints, so a
-    PDF whose row is missing an enqueue-time gate (or any stale FAILED row left
-    by on-demand preview renders) would otherwise be re-enqueued forever — and
-    PDF page hashing does not exist on this build. Only the PDF gate is enforced
-    here: notes, standalone images, non-FILE entities, and items with no VFS row
-    pass through so their existing enqueue-time gates and the DAG's own
-    not-found handling stay authoritative.
-    """
-    file_keys = [
-        (item.user_id, item.entity_id)
-        for item in items
-        if item.entity_type == TaskEntityType.FILE
-    ]
-    pdf_keys: set[tuple[int, int]] = set()
-    # Chunk the IN/OR predicates so a large recovery set cannot produce a single
-    # oversized statement; SQLite's default bound-parameter limit is 999.
-    async with session_manager.session() as session:
-        for chunk in _chunked(file_keys):
-            pdf_rows = (
-                await session.execute(
-                    select(
-                        UserFileDO.user_id, UserFileDO.id, UserFileDO.file_name
-                    ).where(
-                        UserFileDO.is_active == "Y",
-                        UserFileDO.is_folder == "N",
-                        or_(
-                            *(
-                                and_(
-                                    UserFileDO.user_id == uid,
-                                    UserFileDO.id == fid,
-                                )
-                                for uid, fid in chunk
-                            )
-                        ),
-                    )
-                )
-            ).all()
-            pdf_keys.update(
-                (uid, fid) for uid, fid, name in pdf_rows if is_pdf_filename(name)
-            )
-
-    return [
-        item
-        for item in items
-        if item.entity_type != TaskEntityType.FILE
-        or (item.user_id, item.entity_id) not in pdf_keys
-    ]
 
 
 async def find_incomplete_work_items(

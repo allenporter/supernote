@@ -48,10 +48,6 @@ import {
     loadServerFeatures,
     resetServerFeatures,
 } from '../../supernote/server/static/js/composables/useServerFeatures.js';
-import {
-    expandPdfMarkSourceIds,
-    groupPdfMarkFiles,
-} from '../../supernote/server/static/js/utils/pdfMark.js';
 import { mountComposable } from './helpers/vue_test_scope.mjs';
 
 /**
@@ -206,26 +202,6 @@ test('FileBrowserPanel.js: compareItems groups folders first across name, size, 
     );
 });
 
-test('pdfMark.js: pairs only exact PDF sidecars and expands logical selections', () => {
-    const files = [
-        { id: '1', name: 'Paper.pdf', isDirectory: false },
-        { id: '2', name: 'Paper.pdf.mark', isDirectory: false },
-        { id: '3', name: 'Loose.pdf.mark', isDirectory: false },
-        { id: '4', name: 'Folder', isDirectory: true },
-        { id: '5', name: 'Case.PDF', isDirectory: false },
-        { id: '6', name: 'Case.PDF.mark', isDirectory: false },
-    ];
-
-    const grouped = groupPdfMarkFiles(files);
-    assert.deepEqual(
-        grouped.map((file) => file.name),
-        ['Paper.pdf', 'Loose.pdf.mark', 'Folder', 'Case.PDF'],
-    );
-    assert.equal(grouped[0].isPdfMarked, true);
-    assert.equal(grouped[0].pdfMarkFileId, '2');
-    assert.deepEqual(expandPdfMarkSourceIds(grouped, ['1', '3', '4']), ['1', '2', '3', '4']);
-});
-
 test('FileViewer.js: reloads content when a PDF gains its .pdf.mark pairing in place', async () => {
     const origFetch = globalThis.fetch;
     const origWindow = globalThis.window;
@@ -300,7 +276,7 @@ test('FileViewer.js: reloads content when a PDF gains its .pdf.mark pairing in p
  * `fileRef` so tests can swap the file in place (as the router does); callers
  * must restore globals in a finally block (see callers).
  */
-async function mountMarkedPdfViewer() {
+async function mountMarkedPdfViewer(options = {}) {
     /** @type {Array<{ url: string, body: Record<string, any> }>} */
     const requests = [];
     /** @type {Array<{ href: string, clicked: boolean }>} */
@@ -308,12 +284,11 @@ async function mountMarkedPdfViewer() {
     /**
      * Whether the server has a cached annotated-PDF export for the open file.
      * Tests flip this to simulate the merge becoming available while the viewer
-     * is open (e.g. another client downloaded it). The cache-first `/to/pdf`
-     * endpoint serves a URL when cached and errors otherwise; because probing
-     * that endpoint can build the merge, the poller retries only a few times —
-     * tests advance the simulated clock to walk through its retry budget.
+     * is open (e.g. another client downloaded it). The `/to/pdf` endpoint builds
+     * the merge inline on a cache miss and errors only on a genuine failure, so
+     * an uncached file resolves to an inline error plus retry rather than a poll.
      */
-    const cacheState = { mergedCached: true };
+    const cacheState = { mergedCached: options.mergedCached ?? true };
     const fileRef = ref({
         id: '788898670727660012',
         name: 'Paper.pdf',
@@ -360,11 +335,12 @@ async function mountMarkedPdfViewer() {
             });
         }
         if (url === '/api/extended/file/pdf/mark/to/pdf') {
+            // The endpoint builds the merge inline on a cache miss and only errors
+            // on a genuine failure, so an uncached file is reported as a failed
+            // build (inline error + retry), never polled.
             if (!cacheState.mergedCached) {
-                // Uncached merge: the cache-first endpoint errors instead of
-                // serving a URL, which the viewer treats as "not ready yet".
-                return new Response(JSON.stringify({ error: 'not cached' }), {
-                    status: 404,
+                return new Response(JSON.stringify({ error: 'merge failed' }), {
+                    status: 500,
                     headers: { 'Content-Type': 'application/json' },
                 });
             }
@@ -493,7 +469,7 @@ test('FileViewer.js: marked PDF toggle switches preview between annotated and or
     }
 });
 
-test('FileViewer.js: marked PDF shows its cover placeholder and upgrades when the merge is cached', async () => {
+test('FileViewer.js: marked PDF cover placeholder upgrades once and surfaces a failed merge', async () => {
     const origFetch = globalThis.fetch;
     const origWindow = globalThis.window;
     const origDocument = globalThis.document;
@@ -503,15 +479,9 @@ test('FileViewer.js: marked PDF shows its cover placeholder and upgrades when th
     let cacheState;
     let requests;
     try {
-        // Simulate a fresh sync: the merged export is not cached yet, so the
-        // viewer must render its cover placeholder instead of blocking. The
-        // initial (cache-first) probe fires once the merge is uncached, so flip
-        // the cache state before mounting to keep the scenario deterministic.
-        ({ scope, cacheState, requests } = await mountMarkedPdfViewer());
-        cacheState.mergedCached = false;
-        scope.result.handleFileSync({ detail: { data: [{ id: '788898670727660012' }] } });
-        await flushAsync();
-
+        // The merge is uncached at mount, so the viewer renders its cover
+        // placeholder while a single background request resolves the export.
+        ({ scope, cacheState, requests } = await mountMarkedPdfViewer({ mergedCached: false }));
         assert.equal(
             scope.result.previewUrl?.value,
             null,
@@ -524,34 +494,31 @@ test('FileViewer.js: marked PDF shows its cover placeholder and upgrades when th
             'the cover placeholder must render immediately',
         );
         assert.equal(scope.result.showMergedPdfPlaceholder?.value, true);
+        assert.equal(scope.result.mergedPdfLoading?.value, false);
 
-        // The poller upgrades to the iframe once the export becomes cached. It
-        // probes through the same cache-first endpoint, so give it a couple of
-        // interval ticks to catch the flip (real time; the first probe fired on
-        // load already missed).
+        // The endpoint builds synchronously and only errors on a genuine failure,
+        // so a failed build surfaces an inline error plus retry — never an endless
+        // "Building annotated PDF…" pulse.
+        const failedProbes = requests.filter((r) => r.url === '/api/extended/file/pdf/mark/to/pdf');
+        assert.equal(failedProbes.length, 1, 'exactly one merge request per load');
+        assert.equal(scope.result.mergedPdfError?.value, 'Annotated PDF unavailable.');
+
+        // Retrying issues exactly one more request and swaps in the iframe.
         cacheState.mergedCached = true;
-        for (let i = 0; i < 3 && !scope.result.previewUrl?.value; i += 1) {
-            await new Promise((resolve) => setTimeout(resolve, 4500));
-            await flushAsync();
-        }
+        scope.result.handleRetryMergedPdf();
+        await flushAsync();
+        assert.equal(
+            requests.filter((r) => r.url === '/api/extended/file/pdf/mark/to/pdf').length,
+            failedProbes.length + 1,
+            'a retry must issue exactly one request',
+        );
+        assert.equal(scope.result.mergedPdfError?.value, null);
         assert.equal(
             scope.result.previewUrl?.value,
             'http://localhost/annotated.pdf?inline=1',
-            'the poller must swap in the merged PDF once cached',
+            'a resolved merge must swap in the PDF iframe',
         );
         assert.equal(scope.result.showMergedPdfPlaceholder?.value, false);
-
-        // Unmounting stops polling: no further probes are issued.
-        scope.unmount();
-        const probeCount = requests.filter(
-            (r) => r.url === '/api/extended/file/pdf/mark/to/pdf',
-        ).length;
-        await new Promise((resolve) => setTimeout(resolve, 4500));
-        assert.equal(
-            requests.filter((r) => r.url === '/api/extended/file/pdf/mark/to/pdf').length,
-            probeCount,
-            'unmounting must stop the merge poller',
-        );
         return;
     } finally {
         scope?.unmount();
@@ -770,6 +737,7 @@ test('FileBrowserPanel.js: move and delete paired PDFs as a unit', async () => {
                 moveItems: async (ids, target) => calls.push(['move', ids, target]),
                 movePdfMarkPair: async (...args) => calls.push(['move-pair', ...args]),
                 renameItem: async () => {},
+                refreshDirectory: async () => calls.push(['refresh']),
             },
             { emit() {} },
         ),
@@ -778,9 +746,13 @@ test('FileBrowserPanel.js: move and delete paired PDFs as a unit', async () => {
     try {
         await panel.result.onConfirmMove('destination');
         await panel.result.confirmDeleteSelected();
+        // Each pair mutation is followed by a single directory refresh covering
+        // the whole batch, not one refetch per request.
         assert.deepEqual(calls, [
             ['move-pair', 'pdf-1', 'mark-1', 'destination'],
+            ['refresh'],
             ['delete-pair', 'pdf-1', 'mark-1'],
+            ['refresh'],
         ]);
     } finally {
         panel.unmount();
@@ -807,6 +779,7 @@ test('FileBrowserPanel.js: + New menu actions close the menu and open target mod
                 moveItems: noop,
                 movePdfMarkPair: noop,
                 renameItem: noop,
+                refreshDirectory: noop,
             },
             { emit() {} },
         ),
