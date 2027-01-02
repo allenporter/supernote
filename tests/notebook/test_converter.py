@@ -927,3 +927,65 @@ def test_convert_title_rejects_out_of_range_page_number(page_number: int) -> Non
 
     with pytest.raises(DecoderException, match="out of range"):
         converter.convert_title(title)
+
+
+def test_image_converter_x2_multilayer_white_cover_intermediate_gray_and_hidden_layer(
+    make_notebook: Callable[..., fileformat.Notebook],
+) -> None:
+    """X2 multi-layer compositing preserves intermediate grayscale, white-over-black cover, PNG bg, and hidden layers."""
+    bg_buf = io.BytesIO()
+    Image.new("RGB", (2, 2), color=(210, 210, 210)).save(bg_buf, format="PNG")
+    bg_png = bg_buf.getvalue()
+
+    layer_info_b64 = base64.b64encode(
+        b'[{"layerId":2,"name":"Plugin #Hidden","isBackgroundLayer":false,"isVisible":false},'
+        b'{"layerId":1,"name":"White Cover","isBackgroundLayer":false,"isVisible":true},'
+        b'{"layerId":0,"name":"Main Layer","isBackgroundLayer":false,"isVisible":true},'
+        b'{"layerId":-1,"name":"Background","isBackgroundLayer":true,"isVisible":true}]'
+    ).decode("ascii")
+
+    notebook = make_notebook(
+        width=2,
+        height=2,
+        signature="SN_FILE_VER_20260016",
+        pages=[
+            {
+                "PAGEID": "P1",
+                "PAGESTYLE": "user_plugin_grid",
+                "LAYERINFO": layer_info_b64,
+                "LAYERSEQ": "LAYER2,LAYER1,MAINLAYER,BGLAYER",
+                fileformat.KEY_LAYERS: [
+                    {"LAYERNAME": "MAINLAYER", "LAYERPROTOCOL": "RATTA_RLE"},
+                    {"LAYERNAME": "LAYER1", "LAYERPROTOCOL": "RATTA_RLE"},
+                    {"LAYERNAME": "LAYER2", "LAYERPROTOCOL": "RATTA_RLE"},
+                    {"LAYERNAME": "BGLAYER", "LAYERTYPE": "BACKGROUND"},
+                ],
+            }
+        ],
+    )
+    page = notebook.page(0)
+    bg_code = decoder_mod.RattaRleX2Decoder.COLORCODE_BACKGROUND
+    black_code = decoder_mod.RattaRleX2Decoder.COLORCODE_BLACK
+    white_code = decoder_mod.RattaRleX2Decoder.COLORCODE_WHITE
+    # (0,0)=black, (1,0)=black (covered by LAYER1 white), (0,1)=intermediate X2 shade 120, (1,1)=transparent
+    page.layer(0).content = bytes([black_code, 1, 120, 0, bg_code, 0])
+    # LAYER1: opaque white at (1,0) masking MAINLAYER black, transparent elsewhere
+    page.layer(1).content = bytes([bg_code, 0, white_code, 0, bg_code, 1])
+    # LAYER2 (hidden): black ink at (1,1)
+    page.layer(2).content = bytes([bg_code, 2, black_code, 0])
+    page.layer(3).content = bg_png
+
+    assert page.has_ink is True
+    assert page.has_hidden_ink is True
+
+    converter = ImageConverter(notebook)
+    rendered = converter.convert(0)
+    assert rendered.getpixel((0, 0)) == (0, 0, 0)
+    assert rendered.getpixel((1, 0)) == (color.WHITE, color.WHITE, color.WHITE)
+    assert rendered.getpixel((0, 1)) == (120, 120, 120)
+    assert rendered.getpixel((1, 1)) == (210, 210, 210)
+
+    revealed = converter.convert(
+        0, visibility_overlay=build_visibility_overlay(layer2=VisibilityOverlay.VISIBLE)
+    )
+    assert revealed.getpixel((1, 1)) == (0, 0, 0)

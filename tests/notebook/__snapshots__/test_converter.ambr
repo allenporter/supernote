@@ -300,6 +300,51 @@
     'width': 1404,
   })
 # ---
+# name: test_notebook_metadata_snapshot[caligraphy-n5-20260016-widths-erase.note]
+  dict({
+    'height': 2560,
+    'keywords': list([
+    ]),
+    'links': list([
+    ]),
+    'signature': 'SN_FILE_VER_20260016',
+    'titles': list([
+    ]),
+    'total_pages': 4,
+    'type': 'note',
+    'width': 1920,
+  })
+# ---
+# name: test_notebook_metadata_snapshot[color-n6-20230015-unknown-palette.note]
+  dict({
+    'height': 1872,
+    'keywords': list([
+    ]),
+    'links': list([
+    ]),
+    'signature': 'SN_FILE_VER_20230015',
+    'titles': list([
+    ]),
+    'total_pages': 1,
+    'type': 'note',
+    'width': 1404,
+  })
+# ---
+# name: test_notebook_metadata_snapshot[erase-n5-20260016-white-pen-cover.note]
+  dict({
+    'height': 2560,
+    'keywords': list([
+    ]),
+    'links': list([
+    ]),
+    'signature': 'SN_FILE_VER_20260016',
+    'titles': list([
+    ]),
+    'total_pages': 4,
+    'type': 'note',
+    'width': 1920,
+  })
+# ---
 # name: test_notebook_metadata_snapshot[garmin_connect_20260016.pdf.mark]
   dict({
     'height': 2560,
@@ -512,6 +557,21 @@
     'titles': list([
     ]),
     'total_pages': 3,
+    'type': 'note',
+    'width': 1920,
+  })
+# ---
+# name: test_notebook_metadata_snapshot[stroke-n5-20260016-isolation-tools-colors-widths.note]
+  dict({
+    'height': 2560,
+    'keywords': list([
+    ]),
+    'links': list([
+    ]),
+    'signature': 'SN_FILE_VER_20260016',
+    'titles': list([
+    ]),
+    'total_pages': 5,
     'type': 'note',
     'width': 1920,
   })
@@ -749,6 +809,32 @@
   dict({
   })
 # ---
+# name: test_notebook_text_snapshots[caligraphy-n5-20260016-widths-erase.note]
+  dict({
+    'page_0': None,
+    'page_1': None,
+    'page_2': None,
+    'page_3': None,
+  })
+# ---
+# name: test_notebook_text_snapshots[color-n6-20230015-unknown-palette.note]
+  dict({
+    'page_0': '''
+      This is a Test
+      Sorry, don't have
+      the best Hund witting
+      .
+    ''',
+  })
+# ---
+# name: test_notebook_text_snapshots[erase-n5-20260016-white-pen-cover.note]
+  dict({
+    'page_0': None,
+    'page_1': None,
+    'page_2': None,
+    'page_3': None,
+  })
+# ---
 # name: test_notebook_text_snapshots[garmin_connect_20260016.pdf.mark]
   dict({
   })
@@ -819,6 +905,15 @@
     'page_0': None,
     'page_1': None,
     'page_2': None,
+  })
+# ---
+# name: test_notebook_text_snapshots[stroke-n5-20260016-isolation-tools-colors-widths.note]
+  dict({
+    'page_0': None,
+    'page_1': None,
+    'page_2': None,
+    'page_3': None,
+    'page_4': None,
   })
 # ---
 # name: test_notebook_text_snapshots[stroller.note]

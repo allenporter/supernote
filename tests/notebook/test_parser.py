@@ -1,4 +1,6 @@
+import base64
 import io
+import json
 import struct
 from pathlib import Path
 
@@ -23,6 +25,9 @@ from supernote.notebook.schema import (
     EquipmentType,
     FileType,
     HeaderMetadata,
+    LinkDirection,
+    LinkType,
+    encode_parameters,
 )
 
 
@@ -461,3 +466,248 @@ def test_parse_and_load_structured_x_notebook_crash_freedom(
         load(io.BytesIO(raw), metadata=meta, policy="strict")
     except exceptions.SupernoteLibException:
         pass
+
+
+def test_parse_append_only_note_writer_ignores_dead_footer_and_blocks() -> None:
+    """Append-only edits leaving dead blocks/footer (SupernoteIOS NoteWriter pattern) load latest pages."""
+    buf = bytearray(b"noteSN_FILE_VER_20230015")
+
+    def _append(payload: bytes) -> int:
+        addr = len(buf)
+        buf.extend(_pack_block(payload))
+        return addr
+
+    def _append_kv(params: dict[str, str]) -> int:
+        return _append(encode_parameters(params))
+
+    layer_info = json.dumps(
+        [
+            {
+                "layerId": 1,
+                "name": "Layer 1",
+                "isBackgroundLayer": False,
+                "isVisible": True,
+                "isDeleted": True,
+            },
+            {
+                "layerId": 0,
+                "name": "Main Layer",
+                "isBackgroundLayer": False,
+                "isVisible": True,
+                "isDeleted": False,
+            },
+            {
+                "layerId": -1,
+                "name": "Background",
+                "isBackgroundLayer": True,
+                "isVisible": True,
+                "isDeleted": False,
+            },
+        ],
+        separators=(",", ":"),
+    ).replace(":", "#")
+
+    header_addr = _append_kv({"FILE_TYPE": "NOTE", "APPLY_EQUIPMENT": "N6"})
+    bg_bmp_addr = _append(b"BG_BITMAP_V1")
+    old_main_bmp_addr = _append(b"OLD_MAIN_V1")
+    old_main_meta_addr = _append_kv(
+        {
+            "LAYERTYPE": "NOTE",
+            "LAYERPROTOCOL": "RATTA_RLE",
+            "LAYERNAME": "MAINLAYER",
+            "LAYERBITMAP": str(old_main_bmp_addr),
+        }
+    )
+    bg_meta_addr = _append_kv(
+        {
+            "LAYERTYPE": "NOTE",
+            "LAYERPROTOCOL": "RATTA_RLE",
+            "LAYERNAME": "BGLAYER",
+            "LAYERBITMAP": str(bg_bmp_addr),
+        }
+    )
+    old_page1_addr = _append_kv(
+        {
+            "PAGESTYLE": "style_white",
+            "PAGEID": "P1",
+            "MAINLAYER": str(old_main_meta_addr),
+            "BGLAYER": str(bg_meta_addr),
+            "TOTALPATH": "0",
+            "LAYERINFO": layer_info,
+            "LAYERSEQ": "MAINLAYER,BGLAYER",
+        }
+    )
+    # Dead initial footer left inline in the stream (without trailing "tail"+offset)
+    _append_kv(
+        {
+            "FILE_FEATURE": str(header_addr),
+            "PAGE1": str(old_page1_addr),
+            "STYLE_style_white": str(bg_bmp_addr),
+        }
+    )
+
+    # Append updated PAGE1 bitmap + TOTALPATH and a new PAGE2 reusing original BGLAYER
+    new_main_bmp_addr = _append(b"NEW_MAIN_V2")
+    new_totalpath_addr = _append(b"TOTALPATH_V2")
+    new_main_meta_addr = _append_kv(
+        {
+            "LAYERTYPE": "NOTE",
+            "LAYERPROTOCOL": "RATTA_RLE",
+            "LAYERNAME": "MAINLAYER",
+            "LAYERBITMAP": str(new_main_bmp_addr),
+        }
+    )
+    new_page1_addr = _append_kv(
+        {
+            "PAGESTYLE": "style_white",
+            "PAGEID": "P1",
+            "MAINLAYER": str(new_main_meta_addr),
+            "BGLAYER": str(bg_meta_addr),
+            "TOTALPATH": str(new_totalpath_addr),
+            "LAYERINFO": layer_info,
+            "LAYERSEQ": "MAINLAYER,BGLAYER",
+        }
+    )
+    page2_bmp_addr = _append(b"PAGE2_MAIN")
+    page2_meta_addr = _append_kv(
+        {
+            "LAYERTYPE": "NOTE",
+            "LAYERPROTOCOL": "RATTA_RLE",
+            "LAYERNAME": "MAINLAYER",
+            "LAYERBITMAP": str(page2_bmp_addr),
+        }
+    )
+    page2_addr = _append_kv(
+        {
+            "PAGESTYLE": "style_white",
+            "PAGEID": "P2",
+            "MAINLAYER": str(page2_meta_addr),
+            "BGLAYER": str(bg_meta_addr),
+            "TOTALPATH": "0",
+            "LAYERINFO": layer_info,
+            "LAYERSEQ": "MAINLAYER,BGLAYER",
+        }
+    )
+    footer_addr = _append_kv(
+        {
+            "FILE_FEATURE": str(header_addr),
+            "PAGE1": str(new_page1_addr),
+            "PAGE2": str(page2_addr),
+            "STYLE_style_white": str(bg_bmp_addr),
+            "DIRTY": "0",
+        }
+    )
+    buf.extend(b"tail" + footer_addr.to_bytes(fileformat.ADDRESS_SIZE, "little"))
+
+    nb = load(io.BytesIO(bytes(buf)))
+    assert nb.total_pages == 2
+    assert nb.metadata.header.extra == {}
+    assert nb.metadata.footer.extra == {}
+    assert nb.page(0).layer(0).content == b"NEW_MAIN_V2"
+    assert nb.page(0).totalpath == b"TOTALPATH_V2"
+    assert nb.page(1).page_id == "P2"
+    assert nb.page(1).layer(0).content == b"PAGE2_MAIN"
+
+
+def test_parse_chauvet_textbox_vector_layer_and_bitmapless_document_link() -> None:
+    """Chauvet 20260016 PAGETEXTBOX=1, trailing-pipe DISABLE, LAYERVECTORGRAPH, and bitmap-less DOCUMENT link round-trip."""
+    buf = bytearray(b"noteSN_FILE_VER_20260016")
+
+    def _append(payload: bytes) -> int:
+        addr = len(buf)
+        buf.extend(_pack_block(payload))
+        return addr
+
+    def _append_kv(params: dict[str, str]) -> int:
+        return _append(encode_parameters(params))
+
+    header_addr = _append_kv({"FILE_TYPE": "NOTE", "APPLY_EQUIPMENT": "N5"})
+    vec_addr = _append(b"VECTOR_GRAPH_BYTES")
+    path_addr = _append(b"LAYER_PATH_BYTES")
+    main_meta_addr = _append_kv(
+        {
+            "LAYERTYPE": "NOTE",
+            "LAYERPROTOCOL": "RATTA_RLE",
+            "LAYERNAME": "MAINLAYER",
+            "LAYERBITMAP": "0",
+            "LAYERPATH": str(path_addr),
+            "LAYERVECTORGRAPH": str(vec_addr),
+            "LAYERRECOGN": "0",
+        }
+    )
+    layer_info_b64 = base64.b64encode(
+        b'[{"layerId":0,"name":"Main #1","isBackgroundLayer":false,"isVisible":true}]'
+    ).decode("ascii")
+    page_addr = _append_kv(
+        {
+            "PAGESTYLE": "style_white_a5x2",
+            "PAGEID": "P_TEXTBOX",
+            "MAINLAYER": str(main_meta_addr),
+            "LAYERINFO": layer_info_b64,
+            "LAYERSEQ": "MAINLAYER",
+            "PAGETEXTBOX": "1",
+            "DISABLE": "63,341,1735,616|84,195,1506,126|",
+        }
+    )
+    pdf_target_b64 = base64.b64encode(b"/Document/Paper.pdf").decode("ascii")
+    link_addr = _append_kv(
+        {
+            "LINKTYPE": str(int(LinkType.DOCUMENT)),
+            "LINKINOUT": str(int(LinkDirection.OUT)),
+            "LINKRECT": "100,280,200,60",
+            "LINKRECTORI": "100,280,200,60",
+            "LINKTIMESTAMP": "1746100800000",
+            "LINKFILE": pdf_target_b64,
+            "LINKFILEID": "none",
+            "PAGEID": "none",
+            "OBJPAGE": "7",
+            "LINKBITMAP": "0",
+            "LINKPROTOCAL": "RATTA_RLE",
+            "FONTSIZE": "36.000000",
+            "FULLTEXT": base64.b64encode(b"Paper p.7").decode("ascii"),
+            "SHOWTEXT": base64.b64encode(b"Paper p.7").decode("ascii"),
+            "ANTI": "1",
+            "BOLD": "0",
+            "ITALIC": "0",
+        }
+    )
+    footer_addr = _append_kv(
+        {
+            "FILE_FEATURE": str(header_addr),
+            "PAGE1": str(page_addr),
+            "LINKO_00010280010000600200": str(link_addr),
+        }
+    )
+    buf.extend(b"tail" + footer_addr.to_bytes(fileformat.ADDRESS_SIZE, "little"))
+
+    nb = load(io.BytesIO(bytes(buf)))
+    page = nb.page(0)
+    assert page.has_textbox is True
+    assert page.has_vector_graph is True
+    assert page.has_drawables is True
+    assert page.metadata.disable == "63,341,1735,616|84,195,1506,126|"
+    assert page.metadata.extra == {}
+    assert len(page.links) == 1
+    doc_link = page.links[0]
+    assert doc_link.link_type == LinkType.DOCUMENT
+    assert doc_link.target == "/Document/Paper.pdf"
+    assert doc_link.metadata.obj_page == 7
+    assert doc_link.content is None
+    assert doc_link.metadata.extra == {}
+
+    wire = nb.metadata.to_wire_dict()
+    assert SupernoteMetadata.from_wire_dict(wire) == nb.metadata
+    assert SupernoteMetadata.from_json(nb.metadata.to_json()) == nb.metadata
+
+
+def test_parse_future_chauvet_signature_strict_vs_loose_policy() -> None:
+    """Unknown future `SN_FILE_VER_*` signatures fail under strict and parse under loose."""
+    raw = _build_x_stream(header=b"<FILE_TYPE:NOTE><APPLY_EQUIPMENT:N6>").getvalue()
+    future_raw = raw.replace(b"SN_FILE_VER_20230015", b"SN_FILE_VER_20270017", 1)
+
+    with pytest.raises(exceptions.UnsupportedFileFormat):
+        parse_metadata(io.BytesIO(future_raw), policy="strict")
+
+    nb = load(io.BytesIO(future_raw), policy="loose")
+    assert nb.signature == SupernoteXParser.SN_SIGNATURES[-1]
+    assert nb.supports_highres_grayscale() is True
