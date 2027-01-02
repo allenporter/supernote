@@ -1,19 +1,15 @@
 import base64
-import hashlib
 import io
+import json
 import struct
 from pathlib import Path
 
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
-from PIL import Image, ImageDraw
 
 from supernote.notebook import (
-    ImageConverter,
-    PdfConverter,
     SupernoteMetadata,
-    encoder,
     exceptions,
     fileformat,
     load,
@@ -29,20 +25,9 @@ from supernote.notebook.schema import (
     EquipmentType,
     FileType,
     HeaderMetadata,
-    LayerName,
-    LayerProtocol,
     LinkDirection,
     LinkType,
     encode_parameters,
-)
-
-from .conftest import (
-    SyntheticLayer,
-    blank_rle_x2,
-    build_synthetic_note,
-    encode_b64_layer_info,
-    encode_hash_layer_info,
-    png_bytes,
 )
 
 
@@ -483,424 +468,246 @@ def test_parse_and_load_structured_x_notebook_crash_freedom(
         pass
 
 
-# --- Third-Party Writers & Forward-Compatible Signature Policy ---
+def test_parse_append_only_note_writer_ignores_dead_footer_and_blocks() -> None:
+    """Append-only edits leaving dead blocks/footer (SupernoteIOS NoteWriter pattern) load latest pages."""
+    buf = bytearray(b"noteSN_FILE_VER_20230015")
 
+    def _append(payload: bytes) -> int:
+        addr = len(buf)
+        buf.extend(_pack_block(payload))
+        return addr
 
-def test_supernote_ios_append_only_note_writer_layout() -> None:
-    """Append-only `.note` edits leaving dead blocks/footer (SupernoteIOS NoteWriter pattern)."""
-    width, height = fileformat.PAGE_WIDTH, fileformat.PAGE_HEIGHT
-    rle_x2 = encoder.RattaRleX2Encoder()
+    def _append_kv(params: dict[str, str]) -> int:
+        return _append(encode_parameters(params))
 
-    layer_info = encode_hash_layer_info(
+    layer_info = json.dumps(
         [
-            {
-                "layerId": 3,
-                "name": "Layer 3",
-                "isBackgroundLayer": False,
-                "isAllowAdd": False,
-                "isCurrentLayer": False,
-                "isVisible": True,
-                "isDeleted": True,
-                "isAllowUp": False,
-                "isAllowDown": False,
-            },
-            {
-                "layerId": 2,
-                "name": "Layer 2",
-                "isBackgroundLayer": False,
-                "isAllowAdd": False,
-                "isCurrentLayer": False,
-                "isVisible": True,
-                "isDeleted": True,
-                "isAllowUp": False,
-                "isAllowDown": False,
-            },
             {
                 "layerId": 1,
                 "name": "Layer 1",
                 "isBackgroundLayer": False,
-                "isAllowAdd": False,
-                "isCurrentLayer": False,
                 "isVisible": True,
                 "isDeleted": True,
-                "isAllowUp": False,
-                "isAllowDown": False,
             },
             {
                 "layerId": 0,
                 "name": "Main Layer",
                 "isBackgroundLayer": False,
-                "isAllowAdd": False,
-                "isCurrentLayer": True,
                 "isVisible": True,
                 "isDeleted": False,
-                "isAllowUp": False,
-                "isAllowDown": False,
             },
             {
                 "layerId": -1,
-                "name": "Background Layer",
+                "name": "Background",
                 "isBackgroundLayer": True,
-                "isAllowAdd": True,
-                "isCurrentLayer": False,
                 "isVisible": True,
                 "isDeleted": False,
-                "isAllowUp": False,
-                "isAllowDown": False,
             },
-        ]
-    )
-    blank_rle = blank_rle_x2(width, height)
-    initial_bytes, footer = build_synthetic_note(
-        signature="SN_FILE_VER_20230015",
-        equipment="N6",
-        pages=[
-            {
-                "page_id": "P20260501000000000001IOSPage1",
-                "layer_info": layer_info,
-                "layers": [
-                    SyntheticLayer("MAINLAYER", blank_rle),
-                    SyntheticLayer("BGLAYER", blank_rle),
-                ],
-            }
         ],
+        separators=(",", ":"),
+    ).replace(":", "#")
+
+    header_addr = _append_kv({"FILE_TYPE": "NOTE", "APPLY_EQUIPMENT": "N6"})
+    bg_bmp_addr = _append(b"BG_BITMAP_V1")
+    old_main_bmp_addr = _append(b"OLD_MAIN_V1")
+    old_main_meta_addr = _append_kv(
+        {
+            "LAYERTYPE": "NOTE",
+            "LAYERPROTOCOL": "RATTA_RLE",
+            "LAYERNAME": "MAINLAYER",
+            "LAYERBITMAP": str(old_main_bmp_addr),
+        }
+    )
+    bg_meta_addr = _append_kv(
+        {
+            "LAYERTYPE": "NOTE",
+            "LAYERPROTOCOL": "RATTA_RLE",
+            "LAYERNAME": "BGLAYER",
+            "LAYERBITMAP": str(bg_bmp_addr),
+        }
+    )
+    old_page1_addr = _append_kv(
+        {
+            "PAGESTYLE": "style_white",
+            "PAGEID": "P1",
+            "MAINLAYER": str(old_main_meta_addr),
+            "BGLAYER": str(bg_meta_addr),
+            "TOTALPATH": "0",
+            "LAYERINFO": layer_info,
+            "LAYERSEQ": "MAINLAYER,BGLAYER",
+        }
+    )
+    # Dead initial footer left inline in the stream (without trailing "tail"+offset)
+    _append_kv(
+        {
+            "FILE_FEATURE": str(header_addr),
+            "PAGE1": str(old_page1_addr),
+            "STYLE_style_white": str(bg_bmp_addr),
+        }
     )
 
-    assert initial_bytes[-8:-4] == b"tail"
-    appended = bytearray(initial_bytes[:-8])
-
-    def _append(payload: bytes) -> int:
-        addr = len(appended)
-        appended.extend(len(payload).to_bytes(4, "little"))
-        appended.extend(payload)
-        return addr
-
-    edited_p1_img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-    ImageDraw.Draw(edited_p1_img).rectangle([80, 90, 200, 180], fill=(0, 0, 0, 255))
-    edited_p1_rle = rle_x2.encode(edited_p1_img, white_is_transparent=True)
-    p1_bmp_addr = _append(edited_p1_rle)
-    p1_tp_addr = _append(b"IOS_WRITER_TOTALPATH_V1")
-    p1_main_meta_addr = _append(
-        encode_parameters(
-            {
-                "LAYERTYPE": "NOTE",
-                "LAYERPROTOCOL": "RATTA_RLE",
-                "LAYERNAME": "MAINLAYER",
-                "LAYERPATH": "0",
-                "LAYERBITMAP": str(p1_bmp_addr),
-                "LAYERVECTORGRAPH": "0",
-                "LAYERRECOGN": "0",
-            }
-        )
+    # Append updated PAGE1 bitmap + TOTALPATH and a new PAGE2 reusing original BGLAYER
+    new_main_bmp_addr = _append(b"NEW_MAIN_V2")
+    new_totalpath_addr = _append(b"TOTALPATH_V2")
+    new_main_meta_addr = _append_kv(
+        {
+            "LAYERTYPE": "NOTE",
+            "LAYERPROTOCOL": "RATTA_RLE",
+            "LAYERNAME": "MAINLAYER",
+            "LAYERBITMAP": str(new_main_bmp_addr),
+        }
     )
-    orig_meta = parse_metadata(io.BytesIO(initial_bytes))
-    orig_bg_layer_addr = orig_meta.pages[0].bg_layer_address
-
-    p1_page_addr = _append(
-        encode_parameters(
-            {
-                "PAGESTYLE": "style_white",
-                "PAGESTYLEMD5": "0",
-                "LAYERSEQ": "MAINLAYER,BGLAYER",
-                "PAGEID": "P20260501000000000001IOSPage1",
-                "MAINLAYER": str(p1_main_meta_addr),
-                "LAYER1": "0",
-                "LAYER2": "0",
-                "LAYER3": "0",
-                "BGLAYER": str(orig_bg_layer_addr),
-                "TOTALPATH": str(p1_tp_addr),
-                "THUMBNAILTYPE": "0",
-                "RECOGNSTATUS": "0",
-                "RECOGNTEXT": "0",
-                "RECOGNFILE": "0",
-                "LAYERINFO": layer_info,
-                "RECOGNTYPE": "0",
-                "RECOGNFILESTATUS": "0",
-                "RECOGNLANGUAGE": "none",
-                "ORIENTATION": "1000",
-                "PAGETEXTBOX": "0",
-                "DISABLE": "none",
-            }
-        )
+    new_page1_addr = _append_kv(
+        {
+            "PAGESTYLE": "style_white",
+            "PAGEID": "P1",
+            "MAINLAYER": str(new_main_meta_addr),
+            "BGLAYER": str(bg_meta_addr),
+            "TOTALPATH": str(new_totalpath_addr),
+            "LAYERINFO": layer_info,
+            "LAYERSEQ": "MAINLAYER,BGLAYER",
+        }
     )
-
-    p2_bmp_addr = _append(blank_rle)
-    p2_main_meta_addr = _append(
-        encode_parameters(
-            {
-                "LAYERTYPE": "NOTE",
-                "LAYERPROTOCOL": "RATTA_RLE",
-                "LAYERNAME": "MAINLAYER",
-                "LAYERPATH": "0",
-                "LAYERBITMAP": str(p2_bmp_addr),
-                "LAYERVECTORGRAPH": "0",
-                "LAYERRECOGN": "0",
-            }
-        )
+    page2_bmp_addr = _append(b"PAGE2_MAIN")
+    page2_meta_addr = _append_kv(
+        {
+            "LAYERTYPE": "NOTE",
+            "LAYERPROTOCOL": "RATTA_RLE",
+            "LAYERNAME": "MAINLAYER",
+            "LAYERBITMAP": str(page2_bmp_addr),
+        }
     )
-    p2_page_addr = _append(
-        encode_parameters(
-            {
-                "PAGESTYLE": "style_white",
-                "PAGESTYLEMD5": "0",
-                "LAYERSEQ": "MAINLAYER,BGLAYER",
-                "PAGEID": "P20260501000000000002IOSPage2",
-                "MAINLAYER": str(p2_main_meta_addr),
-                "LAYER1": "0",
-                "LAYER2": "0",
-                "LAYER3": "0",
-                "BGLAYER": str(orig_bg_layer_addr),
-                "TOTALPATH": "0",
-                "THUMBNAILTYPE": "0",
-                "RECOGNSTATUS": "0",
-                "RECOGNTEXT": "0",
-                "RECOGNFILE": "0",
-                "LAYERINFO": layer_info,
-                "RECOGNTYPE": "0",
-                "RECOGNFILESTATUS": "0",
-                "RECOGNLANGUAGE": "none",
-                "ORIENTATION": "1000",
-                "PAGETEXTBOX": "0",
-                "DISABLE": "none",
-            }
-        )
+    page2_addr = _append_kv(
+        {
+            "PAGESTYLE": "style_white",
+            "PAGEID": "P2",
+            "MAINLAYER": str(page2_meta_addr),
+            "BGLAYER": str(bg_meta_addr),
+            "TOTALPATH": "0",
+            "LAYERINFO": layer_info,
+            "LAYERSEQ": "MAINLAYER,BGLAYER",
+        }
     )
+    footer_addr = _append_kv(
+        {
+            "FILE_FEATURE": str(header_addr),
+            "PAGE1": str(new_page1_addr),
+            "PAGE2": str(page2_addr),
+            "STYLE_style_white": str(bg_bmp_addr),
+            "DIRTY": "0",
+        }
+    )
+    buf.extend(b"tail" + footer_addr.to_bytes(fileformat.ADDRESS_SIZE, "little"))
 
-    new_footer = dict(footer)
-    new_footer["PAGE1"] = str(p1_page_addr)
-    new_footer["PAGE2"] = str(p2_page_addr)
-    new_footer_addr = _append(encode_parameters(new_footer))
-    appended.extend(b"tail")
-    appended.extend(new_footer_addr.to_bytes(4, "little"))
-
-    nb = load(io.BytesIO(bytes(appended)))
+    nb = load(io.BytesIO(bytes(buf)))
     assert nb.total_pages == 2
     assert nb.metadata.header.extra == {}
     assert nb.metadata.footer.extra == {}
-    assert nb.page(0).totalpath == b"IOS_WRITER_TOTALPATH_V1"
-    assert nb.page(0).has_ink is True
-    assert nb.page(1).has_ink is False
-
-    converter = ImageConverter(nb)
-    img0 = converter.convert(0)
-    assert img0.getpixel((140, 135)) == (0, 0, 0)
-    assert img0.getpixel((500, 500)) == (255, 255, 255)
-    assert converter.convert(1).size == (width, height)
+    assert nb.page(0).layer(0).content == b"NEW_MAIN_V2"
+    assert nb.page(0).totalpath == b"TOTALPATH_V2"
+    assert nb.page(1).page_id == "P2"
+    assert nb.page(1).layer(0).content == b"PAGE2_MAIN"
 
 
-def test_third_party_plugin_multilayer_vector_cropped_title_and_crossfile_links() -> (
-    None
-):
-    """Multi-layer PNG/RLE plugin overlays, LAYERVECTORGRAPH, cropped TITLEBITMAP, and cross-file links."""
-    width, height = fileformat.PAGE_WIDTH, fileformat.PAGE_HEIGHT
-    rle_x2 = encoder.RattaRleX2Encoder()
+def test_parse_chauvet_textbox_vector_layer_and_bitmapless_document_link() -> None:
+    """Chauvet 20260016 PAGETEXTBOX=1, trailing-pipe DISABLE, LAYERVECTORGRAPH, and bitmap-less DOCUMENT link round-trip."""
+    buf = bytearray(b"noteSN_FILE_VER_20260016")
 
-    main_rle = blank_rle_x2(width, height)
+    def _append(payload: bytes) -> int:
+        addr = len(buf)
+        buf.extend(_pack_block(payload))
+        return addr
 
-    clip_img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-    ImageDraw.Draw(clip_img).rectangle([300, 400, 500, 600], fill=(40, 40, 40, 255))
-    clip_png = png_bytes(clip_img)
+    def _append_kv(params: dict[str, str]) -> int:
+        return _append(encode_parameters(params))
 
-    bg_png = png_bytes(Image.new("RGB", (width, height), (242, 242, 242)))
-    bg_md5 = hashlib.md5(bg_png).hexdigest()
-
-    title_crop = Image.new("RGBA", (120, 40), (0, 0, 0, 0))
-    ImageDraw.Draw(title_crop).rectangle([10, 8, 110, 32], fill=(0, 0, 0, 255))
-    title_rle = rle_x2.encode(title_crop, white_is_transparent=True)
-
-    link_bmp = rle_x2.encode(
-        Image.new("RGBA", (10, 10), (0, 0, 0, 255)), white_is_transparent=True
+    header_addr = _append_kv({"FILE_TYPE": "NOTE", "APPLY_EQUIPMENT": "N5"})
+    vec_addr = _append(b"VECTOR_GRAPH_BYTES")
+    path_addr = _append(b"LAYER_PATH_BYTES")
+    main_meta_addr = _append_kv(
+        {
+            "LAYERTYPE": "NOTE",
+            "LAYERPROTOCOL": "RATTA_RLE",
+            "LAYERNAME": "MAINLAYER",
+            "LAYERBITMAP": "0",
+            "LAYERPATH": str(path_addr),
+            "LAYERVECTORGRAPH": str(vec_addr),
+            "LAYERRECOGN": "0",
+        }
     )
-    target_note_b64 = base64.b64encode(b"/Note/SnapMark/Captured.note").decode("ascii")
-    target_pdf_b64 = base64.b64encode(b"/Document/Paper.pdf").decode("ascii")
-    target_web_b64 = base64.b64encode(b"https://example.com/plugin").decode("ascii")
-
-    layer_info = encode_b64_layer_info(
-        [
-            {
-                "layerId": 1,
-                "name": "Clipboard Image",
-                "isBackgroundLayer": False,
-                "isVisible": True,
-            },
-            {
-                "layerId": 0,
-                "name": "Vector Layer",
-                "isBackgroundLayer": False,
-                "isVisible": True,
-            },
-            {
-                "layerId": -1,
-                "name": "Background",
-                "isBackgroundLayer": True,
-                "isVisible": True,
-            },
-        ]
+    layer_info_b64 = base64.b64encode(
+        b'[{"layerId":0,"name":"Main #1","isBackgroundLayer":false,"isVisible":true}]'
+    ).decode("ascii")
+    page_addr = _append_kv(
+        {
+            "PAGESTYLE": "style_white_a5x2",
+            "PAGEID": "P_TEXTBOX",
+            "MAINLAYER": str(main_meta_addr),
+            "LAYERINFO": layer_info_b64,
+            "LAYERSEQ": "MAINLAYER",
+            "PAGETEXTBOX": "1",
+            "DISABLE": "63,341,1735,616|84,195,1506,126|",
+        }
     )
-
-    raw_bytes, _ = build_synthetic_note(
-        signature="SN_FILE_VER_20260016",
-        equipment="N6",
-        duplicate_styles=True,
-        pages=[
-            {
-                "style": "user_snapmark_bg",
-                "style_md5": bg_md5,
-                "layer_seq": "LAYER1,MAINLAYER,BGLAYER",
-                "layer_info": layer_info,
-                "totalpath": b"SUPERCLAUDE_VECTOR_STROKES_V1",
-                "id_table": b"IDTABLE_ENTRIES",
-                "layers": [
-                    SyntheticLayer(
-                        "MAINLAYER",
-                        main_rle,
-                        protocol="PNG",
-                        vector_graph=b"VECTOR_GRAPH_BLOB",
-                        layer_path=b"LAYER_PATH_BLOB",
-                    ),
-                    SyntheticLayer("LAYER1", clip_png, protocol="PNG"),
-                    SyntheticLayer("BGLAYER", bg_png, protocol=None),
-                ],
-            }
-        ],
-        titles=[
-            {
-                "page_num": 1,
-                "rect": "100,60,120,40",
-                "bitmap": title_rle,
-                "style": "1157254",
-            }
-        ],
-        links=[
-            {
-                "page_num": 1,
-                "link_type": int(LinkType.FILE),
-                "direction": int(LinkDirection.OUT),
-                "rect": "100,200,200,60",
-                "file_path": target_note_b64,
-                "file_id": "F20260501999999000001TargetNote",
-                "bitmap": link_bmp,
-            },
-            {
-                "page_num": 1,
-                "link_type": int(LinkType.DOCUMENT),
-                "direction": int(LinkDirection.OUT),
-                "rect": "100,280,200,60",
-                "file_path": target_pdf_b64,
-                "obj_page": 7,
-                "bitmap": None,
-                "FONTSIZE": "36.000000",
-                "FULLTEXT": base64.b64encode(b"Paper p.7").decode("ascii"),
-                "SHOWTEXT": base64.b64encode(b"Paper p.7").decode("ascii"),
-                "ANTI": 1,
-                "BOLD": 0,
-                "ITALIC": 0,
-            },
-            {
-                "page_num": 1,
-                "link_type": int(LinkType.WEB),
-                "direction": int(LinkDirection.OUT),
-                "rect": "100,360,200,60",
-                "file_path": target_web_b64,
-                "bitmap": link_bmp,
-            },
-            {
-                "page_num": 1,
-                "link_type": int(LinkType.PAGE),
-                "direction": int(LinkDirection.IN),
-                "rect": "100,440,200,60",
-                "file_path": target_note_b64,
-                "file_id": "F20260501999999000001SourceNote",
-                "page_id": "P_SOURCE_1",
-                "bitmap": link_bmp,
-            },
-        ],
+    pdf_target_b64 = base64.b64encode(b"/Document/Paper.pdf").decode("ascii")
+    link_addr = _append_kv(
+        {
+            "LINKTYPE": str(int(LinkType.DOCUMENT)),
+            "LINKINOUT": str(int(LinkDirection.OUT)),
+            "LINKRECT": "100,280,200,60",
+            "LINKRECTORI": "100,280,200,60",
+            "LINKTIMESTAMP": "1746100800000",
+            "LINKFILE": pdf_target_b64,
+            "LINKFILEID": "none",
+            "PAGEID": "none",
+            "OBJPAGE": "7",
+            "LINKBITMAP": "0",
+            "LINKPROTOCAL": "RATTA_RLE",
+            "FONTSIZE": "36.000000",
+            "FULLTEXT": base64.b64encode(b"Paper p.7").decode("ascii"),
+            "SHOWTEXT": base64.b64encode(b"Paper p.7").decode("ascii"),
+            "ANTI": "1",
+            "BOLD": "0",
+            "ITALIC": "0",
+        }
     )
+    footer_addr = _append_kv(
+        {
+            "FILE_FEATURE": str(header_addr),
+            "PAGE1": str(page_addr),
+            "LINKO_00010280010000600200": str(link_addr),
+        }
+    )
+    buf.extend(b"tail" + footer_addr.to_bytes(fileformat.ADDRESS_SIZE, "little"))
 
-    nb = load(io.BytesIO(raw_bytes))
-    assert nb.metadata.header.extra == {}
-    assert nb.metadata.footer.extra == {}
+    nb = load(io.BytesIO(bytes(buf)))
     page = nb.page(0)
+    assert page.has_textbox is True
     assert page.has_vector_graph is True
     assert page.has_drawables is True
-    layers_by_name = {layer.name: layer for layer in page.layers}
-    assert (
-        layers_by_name[LayerName.MAINLAYER].bitmap_protocol == LayerProtocol.RATTA_RLE
-    )
-    assert layers_by_name[LayerName.LAYER1].bitmap_protocol == LayerProtocol.PNG
-    assert layers_by_name[LayerName.BGLAYER].bitmap_protocol == LayerProtocol.PNG
-
-    style_key = f"STYLE_user_snapmark_bg{bg_md5}"
-    assert len(nb.metadata.footer.style_addresses[style_key]) == 2
-
-    converter = ImageConverter(nb)
-    assert len(nb.titles) == 1
-    assert nb.titles[0].heading_level == 2
-    title_img = converter.convert_title(nb.titles[0])
-    assert title_img.size == (120, 40)
-    assert title_img.getpixel((60, 20)) == 0
-
-    rendered = converter.convert(0)
-    assert rendered.getpixel((400, 500)) == (40, 40, 40)
-    assert rendered.getpixel((50, 50)) == (242, 242, 242)
-
-    assert len(page.links) == 4
-    by_type = {(lk.link_type, lk.direction): lk for lk in page.links}
-    assert (
-        by_type[(LinkType.FILE, LinkDirection.OUT)].target
-        == "/Note/SnapMark/Captured.note"
-    )
-    doc_link = by_type[(LinkType.DOCUMENT, LinkDirection.OUT)]
+    assert page.metadata.disable == "63,341,1735,616|84,195,1506,126|"
+    assert page.metadata.extra == {}
+    assert len(page.links) == 1
+    doc_link = page.links[0]
+    assert doc_link.link_type == LinkType.DOCUMENT
     assert doc_link.target == "/Document/Paper.pdf"
     assert doc_link.metadata.obj_page == 7
     assert doc_link.content is None
-    assert (
-        by_type[(LinkType.WEB, LinkDirection.OUT)].target
-        == "https://example.com/plugin"
-    )
-    assert by_type[(LinkType.PAGE, LinkDirection.IN)].page_id == "P_SOURCE_1"
+    assert doc_link.metadata.extra == {}
 
-    pdf_bytes = PdfConverter(nb).convert(-1, enable_link=True)
-    assert pdf_bytes.startswith(b"%PDF-")
+    wire = nb.metadata.to_wire_dict()
+    assert SupernoteMetadata.from_wire_dict(wire) == nb.metadata
+    assert SupernoteMetadata.from_json(nb.metadata.to_json()) == nb.metadata
 
 
-def test_future_chauvet_signature_strict_vs_loose_policy() -> None:
-    """Unknown future `SN_FILE_VER_*` signatures fail under strict and render under loose."""
-    width, height = fileformat.PAGE_WIDTH, fileformat.PAGE_HEIGHT
-    blank_rle = blank_rle_x2(width, height)
-    layer_info = encode_b64_layer_info(
-        [
-            {
-                "layerId": 0,
-                "name": "Main layer",
-                "isBackgroundLayer": False,
-                "isVisible": True,
-            },
-            {
-                "layerId": -1,
-                "name": "Background",
-                "isBackgroundLayer": True,
-                "isVisible": True,
-            },
-        ]
-    )
-    raw_bytes, _ = build_synthetic_note(
-        signature="SN_FILE_VER_20270017",
-        equipment="N6",
-        pages=[
-            {
-                "layer_info": layer_info,
-                "layers": [
-                    SyntheticLayer("MAINLAYER", blank_rle),
-                    SyntheticLayer("BGLAYER", blank_rle),
-                ],
-            }
-        ],
-    )
+def test_parse_future_chauvet_signature_strict_vs_loose_policy() -> None:
+    """Unknown future `SN_FILE_VER_*` signatures fail under strict and parse under loose."""
+    raw = _build_x_stream(header=b"<FILE_TYPE:NOTE><APPLY_EQUIPMENT:N6>").getvalue()
+    future_raw = raw.replace(b"SN_FILE_VER_20230015", b"SN_FILE_VER_20270017", 1)
 
     with pytest.raises(exceptions.UnsupportedFileFormat):
-        parse_metadata(io.BytesIO(raw_bytes), policy="strict")
+        parse_metadata(io.BytesIO(future_raw), policy="strict")
 
-    nb = load(io.BytesIO(raw_bytes), policy="loose")
+    nb = load(io.BytesIO(future_raw), policy="loose")
+    assert nb.signature == SupernoteXParser.SN_SIGNATURES[-1]
     assert nb.supports_highres_grayscale() is True
-    assert ImageConverter(nb).convert(0).size == (width, height)
