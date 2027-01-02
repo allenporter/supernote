@@ -171,6 +171,46 @@ def test_ratta_rle_decoder_adjusts_trailing_holder_at_eof() -> None:
     assert len(bitmap) == 64
 
 
+def test_ratta_rle_decoder_adjusts_trailing_holder_at_eof_in_rgb_mode(
+    rgb_palette: color.ColorPalette,
+) -> None:
+    rle = decoder.RattaRleDecoder()
+    # In MODE_RGB (3 bytes/px), gap is 64 pixels (192 bytes); tail adjustment must use pixel count.
+    payload = bytes([rle.COLORCODE_BLACK, 0x80])
+    bitmap, size, bpp = rle.decode(payload, 64, 1, palette=rgb_palette)
+    assert size == (64, 1)
+    assert bpp == 24
+    assert bitmap == b"\x00\x00\x00" * 64
+
+
+def test_ratta_rle_decoder_high_bit_holder_flushes_before_special_or_high_bit_pair() -> (
+    None
+):
+    rle = decoder.RattaRleDecoder()
+    # Held 0x80 (128 px) followed by same-color 0xFF (1024 px with all_blank=True) => 1152 px
+    special_payload = bytes(
+        [rle.COLORCODE_BLACK, 0x80, rle.COLORCODE_BLACK, rle.SPECIAL_LENGTH_MARKER]
+    )
+    bitmap, size, _ = rle.decode(special_payload, 1152, 1, all_blank=True)
+    assert size == (1152, 1)
+    assert len(bitmap) == 1152
+
+    # Held 0x80 (128 px) followed by same-color 0x81+0x00 (257 px) => 385 px
+    chained_payload = bytes(
+        [
+            rle.COLORCODE_BLACK,
+            0x80,
+            rle.COLORCODE_BLACK,
+            0x81,
+            rle.COLORCODE_BLACK,
+            0x00,
+        ]
+    )
+    bitmap2, size2, _ = rle.decode(chained_payload, 385, 1)
+    assert size2 == (385, 1)
+    assert len(bitmap2) == 385
+
+
 @pytest.mark.parametrize("run_length", [10, 0], ids=["overflow", "underflow"])
 def test_ratta_rle_decoder_rejects_mismatched_bitmap_length(run_length: int) -> None:
     rle = decoder.RattaRleDecoder()
@@ -253,6 +293,7 @@ def test_text_decoder_extracts_text_elements_with_vertical_positions() -> None:
     all_blank=st.booleans(),
     horizontal=st.booleans(),
     is_x2=st.booleans(),
+    use_rgb=st.booleans(),
 )
 def test_ratta_rle_decoder_arbitrary_bytes_crash_freedom(
     data: bytes,
@@ -261,12 +302,19 @@ def test_ratta_rle_decoder_arbitrary_bytes_crash_freedom(
     all_blank: bool,
     horizontal: bool,
     is_x2: bool,
+    use_rgb: bool,
 ) -> None:
     """Arbitrary RLE bytes either decode to exact expected size or raise `DecoderException`."""
     dec = decoder.RattaRleX2Decoder() if is_x2 else decoder.RattaRleDecoder()
+    palette = color.DEFAULT_RGB_COLORPALETTE if use_rgb else None
     try:
         raw, size, bpp = dec.decode(
-            data, width, height, all_blank=all_blank, horizontal=horizontal
+            data,
+            width,
+            height,
+            palette=palette,
+            all_blank=all_blank,
+            horizontal=horizontal,
         )
     except exceptions.DecoderException:
         return

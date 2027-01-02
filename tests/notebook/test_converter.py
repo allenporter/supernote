@@ -1,6 +1,7 @@
 import base64
 import io
 import re
+import xml.etree.ElementTree as ET
 import zlib
 from collections.abc import Callable
 from functools import lru_cache
@@ -541,6 +542,82 @@ def test_svg_converter_horizontal_and_visibility() -> None:
     assert "<svg" in svg_str
 
 
+def test_svg_converter_traces_x2_intermediate_grayscale_shades_without_spurious_white(
+    make_notebook: Callable[..., fileformat.Notebook],
+) -> None:
+    """X2 intermediate shades (1..253) trace in painter's order with bbox offset and no spurious white."""
+    bg = decoder_mod.RattaRleX2Decoder.COLORCODE_BACKGROUND
+    # 8x8 canvas with non-canonical X2 shades offset away from (0, 0) to verify bbox offsets:
+    # black bucket (40) at x=4..7, y=4..5; darkgray (120) at x=2..5, y=2..3; gray (220/240) at x=0..3, y=6..7
+    rows = [
+        bytes([bg, 7]),
+        bytes([bg, 7]),
+        bytes([bg, 1, 120, 3, bg, 1]),
+        bytes([bg, 1, 120, 3, bg, 1]),
+        bytes([bg, 3, 40, 3]),
+        bytes([bg, 3, 40, 3]),
+        bytes([220, 3, bg, 3]),
+        bytes([240, 3, bg, 3]),
+    ]
+    layer_info = '[{"layerId":0,"isBackgroundLayer":false,"isVisible":true}]'.replace(
+        ":", "#"
+    )
+    notebook = make_notebook(
+        width=8,
+        height=8,
+        signature="SN_FILE_VER_20260016",
+        pages=[
+            {
+                "PAGEID": "P1",
+                "LAYERINFO": layer_info,
+                "LAYERSEQ": "MAINLAYER",
+                fileformat.KEY_LAYERS: [
+                    {"LAYERNAME": "MAINLAYER", "LAYERPROTOCOL": "RATTA_RLE"}
+                ],
+            }
+        ],
+    )
+    notebook.page(0).layer(0).content = b"".join(rows)
+
+    vo_no_bg = build_visibility_overlay(background=VisibilityOverlay.INVISIBLE)
+    svg_str = SvgConverter(notebook).convert(0, visibility_overlay=vo_no_bg)
+    paths = [
+        (elem.attrib["fill"], elem.attrib["d"])
+        for elem in ET.fromstring(svg_str)
+        if elem.tag.endswith("path")
+    ]
+    assert [fill for fill, _ in paths] == ["#c9c9c9", "#9d9d9d", "#000000"]
+    # Black block sits at x=4..8, y=4..6; verify bbox offset is applied to the black path
+    black_d = paths[2][1]
+    assert "M 4" in black_d or "4.0" in black_d
+
+
+def test_svg_converter_handles_20260016_white_ink_and_calligraphy_fixtures() -> None:
+    """Real Chauvet 20260016 fixtures preserve white ink and multi-shade calligraphy in SVG."""
+    vo_no_bg = build_visibility_overlay(background=VisibilityOverlay.INVISIBLE)
+
+    stroke_nb = get_cached_notebook(
+        str(
+            TEST_DATA_DIR
+            / "philips"
+            / "stroke-n5-20260016-isolation-tools-colors-widths.note"
+        )
+    )
+    # Page 4 (0-based) contains black and opaque white marker strokes
+    white_svg = SvgConverter(stroke_nb).convert(4, visibility_overlay=vo_no_bg)
+    assert 'fill="#000000"' in white_svg
+    assert 'fill="#fefefe"' in white_svg
+
+    cal_nb = get_cached_notebook(
+        str(TEST_DATA_DIR / "philips" / "caligraphy-n5-20260016-widths-erase.note")
+    )
+    cal_svg = SvgConverter(cal_nb).convert(0, visibility_overlay=vo_no_bg)
+    assert 'fill="#000000"' in cal_svg
+    assert 'fill="#9d9d9d"' in cal_svg
+    assert 'fill="#c9c9c9"' in cal_svg
+    assert 'fill="#fefefe"' not in cal_svg
+
+
 # --- PDF Converter Tests ---
 
 
@@ -632,6 +709,89 @@ def test_pdf_converter_links(sample_notebook: fileformat.Notebook) -> None:
     pdf_converter = PdfConverter(sample_notebook)
     pdf_bytes = pdf_converter.convert(0, enable_link=True)
     assert pdf_bytes.startswith(b"%PDF-")
+
+
+def test_pdf_converter_landscape_link_and_keyword_rects_use_landscape_height(
+    make_notebook: Callable[..., fileformat.Notebook],
+) -> None:
+    """Landscape pages compute PDF link and keyword annotation rects against landscape page height."""
+    layer_info = '[{"layerId":0,"isBackgroundLayer":false,"isVisible":true}]'.replace(
+        ":", "#"
+    )
+    notebook = make_notebook(
+        width=100,
+        height=200,
+        pages=[
+            {
+                "PAGEID": "P_LANDSCAPE",
+                "ORIENTATION": "1090",
+                "LAYERINFO": layer_info,
+                "LAYERSEQ": "MAINLAYER",
+                fileformat.KEY_LAYERS: [
+                    {"LAYERNAME": "MAINLAYER", "LAYERPROTOCOL": "RATTA_RLE"}
+                ],
+            }
+        ],
+    )
+    # Layered landscape page renders to (200, 100)
+    notebook.page(0).layer(0).content = None
+    notebook.links = [
+        fileformat.Link(
+            {
+                "LINKTYPE": "4",
+                "LINKINOUT": "0",
+                "LINKRECT": "20,10,40,20",
+                "LINKFILE": base64.b64encode(b"https://example.com").decode(),
+            },
+            page_number=0,
+        )
+    ]
+    notebook.keywords = [
+        fileformat.Keyword(
+            {
+                "KEYWORDPAGE": "1",
+                "KEYWORDRECT": "20,10,40,20",
+                "KEYWORDRECTORI": "20,10,40,20",
+                "KEYWORD": "landscape-tag",
+            }
+        )
+    ]
+
+    pdf_converter = PdfConverter(notebook)
+    # Landscape A4 is (height, width) = (841.89, 595.28)
+    expected_w, expected_h = pdf_converter.pagesize[1], pdf_converter.pagesize[0]
+    scale_x, scale_y = expected_w / 200.0, expected_h / 100.0
+    expected_rect = (
+        20 * scale_x,
+        expected_h - 10 * scale_y,
+        60 * scale_x,
+        expected_h - 30 * scale_y,
+    )
+
+    recorded_link_rects: list[tuple[float, float, float, float]] = []
+    recorded_kw_rects: list[tuple[float, float, float, float]] = []
+    orig_link_url = reportlab_canvas.Canvas.linkURL
+    orig_text_ann = reportlab_canvas.Canvas.textAnnotation
+
+    def _spy_link_url(self, url, rect, *args, **kwargs):
+        recorded_link_rects.append(rect)
+        return orig_link_url(self, url, rect, *args, **kwargs)
+
+    def _spy_text_ann(self, contents, rect, *args, **kwargs):
+        recorded_kw_rects.append(rect)
+        return orig_text_ann(self, contents, rect, *args, **kwargs)
+
+    with (
+        patch.object(reportlab_canvas.Canvas, "linkURL", _spy_link_url),
+        patch.object(reportlab_canvas.Canvas, "textAnnotation", _spy_text_ann),
+    ):
+        pdf_bytes = pdf_converter.convert(0, enable_link=True, enable_keyword=True)
+
+    assert pdf_bytes.startswith(b"%PDF-")
+    assert len(recorded_link_rects) == 1
+    assert recorded_link_rects[0] == pytest.approx(expected_rect)
+    assert len(recorded_kw_rects) == 1
+    assert recorded_kw_rects[0] == pytest.approx(expected_rect)
 
 
 _PDF_STREAM_RE = re.compile(rb"stream\r?\n(.*?)\r?\n?endstream", re.DOTALL)

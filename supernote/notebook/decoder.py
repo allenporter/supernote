@@ -195,7 +195,8 @@ class RattaRleDecoder(BaseDecoder):
         if horizontal:
             page_height, page_width = (page_width, page_height)  # swap width and height
 
-        expected_length = page_height * page_width * int(bit_per_pixel / 8)
+        bytes_per_pixel = bit_per_pixel // 8
+        expected_length = page_height * page_width * bytes_per_pixel
 
         uncompressed = bytearray()
         bin = iter(data)
@@ -209,7 +210,7 @@ class RattaRleDecoder(BaseDecoder):
                 if len(holder) > 0:
                     (prev_colorcode, prev_length) = holder
                     holder = ()
-                    if colorcode == prev_colorcode:
+                    if colorcode == prev_colorcode and length & 0x80 == 0:
                         length = 1 + length + (((prev_length & 0x7F) + 1) << 7)
                         uncompressed += color_bytes_list[colorcode] * length
                         data_pushed = True
@@ -239,7 +240,9 @@ class RattaRleDecoder(BaseDecoder):
             if len(holder) > 0:
                 (colorcode, length) = holder
                 length = self._adjust_tail_length(
-                    length, len(uncompressed), expected_length
+                    length,
+                    len(uncompressed) // bytes_per_pixel,
+                    expected_length // bytes_per_pixel,
                 )
                 if length > 0:
                     uncompressed += color_bytes_list[colorcode] * length
