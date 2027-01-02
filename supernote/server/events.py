@@ -152,6 +152,13 @@ class VfsItemPurgedEvent(Event):
     name: str
     is_folder: bool = False
     md5: str | None = None
+    parent_id: int | None = None
+    """Directory the purged node lived in, when known.
+
+    Subscribers use it to scope lookups (e.g. resolving a purged `.pdf.mark`
+    sidecar to its same-directory paired PDF) instead of matching by name alone
+    across every folder of the user.
+    """
 
 
 @dataclass

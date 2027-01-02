@@ -9,20 +9,24 @@ onto `supernote.server.events.LocalEventBus` so background processing and Socket
 clients stay synchronized. See `supernote.guides.architecture`.
 """
 
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from sqlalchemy import select
+
 from supernote.models.base import BooleanEnum
-from supernote.server.constants import CATEGORY_CONTAINERS
+from supernote.server.constants import CATEGORY_CONTAINERS, USER_DATA_BUCKET
 from supernote.server.exceptions import (
     AccessDenied,
+    FileAlreadyExists,
     FileError,
     FileNotFound,
     InvalidPath,
 )
 
-from ..db.models.file import UserFileDO
+from ..db.models.file import RecycleFileDO, UserFileDO
 from ..db.models.user import UNLIMITED_QUOTA
 from ..db.session import DatabaseSessionManager
 from ..events import (
@@ -35,6 +39,7 @@ from ..events import (
     VfsItemMovedEvent,
 )
 from ..metrics import init_oss_and_upload_metrics
+from ..utils.pdf_mark import PdfMarkFiles, is_pdf_filename
 from .blob import BlobStorage
 from .file_recycle import BlobReferenceProvider, FileRecycleManager, RecycleEntity
 from .file_uploads import FileUploadCoordinator
@@ -45,6 +50,26 @@ __all__ = [
     "FileEntity",
     "FileService",
 ]
+
+
+def _validate_pdf_mark_pair_name(new_name: str) -> str:
+    """Trim and validate a renamed annotated-PDF name; raise `InvalidPath` otherwise.
+
+    A pair rename derives the sidecar's name from this one (`{new_name}.mark`), so
+    an empty stem, a path separator (either flavour), or a control character would
+    corrupt the pairing or escape the directory.
+    """
+    name = new_name.strip()
+    if not name.lower().endswith(".pdf"):
+        raise InvalidPath("An annotated PDF must keep its .pdf extension")
+    stem = name[: -len(".pdf")]
+    if not stem:
+        raise InvalidPath("An annotated PDF must have a non-empty file name")
+    if "/" in name or "\\" in name:
+        raise InvalidPath("An annotated PDF name must not contain path separators")
+    if any(char in name for char in ("\x00", "\n", "\r", "\t")):
+        raise InvalidPath("An annotated PDF name must not contain control characters")
+    return name
 
 
 @dataclass
@@ -304,6 +329,19 @@ class FileService:
         if await vfs.is_system_directory(user_id, node):
             raise AccessDenied(f"Cannot {action} system directory: {node.file_name}")
         return node
+
+    @staticmethod
+    def _require_pdf_mark_pair(pdf: UserFileDO, mark: UserFileDO) -> None:
+        """Validate that two VFS nodes form a same-directory PDF + `.pdf.mark` pair."""
+        if (
+            pdf.id == mark.id
+            or pdf.is_folder != "N"
+            or mark.is_folder != "N"
+            or not pdf.file_name.lower().endswith(".pdf")
+            or pdf.directory_id != mark.directory_id
+            or mark.file_name != f"{pdf.file_name}.mark"
+        ):
+            raise InvalidPath("The selected files are not a matching PDF and mark pair")
 
     async def list_folder(
         self, user: str, path_str: str, recursive: bool = False
@@ -844,6 +882,232 @@ class FileService:
                 ]
             )
 
+    async def rename_pdf_mark_pair(
+        self, user: str, pdf_id: int, mark_file_id: int, new_name: str
+    ) -> None:
+        """Rename a PDF and its same-directory `.pdf.mark` sidecar in one transaction."""
+        new_name = _validate_pdf_mark_pair_name(new_name)
+
+        user_id = await self.user_service.get_user_id(user)
+        moved_events: list[VfsItemMovedEvent] = []
+        async with self.session_manager.session() as session:
+            vfs = VirtualFileSystem(session)
+            pdf = await self._get_mutable_node(
+                vfs,
+                user_id,
+                pdf_id,
+                action="rename",
+                not_found_message="PDF not found",
+            )
+            mark = await self._get_mutable_node(
+                vfs,
+                user_id,
+                mark_file_id,
+                action="rename",
+                not_found_message="PDF mark file not found",
+            )
+            self._require_pdf_mark_pair(pdf, mark)
+            if new_name == pdf.file_name:
+                return
+
+            target_mark_name = f"{new_name}.mark"
+            if await vfs.exists(
+                user_id,
+                pdf.directory_id,
+                new_name,
+                "N",
+                exclude_node_id=pdf.id,
+            ):
+                raise FileAlreadyExists(f"File already exists: {new_name}")
+            if await vfs.exists(
+                user_id,
+                mark.directory_id,
+                target_mark_name,
+                "N",
+                exclude_node_id=mark.id,
+            ):
+                raise FileAlreadyExists(f"File already exists: {target_mark_name}")
+
+            original_pdf_name = pdf.file_name
+            original_mark_name = mark.file_name
+            original_pdf_path = await vfs.get_full_path(user_id, pdf.id)
+            original_mark_path = await vfs.get_full_path(user_id, mark.id)
+            updated_at = int(time.time() * 1000)
+            pdf.file_name = new_name
+            pdf.update_time = updated_at
+            mark.file_name = target_mark_name
+            mark.update_time = updated_at
+            await session.commit()
+
+            moved_events = [
+                _build_moved_event(
+                    user_id,
+                    _to_file_entity(pdf, await vfs.get_full_path(user_id, pdf.id)),
+                    original_parent_id=pdf.directory_id,
+                    original_name=original_pdf_name,
+                    original_full_path=original_pdf_path,
+                ),
+                _build_moved_event(
+                    user_id,
+                    _to_file_entity(mark, await vfs.get_full_path(user_id, mark.id)),
+                    original_parent_id=mark.directory_id,
+                    original_name=original_mark_name,
+                    original_full_path=original_mark_path,
+                ),
+            ]
+
+        await self._publish_events(moved_events)
+
+    async def move_pdf_mark_pair(
+        self, user: str, pdf_id: int, mark_file_id: int, target_parent_id: int
+    ) -> None:
+        """Move a PDF and sidecar together, preserving their common basename."""
+        user_id = await self.user_service.get_user_id(user)
+        moved_events: list[VfsItemMovedEvent] = []
+        async with self.session_manager.session() as session:
+            vfs = VirtualFileSystem(session)
+            pdf = await self._get_mutable_node(
+                vfs,
+                user_id,
+                pdf_id,
+                action="move",
+                not_found_message="PDF not found",
+            )
+            mark = await self._get_mutable_node(
+                vfs,
+                user_id,
+                mark_file_id,
+                action="move",
+                not_found_message="PDF mark file not found",
+            )
+            self._require_pdf_mark_pair(pdf, mark)
+
+            if target_parent_id != 0:
+                target = await vfs.get_node_by_id(user_id, target_parent_id)
+                if target is None or target.is_folder != "Y":
+                    raise InvalidPath(
+                        f"Invalid destination: folder {target_parent_id} not found"
+                    )
+
+            original_parent_id = pdf.directory_id
+            original_pdf_name = pdf.file_name
+            original_mark_name = mark.file_name
+            original_pdf_path = await vfs.get_full_path(user_id, pdf.id)
+            original_mark_path = await vfs.get_full_path(user_id, mark.id)
+            stem = pdf.file_name[:-4]
+            extension = pdf.file_name[-4:]
+
+            for suffix in range(101):
+                new_pdf_name = (
+                    f"{stem}{extension}"
+                    if suffix == 0
+                    else f"{stem} ({suffix}){extension}"
+                )
+                new_mark_name = f"{new_pdf_name}.mark"
+                pdf_name_exists = await vfs.exists(
+                    user_id,
+                    target_parent_id,
+                    new_pdf_name,
+                    "N",
+                    exclude_node_id=pdf.id,
+                )
+                mark_name_exists = await vfs.exists(
+                    user_id,
+                    target_parent_id,
+                    new_mark_name,
+                    "N",
+                    exclude_node_id=mark.id,
+                )
+                if not pdf_name_exists and not mark_name_exists:
+                    break
+            else:
+                raise FileAlreadyExists(
+                    f"Could not find an available name for {pdf.file_name}"
+                )
+
+            if (
+                original_parent_id == target_parent_id
+                and original_pdf_name == new_pdf_name
+                and original_mark_name == new_mark_name
+            ):
+                return
+
+            updated_at = int(time.time() * 1000)
+            pdf.directory_id = target_parent_id
+            pdf.file_name = new_pdf_name
+            pdf.update_time = updated_at
+            mark.directory_id = target_parent_id
+            mark.file_name = new_mark_name
+            mark.update_time = updated_at
+            await session.commit()
+
+            moved_events = [
+                _build_moved_event(
+                    user_id,
+                    _to_file_entity(pdf, await vfs.get_full_path(user_id, pdf.id)),
+                    original_parent_id=original_parent_id,
+                    original_name=original_pdf_name,
+                    original_full_path=original_pdf_path,
+                ),
+                _build_moved_event(
+                    user_id,
+                    _to_file_entity(mark, await vfs.get_full_path(user_id, mark.id)),
+                    original_parent_id=original_parent_id,
+                    original_name=original_mark_name,
+                    original_full_path=original_mark_path,
+                ),
+            ]
+
+        await self._publish_events(moved_events)
+
+    async def delete_pdf_mark_pair(
+        self, user: str, pdf_id: int, mark_file_id: int
+    ) -> None:
+        """Move a PDF and sidecar to the recycle bin in one transaction."""
+        user_id = await self.user_service.get_user_id(user)
+        async with self.session_manager.session() as session:
+            vfs = VirtualFileSystem(session)
+            pdf = await self._get_mutable_node(
+                vfs,
+                user_id,
+                pdf_id,
+                action="delete",
+                not_found_message="PDF not found",
+            )
+            mark = await self._get_mutable_node(
+                vfs,
+                user_id,
+                mark_file_id,
+                action="delete",
+                not_found_message="PDF mark file not found",
+            )
+            self._require_pdf_mark_pair(pdf, mark)
+
+            entities = [
+                _to_file_entity(node, await vfs.get_full_path(user_id, node.id))
+                for node in (pdf, mark)
+            ]
+            now_ms = int(time.time() * 1000)
+            deleted_events: list[VfsItemDeletedEvent] = []
+            for node, entity in zip((pdf, mark), entities, strict=True):
+                node.is_active = "N"
+                node.update_time = now_ms
+                session.add(
+                    RecycleFileDO(
+                        user_id=user_id,
+                        file_id=node.id,
+                        file_name=node.file_name,
+                        size=node.size,
+                        is_folder=node.is_folder,
+                        delete_time=now_ms,
+                    )
+                )
+                deleted_events.append(_build_deleted_event(user_id, entity))
+            await session.commit()
+
+        await self.prune_expired_recycle(user_id)
+        await self._publish_events(deleted_events)
+
     async def get_folders_by_ids(
         self, user: str, parent_id: int, id_list: list[int]
     ) -> list[FolderDetail]:
@@ -984,3 +1248,127 @@ class FileService:
                 file_entities.append(entity)
 
             return file_entities
+
+    async def get_pdf_mark_pair(
+        self,
+        file_id: int,
+        user_id: int,
+    ) -> PdfMarkFiles | None:
+        """Resolve the active PDF and same-directory `.pdf.mark` sidecar, if both exist.
+
+        Returns `None` when the file is not a PDF, has no active sidecar in the
+        same directory, or either blob is missing from storage.
+        """
+        async with self.session_manager.session() as session:
+            pdf = (
+                await session.execute(
+                    select(UserFileDO).where(
+                        UserFileDO.id == file_id,
+                        UserFileDO.user_id == user_id,
+                        UserFileDO.is_active == "Y",
+                        UserFileDO.is_folder == "N",
+                    )
+                )
+            ).scalar_one_or_none()
+            if (
+                pdf is None
+                or pdf.storage_key is None
+                or not is_pdf_filename(pdf.file_name)
+            ):
+                return None
+            mark = (
+                await session.execute(
+                    select(UserFileDO).where(
+                        UserFileDO.user_id == user_id,
+                        UserFileDO.directory_id == pdf.directory_id,
+                        UserFileDO.file_name == f"{pdf.file_name}.mark",
+                        UserFileDO.is_active == "Y",
+                        UserFileDO.is_folder == "N",
+                    )
+                )
+            ).scalar_one_or_none()
+            if mark is None or mark.storage_key is None:
+                return None
+            pdf_path = self.blob_storage.get_blob_path(
+                USER_DATA_BUCKET, pdf.storage_key
+            )
+            mark_path = self.blob_storage.get_blob_path(
+                USER_DATA_BUCKET, mark.storage_key
+            )
+            if not pdf_path.is_file() or not mark_path.is_file():
+                return None
+            return PdfMarkFiles(
+                pdf_file_id=pdf.id,
+                pdf_path=pdf_path,
+                mark_path=mark_path,
+                pdf_md5=pdf.md5 or pdf.storage_key,
+                mark_md5=mark.md5 or mark.storage_key,
+            )
+
+    async def get_paired_pdf_id_for_mark(
+        self,
+        *,
+        mark_file_id: int,
+        user_id: int,
+    ) -> int | None:
+        """Find a same-directory PDF when an uploaded `.pdf.mark` sidecar changes."""
+        async with self.session_manager.session() as session:
+            mark = (
+                await session.execute(
+                    select(UserFileDO).where(
+                        UserFileDO.id == mark_file_id,
+                        UserFileDO.user_id == user_id,
+                        UserFileDO.is_active == "Y",
+                        UserFileDO.is_folder == "N",
+                    )
+                )
+            ).scalar_one_or_none()
+            if mark is None or not mark.file_name.lower().endswith(".pdf.mark"):
+                return None
+            return (
+                await session.execute(
+                    select(UserFileDO.id).where(
+                        UserFileDO.user_id == user_id,
+                        UserFileDO.directory_id == mark.directory_id,
+                        UserFileDO.file_name == mark.file_name[: -len(".mark")],
+                        UserFileDO.is_active == "Y",
+                        UserFileDO.is_folder == "N",
+                    )
+                )
+            ).scalar_one_or_none()
+
+    async def find_paired_pdf_id_by_name(
+        self,
+        *,
+        user_id: int,
+        mark_name: str,
+        directory_id: int | None = None,
+    ) -> int | None:
+        """Find a still-active same-directory PDF named `<mark_name>` minus `.mark`.
+
+        Used during recycle-bin purges, when the `.pdf.mark` row itself may already be
+        deleted but its paired PDF may still need its processing artifacts cleaned up.
+        Returns `None` when no active PDF with the matching name exists in that
+        directory (or, when `directory_id` is unknown, anywhere for the user — in
+        which case an ambiguous match across multiple folders also returns `None`
+        rather than guessing, so cleanup never targets the wrong file's artifacts).
+        """
+        if not mark_name.lower().endswith(".pdf.mark"):
+            return None
+        pdf_name = mark_name[: -len(".mark")]
+        async with self.session_manager.session() as session:
+            stmt = select(UserFileDO.id).where(
+                UserFileDO.user_id == user_id,
+                UserFileDO.file_name == pdf_name,
+                UserFileDO.is_active == "Y",
+                UserFileDO.is_folder == "N",
+            )
+            if directory_id is not None:
+                stmt = stmt.where(UserFileDO.directory_id == directory_id)
+            rows = (await session.execute(stmt)).scalars().all()
+        if len(rows) != 1:
+            # Zero matches: nothing paired. Multiple matches (only possible when the
+            # directory is unknown): ambiguous — refuse to pick one so a purge can
+            # never wipe another folder's same-named PDF artifacts.
+            return None
+        return rows[0]

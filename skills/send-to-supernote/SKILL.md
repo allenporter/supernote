@@ -16,8 +16,8 @@ Deliver readable documents, editable `.note` templates, or appended notebook pag
 | **Long-form reading** (articles, essays, newsletters, digests) | `upload_document(content=..., format="epub", title=..., author=..., directory_path="/INBOX")` | Reflowable e-ink typography with native Supernote Digest highlighting (up to 2 MiB). |
 | **Fixed-layout document** (tables, checklists, printable briefs, slides) | `upload_document(content=..., format="pdf", title=..., directory_path="/INBOX")` | Fixed A5 e-ink layout (up to 2 MiB). |
 | **Public HTTPS PDF or EPUB** (e.g., arXiv paper) | `upload_from_url(url=..., directory_path="/INBOX")` | Server fetches directly (up to 25 MiB, max 5 redirects) without streaming bytes through the model. |
-| **Local binary file** (`.pdf`, `.epub`, `.png`, `.note` on disk) | `create_upload_url(directory_path=..., file_name=...)` → `curl -X PUT --data-binary @file "<upload_url>"` | Streams raw bytes directly (up to 10 MiB) without base64 bloat; no extra auth headers on the `PUT`. |
-| **Plain text / Markdown file verbatim** | `upload_document(content=..., format="raw", file_name=..., directory_path="/INBOX")` | Saves UTF-8 bytes verbatim (up to 10 MiB); `file_name` is required. |
+| **Local binary file** (`.pdf`, `.epub`, `.png`, `.note` on disk) | `create_upload_url(directory_path=..., file_name=...)` → `curl -X PUT --data-binary @file "<upload_url>"` | Streams raw bytes directly (up to 30 MiB) without base64 bloat; no extra auth headers on the `PUT`. |
+| **Plain text / Markdown file verbatim** | `upload_document(content=..., format="raw", file_name=..., directory_path="/INBOX")` | Saves UTF-8 bytes verbatim (up to 30 MiB); `file_name` is required. |
 
 ## 2. Never Overwrite Handwriting Accidentally
 

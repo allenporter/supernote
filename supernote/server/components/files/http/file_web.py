@@ -4,7 +4,8 @@ Serves the browser-facing file management APIs consumed by the Web UI dashboard 
 `supernote.client.web.WebClient`, including sorted directory queries (`list_query`),
 breadcrumb path resolution (`path_query`), keyword search, folder creation, rename,
 move, copy, upload/download URL signing (`supernote.server.utils.url_signer.UrlSigner`),
-and recycle bin management (`/api/file/recycle/*`). Delegates VFS operations to
+recycle bin management (`/api/file/recycle/*`), and paired `.pdf` / `.pdf.mark` mutations
+under `/api/extended/file/pdf/mark/*`. Delegates VFS operations to
 `supernote.server.services.file.FileService`.
 """
 
@@ -17,6 +18,11 @@ from aiohttp import web
 from supernote.models.base import (
     BaseResponse,
     BooleanEnum,
+)
+from supernote.models.extended import (
+    PdfMarkDeleteDTO,
+    PdfMarkMoveDTO,
+    PdfMarkRenameDTO,
 )
 from supernote.models.file_common import FileUploadApplyLocalVO
 from supernote.models.file_web import (
@@ -528,6 +534,53 @@ async def handle_file_rename_web(request: web.Request) -> web.Response:
 
     req_data = await parse_json_dto(request, FileReNameDTO)
     await file_service.rename_item(user_email, req_data.id, req_data.new_name)
+    return web.json_response(BaseResponse(success=True).to_dict())
+
+
+@routes.post("/api/extended/file/pdf/mark/rename")
+async def handle_pdf_mark_rename_web(request: web.Request) -> web.Response:
+    """Rename a PDF and its sidecar together without exposing an intermediate unpaired state."""
+    user_email = request[REQUEST_USER_KEY]
+    file_service: FileService = request.app[FILE_SERVICE_KEY]
+
+    req_data = await parse_json_dto(request, PdfMarkRenameDTO)
+    await file_service.rename_pdf_mark_pair(
+        user_email,
+        req_data.pdf_id,
+        req_data.mark_file_id,
+        req_data.new_name,
+    )
+    return web.json_response(BaseResponse(success=True).to_dict())
+
+
+@routes.post("/api/extended/file/pdf/mark/move")
+async def handle_pdf_mark_move_web(request: web.Request) -> web.Response:
+    """Move a PDF and its sidecar together."""
+    user_email = request[REQUEST_USER_KEY]
+    file_service: FileService = request.app[FILE_SERVICE_KEY]
+
+    req_data = await parse_json_dto(request, PdfMarkMoveDTO)
+    await file_service.move_pdf_mark_pair(
+        user_email,
+        req_data.pdf_id,
+        req_data.mark_file_id,
+        req_data.target_directory_id,
+    )
+    return web.json_response(BaseResponse(success=True).to_dict())
+
+
+@routes.post("/api/extended/file/pdf/mark/delete")
+async def handle_pdf_mark_delete_web(request: web.Request) -> web.Response:
+    """Move a PDF and its sidecar to the recycle bin together."""
+    user_email = request[REQUEST_USER_KEY]
+    file_service: FileService = request.app[FILE_SERVICE_KEY]
+
+    req_data = await parse_json_dto(request, PdfMarkDeleteDTO)
+    await file_service.delete_pdf_mark_pair(
+        user_email,
+        req_data.pdf_id,
+        req_data.mark_file_id,
+    )
     return web.json_response(BaseResponse(success=True).to_dict())
 
 

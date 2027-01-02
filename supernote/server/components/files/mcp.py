@@ -2,7 +2,7 @@
 
 AI clients use these tools to inspect folders like `/INBOX` or `/DOCUMENT`,
 create new folders, deliver reading material (Markdown, text, or binary PDFs
-up to 10 MiB), and soft-delete files or folders to the recycle bin so connected
+up to 30 MiB), and soft-delete files or folders to the recycle bin so connected
 tablets stay in sync automatically.
 
 Three upload tools are provided:
@@ -178,7 +178,7 @@ async def async_setup_mcp(core: ServerCore, registrar: McpRegistrar) -> None:
         PDF/EPUB URLs (such as arXiv), use `upload_from_url`.
 
         Args:
-            content: UTF-8 text or Markdown content (up to 10 MiB raw, 2 MiB for EPUB/PDF,
+            content: UTF-8 text or Markdown content (up to 30 MiB raw, 2 MiB for EPUB/PDF,
                 256 KiB for `.note`). Place `<!-- pagebreak -->` on its own line to insert
                 an explicit page break in `epub`, `pdf`, or `note` (`---` renders as a
                 horizontal rule in `epub`/`pdf` and as a page break in `note`).

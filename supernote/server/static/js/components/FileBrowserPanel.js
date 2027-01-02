@@ -12,6 +12,7 @@ import { onLogout } from '../api/http.js';
 import { useModalEscape } from '../composables/useModalEscape.js';
 import { showToast } from '../composables/useToast.js';
 import { getErrorMessage, normalizeEpochMs } from '../utils/format.js';
+import { groupPdfMarkFiles } from '../utils/pdfMark.js';
 import FileCard from './FileCard.js';
 import MoveModal from './MoveModal.js';
 import NewDocumentModal, { resolveDefaultDirectoryPath } from './NewDocumentModal.js';
@@ -118,11 +119,23 @@ export default {
             type: Function,
             required: true,
         },
+        deletePdfMarkPair: {
+            type: Function,
+            required: true,
+        },
         moveItems: {
             type: Function,
             required: true,
         },
+        movePdfMarkPair: {
+            type: Function,
+            required: true,
+        },
         renameItem: {
+            type: Function,
+            required: true,
+        },
+        refreshDirectory: {
             type: Function,
             required: true,
         },
@@ -145,8 +158,11 @@ export default {
      *   uploadFiles: (files: FileList | File[]) => Promise<any>,
      *   publishDocument: (options: UploadDocumentRequest) => Promise<UploadedDocumentResult>,
      *   deleteItems: (ids: string[]) => Promise<any>,
+     *   deletePdfMarkPair: (pdfId: string, markFileId: string) => Promise<any>,
      *   moveItems: (ids: string[], targetDirId: string) => Promise<any>,
-     *   renameItem: (id: string | number, newName: string) => Promise<any>
+     *   movePdfMarkPair: (pdfId: string, markFileId: string, targetDirId: string) => Promise<any>,
+     *   renameItem: (item: FileItem, newName: string) => Promise<any>,
+     *   refreshDirectory: () => Promise<any>
      * }} props
      * @param {{ emit: (event: string, ...args: any[]) => void }} context
      */
@@ -224,8 +240,10 @@ export default {
             return [...list].sort((a, b) => compareItems(a, b, sortBy.value, sortOrder.value));
         });
 
+        const logicalFiles = computed(() => groupPdfMarkFiles(props.files));
+
         const allRegularFiles = computed(() => {
-            const list = props.files.filter((f) => !f.isDirectory);
+            const list = logicalFiles.value.filter((f) => !f.isDirectory);
             return [...list].sort((a, b) => compareItems(a, b, sortBy.value, sortOrder.value));
         });
 
@@ -235,7 +253,7 @@ export default {
             return allRegularFiles.value.slice(0, remaining);
         });
 
-        const totalItemCount = computed(() => props.files.length);
+        const totalItemCount = computed(() => logicalFiles.value.length);
         const visibleItemCount = computed(() => folders.value.length + regularFiles.value.length);
         const hasMoreItems = computed(() => visibleItemCount.value < totalItemCount.value);
 
@@ -397,8 +415,24 @@ export default {
         }
 
         /**
-         * @param {DragEvent} event
+         * Apply the paired-file mutations of a batch operation one at a time (each
+         * pair has its own endpoint), recording each id as it succeeds via
+         * `onChanged` so a later failure can drop only the items that actually
+         * changed from the selection. The directory refresh is the caller's job:
+         * one reload covering every mutation, rather than letting each per-pair
+         * call reload the whole listing on its own.
+         * @param {FileItem[]} selectedFiles
+         * @param {(file: FileItem) => Promise<void>} mutatePair
+         * @param {(id: string) => void} onChanged
          */
+        async function applyPairedMutations(selectedFiles, mutatePair, onChanged) {
+            for (const file of selectedFiles.filter((item) => item.isPdfMarked)) {
+                await mutatePair(file);
+                onChanged(String(file.id));
+            }
+        }
+
+        /** @param {DragEvent} event */
         async function handleDrop(event) {
             isDraggingOver.value = false;
             if (!isFileDragEvent(event)) return;
@@ -424,18 +458,46 @@ export default {
         async function confirmDeleteSelected() {
             if (isDeletingItems.value) return;
             const idsToDelete = [...props.selectedIds];
-            const count = idsToDelete.length;
-            if (count === 0) {
+            if (idsToDelete.length === 0) {
                 showDeleteModal.value = false;
                 return;
             }
+            const count = idsToDelete.length;
             isDeletingItems.value = true;
+            /** @type {Set<string>} */
+            const doneIds = new Set();
             try {
-                await props.deleteItems(idsToDelete);
+                const selectedFiles = logicalFiles.value.filter((file) =>
+                    idsToDelete.includes(String(file.id)),
+                );
+                await applyPairedMutations(
+                    selectedFiles,
+                    async (file) => {
+                        if (!file.pdfMarkFileId) {
+                            throw new Error('Paired PDF is missing its mark file ID.');
+                        }
+                        await props.deletePdfMarkPair(file.id, file.pdfMarkFileId);
+                    },
+                    (id) => doneIds.add(id),
+                );
+                const unpairedIds = selectedFiles
+                    .filter((file) => !file.isPdfMarked)
+                    .map((file) => String(file.id));
+                if (unpairedIds.length > 0) {
+                    await props.deleteItems(unpairedIds);
+                }
+                // One refresh covers every mutation in the batch.
+                await props.refreshDirectory();
                 clearSelection();
                 showDeleteModal.value = false;
                 showToast(`Deleted ${count} ${count === 1 ? 'item' : 'items'}`, 'success');
             } catch (e) {
+                // Keep only the items whose mutation never ran selected so a retry
+                // does not offer to delete pairs that are already gone.
+                const pendingIds = idsToDelete.filter((id) => !doneIds.has(id));
+                if (pendingIds.length !== idsToDelete.length) {
+                    setSelectedIds(pendingIds);
+                }
                 showToast(`Delete failed: ${getErrorMessage(e)}`);
             } finally {
                 isDeletingItems.value = false;
@@ -453,7 +515,27 @@ export default {
             if (isMovingItems.value) return;
             isMovingItems.value = true;
             try {
-                await props.moveItems(props.selectedIds, targetDirId);
+                const selectedFiles = logicalFiles.value.filter((file) =>
+                    props.selectedIds.includes(String(file.id)),
+                );
+                await applyPairedMutations(
+                    selectedFiles,
+                    async (file) => {
+                        if (!file.pdfMarkFileId) {
+                            throw new Error('Paired PDF is missing its mark file ID.');
+                        }
+                        await props.movePdfMarkPair(file.id, file.pdfMarkFileId, targetDirId);
+                    },
+                    () => {},
+                );
+                const unpairedIds = selectedFiles
+                    .filter((file) => !file.isPdfMarked)
+                    .map((file) => String(file.id));
+                if (unpairedIds.length > 0) {
+                    await props.moveItems(unpairedIds, targetDirId);
+                }
+                // One refresh covers every mutation in the batch.
+                await props.refreshDirectory();
                 clearSelection();
                 showMoveModal.value = false;
                 showToast('Moved successfully', 'success');
@@ -479,7 +561,17 @@ export default {
             if (!itemToRename.value || isRenamingItem.value) return;
             isRenamingItem.value = true;
             try {
-                await props.renameItem(itemToRename.value.id, newName);
+                if (itemToRename.value.isPdfMarked) {
+                    const trimmed = newName.trim();
+                    if (!trimmed.toLowerCase().endsWith('.pdf')) {
+                        throw new Error('An annotated PDF must keep its .pdf extension.');
+                    }
+                    // The server trims the name and requires a non-empty stem.
+                    if (trimmed.slice(0, -'.pdf'.length).trim() === '') {
+                        throw new Error('An annotated PDF needs a filename before .pdf.');
+                    }
+                }
+                await props.renameItem(itemToRename.value, newName);
                 showRenameModal.value = false;
                 itemToRename.value = null;
                 showToast('Renamed successfully', 'success');

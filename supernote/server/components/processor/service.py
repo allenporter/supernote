@@ -443,7 +443,7 @@ class ProcessorService:
     async def _scan_untracked(
         self, coro: Coroutine[Any, Any, list[ProcessorWorkItem]]
     ) -> list[ProcessorWorkItem]:
-        """Run a recovery query and drop items active or finished while it ran."""
+        """Run a recovery query and drop items that became active or finished while it ran."""
         completed: set[ProcessorWorkItem] = set()
         scan_id = id(completed)
         self._active_recovery_scans[scan_id] = completed
